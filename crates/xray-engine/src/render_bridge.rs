@@ -37,26 +37,35 @@ use xray_formats::details::{
     DETAIL_DEFAULT_PS_SSA_DISCARD, DETAIL_DEFAULT_RADIUS, DetailCacheGrid, DetailDecompressConfig,
     DetailVisibilityConfig, LevelDetails, compute_r_ssa_discard,
 };
-use xray_formats::hom::{frustum_planes, ClipFrustum};
+use xray_formats::hom::{ClipFrustum, frustum_planes};
 use xray_formats::lighting::{HEMI_SAMPLE_DIRS, LightTrackConfig, ObjectLightTracker};
 use xray_formats::ogf::{
-    matrix_mul_43, matrix_mul_44, matrix_set_xyz_translate, matrix_transform_point, vector_generate_orthonormal_basis, OgfBSphere, OgfModel,
-    OgfVisualType, StaticVertex, XRayMatrix, XRAY_IDENTITY_MATRIX,
+    OgfBSphere, OgfModel, OgfVisualType, StaticVertex, XRAY_IDENTITY_MATRIX, XRayMatrix,
+    matrix_mul_43, matrix_mul_44, matrix_set_xyz_translate, matrix_transform_point,
+    vector_generate_orthonormal_basis,
 };
 use xray_formats::postprocess::{LuminanceConfig, TonemapParams};
 use xray_formats::shaders_xr::{EngineShaderLibrary, R4BlenderSpec};
 use xray_formats::spawns::INVALID_OBJECT_ID;
-use xray_formats::sun::{build_3split_csm_atlas, CsmAtlasPacking, CsmAtlasPlan, SunCascadeConfig};
-use xray_formats::thm::{texture_stem_to_dds_vpath, ResolvedTextureLinks};
-use xray_formats::vfs_bridge::{load_font_from_vfs, load_ltx_tree_from_vfs, load_ogf_from_vfs, load_shaders_xr_from_vfs, load_thm_from_vfs, load_ui_texture_atlases_from_vfs, load_xml_from_vfs, resolve_ogf_texture_links};
+use xray_formats::sun::{CsmAtlasPacking, CsmAtlasPlan, SunCascadeConfig, build_3split_csm_atlas};
+use xray_formats::thm::{ResolvedTextureLinks, texture_stem_to_dds_vpath};
+use xray_formats::vfs_bridge::{
+    load_font_from_vfs, load_ltx_tree_from_vfs, load_ogf_from_vfs, load_shaders_xr_from_vfs,
+    load_thm_from_vfs, load_ui_texture_atlases_from_vfs, load_xml_from_vfs,
+    resolve_ogf_texture_links,
+};
 use xray_formats::weather::MixedEnvironment;
 use xray_formats::xml_ui::UiTextureAtlasMap;
 use xray_render_dx12::bindless::DescriptorIndex;
 use xray_render_dx12::clouds::{CloudSimulation, CloudsPushConstants};
-use xray_render_dx12::deferred::{GBufferSurface, GpuLightParams, LevelForwardDraw, LevelForwardLighting};
-use xray_render_dx12::details::{DetailManager, DetailPushConstants, GpuDetailBatch, GpuDetailInstance, GpuDetailMesh};
-use xray_render_dx12::geometry_abi::{CameraConstants, LevelVertex, MeshHandle, XRayVertex};
+use xray_render_dx12::deferred::{
+    GBufferSurface, GpuLightParams, LevelForwardDraw, LevelForwardLighting,
+};
+use xray_render_dx12::details::{
+    DetailManager, DetailPushConstants, GpuDetailBatch, GpuDetailInstance, GpuDetailMesh,
+};
 use xray_render_dx12::geometry::{HudBlend, StaticMeshRange};
+use xray_render_dx12::geometry_abi::{CameraConstants, LevelVertex, MeshHandle, XRayVertex};
 use xray_render_dx12::lighting::GpuLight;
 use xray_render_dx12::particle::GpuParticleInstance;
 use xray_render_dx12::postprocess::{MONOLITH_SDR_TONEMAP, PostprocessPushConstants};
@@ -168,7 +177,9 @@ pub struct FrameRenderStats {
     pub wallmark_verts_drawn: u32,
     pub rain_drops_drawn: u32,
     pub particle_instances_drawn: u32,
+    pub weapon_particle_instances_drawn: u32,
     pub hud_weapon_draws: u32,
+    pub scope_layers_drawn: u32,
     pub ui_elements_drawn: u32,
 }
 
@@ -228,10 +239,34 @@ struct DynamicVisibility {
 // X-Ray's IsValuableToRender compares bounding sphere volume (m³) and distance
 // scaled by the horizontal FOV. Level zero disables these optional cutoffs.
 const STATIC_CUTOFFS: [[(f32, f32); 5]; 4] = [
-    [(10., 150.), (100., 200.), (500., 250.), (2500., 350.), (7000., 400.)],
-    [(25., 50.), (200., 150.), (1000., 200.), (2500., 300.), (7000., 400.)],
-    [(50., 50.), (400., 150.), (1500., 200.), (5000., 300.), (20000., 350.)],
-    [(50., 35.), (500., 125.), (1750., 175.), (5250., 250.), (25000., 300.)],
+    [
+        (10., 150.),
+        (100., 200.),
+        (500., 250.),
+        (2500., 350.),
+        (7000., 400.),
+    ],
+    [
+        (25., 50.),
+        (200., 150.),
+        (1000., 200.),
+        (2500., 300.),
+        (7000., 400.),
+    ],
+    [
+        (50., 50.),
+        (400., 150.),
+        (1500., 200.),
+        (5000., 300.),
+        (20000., 350.),
+    ],
+    [
+        (50., 35.),
+        (500., 125.),
+        (1750., 175.),
+        (5250., 250.),
+        (25000., 300.),
+    ],
 ];
 const DYNAMIC_CUTOFFS: [[(f32, f32); 3]; 4] = [
     [(1., 80.), (3., 150.), (4000., 250.)],
@@ -241,18 +276,34 @@ const DYNAMIC_CUTOFFS: [[(f32, f32); 3]; 4] = [
 ];
 
 fn past_geometry_cutoff(radius: f32, distance_sq: f32, fov: f32, limits: &[(f32, f32)]) -> bool {
-    if radius <= 1e-4 || limits.is_empty() { return false; }
+    if radius <= 1e-4 || limits.is_empty() {
+        return false;
+    }
     let volume = (4.0 * std::f32::consts::PI / 3.0) * radius * radius * radius;
     let scaled_distance_sq = distance_sq * (fov / 67.0).powi(2);
-    limits.iter().any(|&(size, distance)| volume < size && scaled_distance_sq > distance * distance)
+    limits
+        .iter()
+        .any(|&(size, distance)| volume < size && scaled_distance_sq > distance * distance)
 }
 
 impl DynamicDrawInstance {
-    fn culled(&self, part: &GpuOgfSubMesh, camera: &FirstPersonCamera, cutoffs: &[(f32, f32)]) -> bool {
-        if cutoffs.is_empty() { return false; }
+    fn culled(
+        &self,
+        part: &GpuOgfSubMesh,
+        camera: &FirstPersonCamera,
+        cutoffs: &[(f32, f32)],
+    ) -> bool {
+        if cutoffs.is_empty() {
+            return false;
+        }
         part.bounds.is_some_and(|bounds| {
             let position = matrix_transform_point(&self.transform, bounds.center);
-            past_geometry_cutoff(bounds.radius, distance_sq(camera.position, position), camera.fov_deg, cutoffs)
+            past_geometry_cutoff(
+                bounds.radius,
+                distance_sq(camera.position, position),
+                camera.fov_deg,
+                cutoffs,
+            )
         })
     }
 }
@@ -272,7 +323,11 @@ fn classify_dynamic_visibility(
     // Offscreen models can cast visible shadows. Query the sun's caster volume
     // for each cascade, like r_dsgraph_render_subspace in render_sun_cascade.
     let shadows = std::array::from_fn(|cascade| {
-        sun_plan.is_some_and(|plan| plan.slots[cascade].cull_frustum.test_sphere(position, ENTITY_RADIUS))
+        sun_plan.is_some_and(|plan| {
+            plan.slots[cascade]
+                .cull_frustum
+                .test_sphere(position, ENTITY_RADIUS)
+        })
     });
     (camera || shadows.into_iter().any(|visible| visible))
         .then_some(DynamicVisibility { camera, shadows })
@@ -296,16 +351,29 @@ fn offscreen_dynamic_caster_uses_the_sun_volume_for_each_cascade() {
         CsmAtlasPacking::Row3x1,
         0.1,
         false,
-    ).unwrap();
-    let exclude = ClipFrustum { planes: vec![Plane { n: [1.0, 0.0, 0.0], d: 0.0 }] };
-    let include = ClipFrustum { planes: vec![Plane { n: [-1.0, 0.0, 0.0], d: 0.0 }] };
+    )
+    .unwrap();
+    let exclude = ClipFrustum {
+        planes: vec![Plane {
+            n: [1.0, 0.0, 0.0],
+            d: 0.0,
+        }],
+    };
+    let include = ClipFrustum {
+        planes: vec![Plane {
+            n: [-1.0, 0.0, 0.0],
+            d: 0.0,
+        }],
+    };
     plan.slots[0].cull_frustum = exclude.clone();
     plan.slots[1].cull_frustum = include.clone();
     plan.slots[2].cull_frustum = exclude.clone();
 
     let position = [8.0, 1.0, 15.0];
-    let offscreen = classify_dynamic_visibility(position, camera.position, &exclude, Some(&plan)).unwrap();
-    let onscreen = classify_dynamic_visibility(position, camera.position, &include, Some(&plan)).unwrap();
+    let offscreen =
+        classify_dynamic_visibility(position, camera.position, &exclude, Some(&plan)).unwrap();
+    let onscreen =
+        classify_dynamic_visibility(position, camera.position, &include, Some(&plan)).unwrap();
     assert!(!offscreen.camera);
     assert!(onscreen.camera);
     assert_eq!(offscreen.shadows, [false, true, false]);
@@ -322,22 +390,42 @@ struct HudMaterial {
 
 impl HudMaterial {
     fn from_model(spec: R4BlenderSpec) -> Option<Self> {
-        let R4BlenderSpec::DefferModel { strict_sorting, alpha_blend, alpha_ref, .. } = spec else {
+        let R4BlenderSpec::DefferModel {
+            strict_sorting,
+            alpha_blend,
+            alpha_ref,
+            ..
+        } = spec
+        else {
             return None;
         };
         // R4 CBlender_deffer_model::Compile chooses forward blending or an alpha test.
         let forward = strict_sorting || (alpha_blend && alpha_ref < 16);
         Some(Self {
-            blend: if forward { HudBlend::Alpha } else { HudBlend::Opaque },
-            alpha_ref: (forward || alpha_blend)
-                .then_some(if forward { alpha_ref.clamp(0, 255) as u8 } else { 200 }),
+            blend: if forward {
+                HudBlend::Alpha
+            } else {
+                HudBlend::Opaque
+            },
+            alpha_ref: (forward || alpha_blend).then_some(if forward {
+                alpha_ref.clamp(0, 255) as u8
+            } else {
+                200
+            }),
             strict_sorting,
         })
     }
 
     fn sort_order(self, distance_sq: f32) -> (bool, f32) {
         // r_dsgraph_render_hud traverses mapHUD front-to-back and mapHUDSorted back-to-front.
-        (self.strict_sorting, if self.strict_sorting { -distance_sq } else { distance_sq })
+        (
+            self.strict_sorting,
+            if self.strict_sorting {
+                -distance_sq
+            } else {
+                distance_sq
+            },
+        )
     }
 }
 
@@ -368,7 +456,10 @@ struct HudDrawBatch {
 #[test]
 fn hud_sort_order_draws_strict_glass_back_to_front_after_opaque() {
     let opaque = HudMaterial::default();
-    let glass = HudMaterial { strict_sorting: true, ..HudMaterial::default() };
+    let glass = HudMaterial {
+        strict_sorting: true,
+        ..HudMaterial::default()
+    };
     assert!(opaque.sort_order(10.0) < glass.sort_order(20.0));
     assert!(opaque.sort_order(1.0) < opaque.sort_order(2.0));
     assert!(glass.sort_order(2.0) < glass.sort_order(1.0));
@@ -401,6 +492,7 @@ pub struct RenderBridge {
     reduce_texture_lod_patterns: Option<Vec<String>>,
     show_hud_overlay: bool,
     show_hud_weapon: bool,
+    clear_models_on_unload: bool,
     geometry_optimization: (u32, u32, bool),
     hud_light_tracker: ObjectLightTracker,
     hud_light_config: LightTrackConfig,
@@ -412,6 +504,9 @@ pub struct RenderBridge {
     proxy_submeshes: Arc<[GpuOgfSubMesh]>,
     ui_font: Option<UiFontResource>,
     pause_font_height: u32,
+    script_fonts: BTreeMap<String, Option<UiFontResource>>,
+    script_font_height: u32,
+    script_ui_draw_count: usize,
     pause_fonts: BTreeMap<&'static str, Option<UiFontResource>>,
     native_tonemap: Option<TonemapParams>,
     native_middle_gray: [f32; 4],
@@ -419,6 +514,7 @@ pub struct RenderBridge {
     ui_font_attempted: bool,
     ui_equipment_tex: Option<DescriptorIndex>,
     ui_grid_tex: Option<DescriptorIndex>,
+    scope_layouts: BTreeMap<(u8, String), Vec<([f32; 4], DescriptorIndex)>>,
     inventory_atlas: Option<UiTextureAtlasMap>,
     ui_cursor: Option<crate::ui_pause::layout::CursorSequence>,
     queued_cursor: Option<(f32, f32)>,
@@ -430,10 +526,14 @@ impl RenderBridge {
     pub fn new(renderer: &mut Dx12Renderer, mut config: RenderBridgeConfig) -> WinResult<Self> {
         config.csm_tile_size = config.csm_tile_size.max(32);
 
-        let fallback_albedo = load_solid_dds(renderer, "__engine_fallback_albedo.dds", 210, 210, 210, 255)?;
-        let fallback_normal = load_solid_dds(renderer, "__engine_fallback_normal.dds", 128, 128, 255, 128)?;
-        let fallback_material = load_solid_dds(renderer, "__engine_fallback_material.dds", 0, 128, 64, 1)?;
-        let fallback_white = load_solid_dds(renderer, "__engine_fallback_white.dds", 255, 255, 255, 255)?;
+        let fallback_albedo =
+            load_solid_dds(renderer, "__engine_fallback_albedo.dds", 210, 210, 210, 255)?;
+        let fallback_normal =
+            load_solid_dds(renderer, "__engine_fallback_normal.dds", 128, 128, 255, 128)?;
+        let fallback_material =
+            load_solid_dds(renderer, "__engine_fallback_material.dds", 0, 128, 64, 1)?;
+        let fallback_white =
+            load_solid_dds(renderer, "__engine_fallback_white.dds", 255, 255, 255, 255)?;
 
         let csm_atlas = CascadedShadowAtlas::new(
             &renderer.device_ctx.device,
@@ -474,6 +574,7 @@ impl RenderBridge {
             reduce_texture_lod_patterns: None,
             show_hud_overlay: true,
             show_hud_weapon: true,
+            clear_models_on_unload: true,
             geometry_optimization: (0, 0, true),
             hud_light_tracker: ObjectLightTracker::default(),
             hud_light_config: LightTrackConfig::default(),
@@ -491,6 +592,9 @@ impl RenderBridge {
             }]),
             ui_font: None,
             pause_font_height: 0,
+            script_fonts: BTreeMap::new(),
+            script_font_height: 0,
+            script_ui_draw_count: 0,
             pause_fonts: BTreeMap::new(),
             native_tonemap: None,
             native_middle_gray: [1.0, 0.0, 1.0, 0.0],
@@ -498,6 +602,7 @@ impl RenderBridge {
             ui_font_attempted: false,
             ui_equipment_tex: None,
             ui_grid_tex: None,
+            scope_layouts: BTreeMap::new(),
             inventory_atlas: None,
             ui_cursor: None,
             queued_cursor: None,
@@ -508,13 +613,21 @@ impl RenderBridge {
     /// Mark world GPU caches dirty so the next frame re-uploads static geometry/lights.
     pub fn invalidate_world(&mut self) {
         self.retire_static_meshes();
-        for submeshes in std::mem::take(&mut self.dynamic_ogf_cache).into_values() {
-            self.retired_world_meshes.extend(submeshes.iter().map(|mesh| mesh.mesh_handle));
+        if self.clear_models_on_unload {
+            for submeshes in std::mem::take(&mut self.dynamic_ogf_cache).into_values() {
+                self.retired_world_meshes
+                    .extend(submeshes.iter().map(|mesh| mesh.mesh_handle));
+            }
         }
         self.world_lights.clear();
         self.level_details = None;
         self.hud_light_tracker = ObjectLightTracker::default();
         self.world_synced = false;
+    }
+
+    /// Apply Anomaly's `r__clear_models_on_unload` console flag to the dynamic OGF cache.
+    pub(crate) fn set_clear_models_on_unload(&mut self, enabled: bool) {
+        self.clear_models_on_unload = enabled;
     }
 
     fn retire_static_meshes(&mut self) {
@@ -534,7 +647,12 @@ impl RenderBridge {
         self.show_hud_weapon = weapon;
     }
 
-    pub(crate) fn set_geometry_optimization(&mut self, static_level: u32, dynamic_level: u32, shadows: bool) {
+    pub(crate) fn set_geometry_optimization(
+        &mut self,
+        static_level: u32,
+        dynamic_level: u32,
+        shadows: bool,
+    ) {
         self.geometry_optimization = (static_level, dynamic_level, shadows);
     }
 
@@ -544,10 +662,24 @@ impl RenderBridge {
         self.hud_textures.clear();
     }
 
-    fn load_material_texture(&self, renderer: &mut Dx12Renderer, vfs: Option<&VirtualFileSystem>, path: &str) -> Option<DescriptorIndex> {
-        let reduce = self.reduce_texture_lod_patterns.as_deref().unwrap_or_default().iter()
+    fn load_material_texture(
+        &self,
+        renderer: &mut Dx12Renderer,
+        vfs: Option<&VirtualFileSystem>,
+        path: &str,
+    ) -> Option<DescriptorIndex> {
+        let reduce = self
+            .reduce_texture_lod_patterns
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
             .any(|pattern| path.contains(pattern));
-        try_load_vfs_texture_mips(renderer, vfs, path, hud_first_mip(self.world_texture_lod, reduce))
+        try_load_vfs_texture_mips(
+            renderer,
+            vfs,
+            path,
+            hud_first_mip(self.world_texture_lod, reduce),
+        )
     }
 
     /// Enqueue a billboard particle instance for the upcoming Stage (e) particle pass.
@@ -582,9 +714,12 @@ impl RenderBridge {
     ) -> WinResult<()> {
         const GEOMETRY_PAGE_BYTES: usize = 8 * 1024 * 1024;
 
-        if self.world_texture_lod > 0 && let Some(vfs) = vfs {
+        if self.world_texture_lod > 0
+            && let Some(vfs) = vfs
+        {
             self.reduce_texture_lod_patterns.get_or_insert_with(|| {
-                load_ltx_tree_from_vfs(vfs, "$game_configs$/system.ltx", &[]).ok()
+                load_ltx_tree_from_vfs(vfs, "$game_configs$/system.ltx", &[])
+                    .ok()
                     .and_then(|mut config| config.sections.remove("reduce_lod_texture_list"))
                     .map_or_else(Vec::new, |section| section.entries.into_keys().collect())
             });
@@ -597,48 +732,83 @@ impl RenderBridge {
                                vertices: &[LevelVertex],
                                indices: &[u16],
                                ranges: &[StaticMeshRange],
-                               visuals: &[(&'world LoadedVisualMesh, bool)]| -> WinResult<()> {
+                               visuals: &[(&'world LoadedVisualMesh, bool)]|
+         -> WinResult<()> {
             if visuals.is_empty() {
                 return Ok(());
             }
-            let mut handles = renderer.create_level_mesh_page(vertices, indices, ranges)?.into_iter();
+            let mut handles = renderer
+                .create_level_mesh_page(vertices, indices, ranges)?
+                .into_iter();
             for &(visual, has_fastpath) in visuals {
                 let mesh_handle = handles.next().expect("one range per visual");
-                let fastpath_handle = has_fastpath.then(|| handles.next().expect("one range per fastpath"));
+                let fastpath_handle =
+                    has_fastpath.then(|| handles.next().expect("one range per fastpath"));
 
                 let shader = visual.shader.as_ref();
-                let ((albedo_tex, normal_tex, material_tex), surface, hemisphere_map, forward) = *world_materials
-                    .entry(shader.map_or("", |shader| shader.raw.as_str()))
-                    .or_insert_with(|| {
-                        let spec = shader.zip(shader_library.as_ref())
-                            .and_then(|(shader, library)| library.find_blender(&shader.shader))
-                            .and_then(R4BlenderSpec::from_blender_shader);
-                        // uber_deffer binds the third texture when it is the baked lightmap.
-                        let hemisphere_map = shader
-                            .and_then(|shader| shader.textures.get(2))
-                            .filter(|stem| stem.starts_with("lmap"))
-                            .and_then(|stem| resolve_level_texture_vpath(vfs?, &world.level_dir, stem))
-                            .and_then(|path| try_load_vfs_texture(renderer, vfs, &path));
-                        let forward = match &spec {
-                            Some(R4BlenderSpec::DefferAref { alpha_blend: true, alpha_ref, lmapped, .. }) => {
-                                let lightmap = if *lmapped {
-                                    shader.and_then(|shader| shader.textures.get(1))
-                                        .and_then(|stem| resolve_level_texture_vpath(vfs?, &world.level_dir, stem))
-                                        .and_then(|path| try_load_vfs_texture(renderer, vfs, &path))
-                                } else {
-                                    None
-                                };
-                                Some(LevelForwardMaterial { lightmap, alpha_ref: (*alpha_ref).clamp(0, 255) as u8 })
-                            }
-                            _ => None,
-                        };
-                        (
-                            self.resolve_material_textures(renderer, vfs, &visual.texture_links),
-                            self.resolve_world_surface(renderer, vfs, &world.level_dir, spec, &visual.texture_links),
-                            hemisphere_map,
-                            forward,
-                        )
-                    });
+                let ((albedo_tex, normal_tex, material_tex), surface, hemisphere_map, forward) =
+                    *world_materials
+                        .entry(shader.map_or("", |shader| shader.raw.as_str()))
+                        .or_insert_with(|| {
+                            let spec = shader
+                                .zip(shader_library.as_ref())
+                                .and_then(|(shader, library)| library.find_blender(&shader.shader))
+                                .and_then(R4BlenderSpec::from_blender_shader);
+                            // uber_deffer binds the third texture when it is the baked lightmap.
+                            let hemisphere_map = shader
+                                .and_then(|shader| shader.textures.get(2))
+                                .filter(|stem| stem.starts_with("lmap"))
+                                .and_then(|stem| {
+                                    resolve_level_texture_vpath(vfs?, &world.level_dir, stem)
+                                })
+                                .and_then(|path| try_load_vfs_texture(renderer, vfs, &path));
+                            let forward = match &spec {
+                                Some(R4BlenderSpec::DefferAref {
+                                    alpha_blend: true,
+                                    alpha_ref,
+                                    lmapped,
+                                    ..
+                                }) => {
+                                    let lightmap = if *lmapped {
+                                        shader
+                                            .and_then(|shader| shader.textures.get(1))
+                                            .and_then(|stem| {
+                                                resolve_level_texture_vpath(
+                                                    vfs?,
+                                                    &world.level_dir,
+                                                    stem,
+                                                )
+                                            })
+                                            .and_then(|path| {
+                                                try_load_vfs_texture(renderer, vfs, &path)
+                                            })
+                                    } else {
+                                        None
+                                    };
+                                    Some(LevelForwardMaterial {
+                                        lightmap,
+                                        alpha_ref: (*alpha_ref).clamp(0, 255) as u8,
+                                    })
+                                }
+                                _ => None,
+                            };
+                            (
+                                self.resolve_material_textures(
+                                    renderer,
+                                    vfs,
+                                    &visual.texture_links,
+                                ),
+                                self.resolve_world_surface(
+                                    renderer,
+                                    vfs,
+                                    &world.level_dir,
+                                    spec,
+                                    &visual.texture_links,
+                                ),
+                                hemisphere_map,
+                                forward,
+                            )
+                        });
 
                 self.world_meshes.push(GpuWorldMesh {
                     mesh_handle,
@@ -652,8 +822,12 @@ impl RenderBridge {
                     bsphere_center: visual.bsphere.center,
                     bsphere_radius: visual.bsphere.radius,
                     // CBlender_deffer_aref has no shadow element for alpha blends.
-                    is_static_caster: forward.is_none() && !matches!(visual.visual_type, OgfVisualType::Lod),
-                    can_optimize: !matches!(visual.visual_type, OgfVisualType::Lod | OgfVisualType::TreeSt | OgfVisualType::TreePm),
+                    is_static_caster: forward.is_none()
+                        && !matches!(visual.visual_type, OgfVisualType::Lod),
+                    can_optimize: !matches!(
+                        visual.visual_type,
+                        OgfVisualType::Lod | OgfVisualType::TreeSt | OgfVisualType::TreePm
+                    ),
                 });
             }
             Ok(())
@@ -664,7 +838,9 @@ impl RenderBridge {
             if visual.mesh.vertices.is_empty() || visual.mesh.indices.is_empty() {
                 continue;
             }
-            let fastpath = visual.fastpath.as_ref()
+            let fastpath = visual
+                .fastpath
+                .as_ref()
                 .filter(|mesh| !mesh.vertices.is_empty() && !mesh.indices.is_empty());
             for mesh in std::iter::once(&visual.mesh).chain(fastpath) {
                 let vertex_start = vertices.len();
@@ -682,7 +858,8 @@ impl RenderBridge {
                 });
             }
             pending.push((visual, fastpath.is_some()));
-            if std::mem::size_of_val(vertices.as_slice()) + std::mem::size_of_val(indices.as_slice())
+            if std::mem::size_of_val(vertices.as_slice())
+                + std::mem::size_of_val(indices.as_slice())
                 >= GEOMETRY_PAGE_BYTES
             {
                 upload_page(renderer, &vertices, &indices, &ranges, &pending)?;
@@ -737,14 +914,18 @@ impl RenderBridge {
                 let gpu_verts = DetailManager::build_gpu_mesh(obj);
                 let texture = if !obj.texture.is_empty() {
                     let vpath = vfs
-                        .and_then(|vfs| resolve_level_texture_vpath(vfs, &world.level_dir, &obj.texture))
+                        .and_then(|vfs| {
+                            resolve_level_texture_vpath(vfs, &world.level_dir, &obj.texture)
+                        })
                         .unwrap_or_else(|| texture_stem_to_dds_vpath(&obj.texture));
                     self.load_material_texture(renderer, vfs, &vpath)
                 } else {
                     Some(self.fallback_white)
                 };
                 let prototype = if let Some(texture) = texture {
-                    renderer.create_detail_mesh(&gpu_verts)?.map(|mesh| DetailPrototype { mesh, texture })
+                    renderer
+                        .create_detail_mesh(&gpu_verts)?
+                        .map(|mesh| DetailPrototype { mesh, texture })
                 } else {
                     None
                 };
@@ -766,9 +947,14 @@ impl RenderBridge {
         links: &[ResolvedTextureLinks],
     ) -> (DescriptorIndex, DescriptorIndex, DescriptorIndex) {
         let Some(first) = links.first() else {
-            return (self.fallback_albedo, self.fallback_normal, self.fallback_material);
+            return (
+                self.fallback_albedo,
+                self.fallback_normal,
+                self.fallback_material,
+            );
         };
-        let albedo = self.load_material_texture(renderer, vfs, &first.diffuse_dds)
+        let albedo = self
+            .load_material_texture(renderer, vfs, &first.diffuse_dds)
             .unwrap_or(self.fallback_albedo);
         let normal_vpath = first
             .ext_normal_map_dds
@@ -794,7 +980,13 @@ impl RenderBridge {
         links: &[ResolvedTextureLinks],
     ) -> GBufferSurface {
         match spec {
-            Some(R4BlenderSpec::BmmD { r_detail, g_detail, b_detail, a_detail, .. }) => {
+            Some(R4BlenderSpec::BmmD {
+                r_detail,
+                g_detail,
+                b_detail,
+                a_detail,
+                ..
+            }) => {
                 let (Some(vfs), Some(base)) = (vfs, links.first()) else {
                     return GBufferSurface::Opaque;
                 };
@@ -813,8 +1005,12 @@ impl RenderBridge {
             }
             // The deferred base aref shader uses def_aref (200/255). The
             // stored CBlender_deffer_aref threshold applies to its forward blend pass.
-            Some(R4BlenderSpec::Tree { alpha_blend: true, .. })
-            | Some(R4BlenderSpec::DefferAref { alpha_blend: false, .. }) => GBufferSurface::AlphaTest(200),
+            Some(R4BlenderSpec::Tree {
+                alpha_blend: true, ..
+            })
+            | Some(R4BlenderSpec::DefferAref {
+                alpha_blend: false, ..
+            }) => GBufferSurface::AlphaTest(200),
             _ => GBufferSurface::Opaque,
         }
     }
@@ -841,14 +1037,26 @@ impl RenderBridge {
             return Ok(proxy(cached));
         }
         let mut submeshes = Vec::new();
-        let fallback = (self.fallback_albedo, self.fallback_normal, self.fallback_material);
+        let fallback = (
+            self.fallback_albedo,
+            self.fallback_normal,
+            self.fallback_material,
+        );
         for path in model_search_paths(&key, world.map(|world| world.level_dir.as_str())) {
             if let Some(model) = world.and_then(|world| world.dynamic_models.get(&path)) {
                 let material = self.resolve_material_textures(renderer, vfs, &model.texture_links);
                 self.collect_ogf_submeshes(renderer, vfs, &model.model, material, &mut submeshes)?;
-            } else if let Some(vfs) = vfs && vfs.exists(&path) {
+            } else if let Some(vfs) = vfs
+                && vfs.exists(&path)
+            {
                 match load_ogf_from_vfs(vfs, &path) {
-                    Ok(model) => self.collect_ogf_submeshes(renderer, Some(vfs), &model, fallback, &mut submeshes)?,
+                    Ok(model) => self.collect_ogf_submeshes(
+                        renderer,
+                        Some(vfs),
+                        &model,
+                        fallback,
+                        &mut submeshes,
+                    )?,
                     Err(error) => eprintln!("[model] {path}: {error}"),
                 }
             }
@@ -876,7 +1084,8 @@ impl RenderBridge {
         {
             let static_verts = verts.to_static_attributes();
             if let Some(mesh_handle) = upload_resolved_mesh(renderer, &static_verts, indices)? {
-                let (albedo_tex, normal_tex, material_tex) = vfs.zip(model.texture.as_ref())
+                let (albedo_tex, normal_tex, material_tex) = vfs
+                    .zip(model.texture.as_ref())
                     .and_then(|(vfs, link)| resolve_ogf_texture_links(vfs, link).ok())
                     .map(|link| self.resolve_material_textures(renderer, vfs, &[link]))
                     .unwrap_or(default_mats);
@@ -914,30 +1123,58 @@ impl RenderBridge {
             return Ok(draws);
         };
 
-        let current_level_id = alife.game_graph.as_ref().zip(world).and_then(|(graph, world)| {
-            let name = canonical_level_name(&world.level_dir);
-            graph.header.levels.iter().find(|level| level.name.eq_ignore_ascii_case(&name)).map(|level| level.id)
-        });
+        let current_level_id = alife
+            .game_graph
+            .as_ref()
+            .zip(world)
+            .and_then(|(graph, world)| {
+                let name = canonical_level_name(&world.level_dir);
+                graph
+                    .header
+                    .levels
+                    .iter()
+                    .find(|level| level.name.eq_ignore_ascii_case(&name))
+                    .map(|level| level.id)
+            });
         // Only unowned entities from this level can be drawn as independent world objects.
         for ent in alife.entities.values() {
-            if !ent.online || ent.parent_id != INVALID_OBJECT_ID || ent.role == EntityRole::LocalHostActor {
-                continue;
-            }
-            if let (Some(graph), Some(level_id), Some(_)) = (&alife.game_graph, current_level_id, &ent.source_scop)
-                && !graph.vertices.get(usize::from(ent.game_vertex_id)).is_some_and(|vertex| vertex.level_id == level_id)
+            if !ent.online
+                || ent.parent_id != INVALID_OBJECT_ID
+                || ent.role == EntityRole::LocalHostActor
             {
                 continue;
             }
-            let Some(visibility) = classify_dynamic_visibility(ent.position, cam_pos, frustum, sun_plan) else {
+            if let (Some(graph), Some(level_id), Some(_)) =
+                (&alife.game_graph, current_level_id, &ent.source_scop)
+                && !graph
+                    .vertices
+                    .get(usize::from(ent.game_vertex_id))
+                    .is_some_and(|vertex| vertex.level_id == level_id)
+            {
+                continue;
+            }
+            let Some(visibility) =
+                classify_dynamic_visibility(ent.position, cam_pos, frustum, sun_plan)
+            else {
                 continue;
             };
-            let configured_visual = inventory.and_then(|inventory| inventory.world_visual_for_section(&ent.section));
-            let Some(visual_key) = ent.visual_name.as_deref().filter(|name| !name.is_empty()).or(configured_visual) else {
+            let configured_visual =
+                inventory.and_then(|inventory| inventory.world_visual_for_section(&ent.section));
+            let Some(visual_key) = ent
+                .visual_name
+                .as_deref()
+                .filter(|name| !name.is_empty())
+                .or(configured_visual)
+            else {
                 continue;
             };
-            let mut submeshes = self.ensure_dynamic_ogf_cached(renderer, vfs, visual_key, world, false)?;
-            if submeshes.is_empty() && let Some(configured) = configured_visual.filter(|name| *name != visual_key) {
-                submeshes = self.ensure_dynamic_ogf_cached(renderer, vfs, configured, world, false)?;
+            let mut submeshes =
+                self.ensure_dynamic_ogf_cached(renderer, vfs, visual_key, world, false)?;
+            if submeshes.is_empty()
+                && let Some(configured) = configured_visual.filter(|name| *name != visual_key)
+            {
+                submeshes =
+                    self.ensure_dynamic_ogf_cached(renderer, vfs, configured, world, false)?;
             }
             if submeshes.is_empty() {
                 continue;
@@ -956,7 +1193,9 @@ impl RenderBridge {
 
         // Connected co-op peers (`RemotePeerAvatar`)
         for peer in alife.remote_peers.values() {
-            let Some(visibility) = classify_dynamic_visibility(peer.position, cam_pos, frustum, sun_plan) else {
+            let Some(visibility) =
+                classify_dynamic_visibility(peer.position, cam_pos, frustum, sun_plan)
+            else {
                 continue;
             };
             let xf = matrix_set_xyz_translate([peer.pitch, peer.yaw, 0.0], peer.position);
@@ -965,7 +1204,8 @@ impl RenderBridge {
 
             let vpath = peer.visual_path();
             let visual_key = vpath.unwrap_or("__default_coop_peer_proxy");
-            let submeshes = self.ensure_dynamic_ogf_cached(renderer, vfs, visual_key, world, true)?;
+            let submeshes =
+                self.ensure_dynamic_ogf_cached(renderer, vfs, visual_key, world, true)?;
             draws.push(DynamicDrawInstance {
                 submeshes,
                 transform_index: tf_idx,
@@ -991,7 +1231,17 @@ impl RenderBridge {
         dt: f32,
         elapsed_sec: f32,
     ) -> WinResult<FrameRenderStats> {
-        self.render_frame_with_hud(renderer, camera, world, alife, vfs, hud, None, dt, elapsed_sec)
+        self.render_frame_with_hud(
+            renderer,
+            camera,
+            world,
+            alife,
+            vfs,
+            hud,
+            None,
+            dt,
+            elapsed_sec,
+        )
     }
 
     /// Execute all 7 DX12 render graph passes plus optional first-person HUD weapon pass & combat FX.
@@ -1070,7 +1320,11 @@ impl RenderBridge {
             self.pause_fonts.clear();
         }
         let sections = menu.font_sections();
-        if let Some(vfs) = vfs && sections.iter().any(|section| !self.pause_fonts.contains_key(section)) {
+        if let Some(vfs) = vfs
+            && sections
+                .iter()
+                .any(|section| !self.pause_fonts.contains_key(section))
+        {
             let fonts = load_ltx_tree_from_vfs(vfs, "$game_configs$/fonts.ltx", &[]).ok();
             for section in sections {
                 self.pause_fonts.entry(section).or_insert_with(|| {
@@ -1081,11 +1335,118 @@ impl RenderBridge {
         if let Some(vfs) = vfs {
             self.ensure_inventory_atlas(vfs);
         }
-        let fallback = self.ui_font.as_ref().or_else(|| self.pause_fonts.values().find_map(Option::as_ref));
-        let fonts = sections.map(|section| self.pause_fonts.get(section).and_then(Option::as_ref).or(fallback));
+        let fallback = self
+            .ui_font
+            .as_ref()
+            .or_else(|| self.pause_fonts.values().find_map(Option::as_ref));
+        let fonts = sections.map(|section| {
+            self.pause_fonts
+                .get(section)
+                .and_then(Option::as_ref)
+                .or(fallback)
+        });
         renderer.clear_backbuffer([0.025, 0.032, 0.033, 1.0]);
-        menu.render(renderer, fonts, [width, height], single_player, vfs, self.inventory_atlas.as_ref(), cursor);
+        menu.render(
+            renderer,
+            fonts,
+            [width, height],
+            single_player,
+            vfs,
+            self.inventory_atlas.as_ref(),
+            cursor,
+        );
         self.ui_cursor_drawn = self.draw_ui_cursor(renderer, vfs, [width, height], cursor);
+        renderer.ui_flush(width, height)
+    }
+
+    pub fn script_ui_draw_count(&self) -> usize {
+        self.script_ui_draw_count
+    }
+
+    pub(crate) fn render_script_ui(
+        &mut self,
+        renderer: &mut Dx12Renderer,
+        vfs: Option<&VirtualFileSystem>,
+        draws: &[xray_script::UiDraw],
+    ) -> WinResult<()> {
+        use crate::ui_pause::layout::{MenuArt, draw_text_in};
+        use xray_formats::xml_ui::UiViewport;
+        use xray_script::UiDraw;
+
+        self.script_ui_draw_count = 0;
+        let Some(vfs) = vfs.filter(|_| !draws.is_empty()) else {
+            return Ok(());
+        };
+        let (width, height) = (renderer.stats().width, renderer.stats().height);
+        let viewport = UiViewport::new(width as f32, height as f32);
+        if self.script_font_height != height {
+            self.script_font_height = height;
+            self.script_fonts.clear();
+        }
+        let font_sections: std::collections::BTreeSet<_> = draws
+            .iter()
+            .filter_map(|draw| match draw {
+                UiDraw::Text { font, .. } if !self.script_fonts.contains_key(font) => {
+                    Some(font.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        if !font_sections.is_empty() {
+            let config = load_ltx_tree_from_vfs(vfs, "$game_configs$/fonts.ltx", &[]).ok();
+            for section in font_sections {
+                let resource = config
+                    .as_ref()
+                    .and_then(|config| load_ui_font(renderer, vfs, config, section, height));
+                self.script_fonts.insert(section.to_owned(), resource);
+            }
+        }
+
+        if draws
+            .iter()
+            .any(|draw| matches!(draw, UiDraw::Texture { .. }))
+        {
+            self.ensure_inventory_atlas(vfs);
+        }
+        for draw in draws {
+            let submitted = match draw {
+                UiDraw::Texture {
+                    name,
+                    rect,
+                    source,
+                    color,
+                    stretch,
+                } => MenuArt {
+                    renderer,
+                    vfs: Some(vfs),
+                    atlas: self.inventory_atlas.as_ref(),
+                    vp: viewport,
+                }
+                .draw_texture(name, *rect, *source, *color, *stretch),
+                UiDraw::Text {
+                    text,
+                    font,
+                    rect,
+                    align,
+                    color,
+                } => {
+                    if let Some(Some(font)) = self.script_fonts.get(font) {
+                        draw_text_in(
+                            renderer,
+                            font,
+                            text,
+                            viewport.virtual_to_screen_rect(*rect),
+                            *align,
+                            *color,
+                        );
+                        true
+                    } else {
+                        false
+                    }
+                }
+            };
+            self.script_ui_draw_count += usize::from(submitted);
+        }
         renderer.ui_flush(width, height)
     }
 
@@ -1105,26 +1466,34 @@ impl RenderBridge {
         [width, height]: [u32; 2],
         position: (f32, f32),
     ) -> bool {
-        self.ui_cursor.as_ref().is_some_and(|cursor| cursor.draw(
-            &mut crate::ui_pause::layout::MenuArt {
-                renderer, vfs, atlas: self.inventory_atlas.as_ref(),
-                vp: xray_formats::xml_ui::UiViewport::new(width as f32, height as f32),
-            },
-            position,
-            [width, height],
-        ))
+        self.ui_cursor.as_ref().is_some_and(|cursor| {
+            cursor.draw(
+                &mut crate::ui_pause::layout::MenuArt {
+                    renderer,
+                    vfs,
+                    atlas: self.inventory_atlas.as_ref(),
+                    vp: xray_formats::xml_ui::UiViewport::new(width as f32, height as f32),
+                },
+                position,
+                [width, height],
+            )
+        })
     }
 
     pub(crate) fn reset_pause_fonts(&mut self) {
+        self.script_fonts.clear();
         self.pause_fonts.clear();
         self.inventory_atlas = None;
+        self.scope_layouts.clear();
     }
 
     fn ensure_inventory_atlas(&mut self, vfs: &VirtualFileSystem) -> &UiTextureAtlasMap {
         self.inventory_atlas.get_or_insert_with(|| {
             load_ui_texture_atlases_from_vfs(vfs).unwrap_or_else(|_| {
                 let mut map = UiTextureAtlasMap::default();
-                if let Ok(doc) = load_xml_from_vfs(vfs, "configs/ui/textures_descr/ui_actor_menu.xml") {
+                if let Ok(doc) =
+                    load_xml_from_vfs(vfs, "configs/ui/textures_descr/ui_actor_menu.xml")
+                {
                     map.merge_doc(&doc);
                 }
                 map
@@ -1142,7 +1511,9 @@ impl RenderBridge {
             return Ok(());
         }
         let paths = inventory.panel_texture_paths(
-            renderer.width, renderer.height, self.ensure_inventory_atlas(vfs),
+            renderer.width,
+            renderer.height,
+            self.ensure_inventory_atlas(vfs),
         );
         renderer.with_asset_uploads(|renderer| {
             for path in paths {
@@ -1159,7 +1530,11 @@ impl RenderBridge {
     pub(crate) fn set_scene_settings(&mut self, scene: SceneSettings) {
         if let Some(details) = &mut self.level_details
             && (scene.grass_radius, scene.grass_density, scene.grass_height)
-                != (self.scene.grass_radius, self.scene.grass_density, self.scene.grass_height)
+                != (
+                    self.scene.grass_radius,
+                    self.scene.grass_density,
+                    self.scene.grass_height,
+                )
         {
             details.cache = None;
         }
@@ -1182,7 +1557,9 @@ impl RenderBridge {
         let mut has_native_settings = false;
         for line in profile.lines() {
             let mut words = line.split_whitespace();
-            let (Some(cvar), Some(value)) = (words.next(), words.next()) else { continue };
+            let (Some(cvar), Some(value)) = (words.next(), words.next()) else {
+                continue;
+            };
             if cvar == "r2_sun" {
                 scene.sunlight = !matches!(value, "off" | "0");
                 continue;
@@ -1212,7 +1589,9 @@ impl RenderBridge {
                 }
                 continue;
             }
-            let Ok(value) = value.parse::<f32>() else { continue };
+            let Ok(value) = value.parse::<f32>() else {
+                continue;
+            };
             match cvar {
                 "r__geometry_lod" if (0.1..=1.5).contains(&value) => {
                     scene.geometry_lod = value;
@@ -1246,15 +1625,21 @@ impl RenderBridge {
             }
             if cvar.starts_with("r2_tonemap_") {
                 match cvar {
-                    "r2_tonemap_middlegray" if (0.0..=2.0).contains(&value) => luminance.middle_gray = value,
-                    "r2_tonemap_lowlum" if (0.0001..=1.0).contains(&value) => luminance.low_lum = value,
+                    "r2_tonemap_middlegray" if (0.0..=2.0).contains(&value) => {
+                        luminance.middle_gray = value
+                    }
+                    "r2_tonemap_lowlum" if (0.0001..=1.0).contains(&value) => {
+                        luminance.low_lum = value
+                    }
                     "r2_tonemap_amount" if (0.0..=1.0).contains(&value) => luminance.amount = value,
                     _ => continue,
                 }
                 has_native_settings = true;
                 continue;
             }
-            let Some(parameter) = cvar.strip_prefix("r2_tnmp_") else { continue };
+            let Some(parameter) = cvar.strip_prefix("r2_tnmp_") else {
+                continue;
+            };
             if !(0.0..=20.0).contains(&value) {
                 continue;
             }
@@ -1275,7 +1660,11 @@ impl RenderBridge {
         }
         self.native_tonemap = has_native_settings.then_some(tonemap);
         self.set_scene_settings(scene);
-        let amount = if luminance.tonemap_enabled { luminance.amount } else { 0.0 };
+        let amount = if luminance.tonemap_enabled {
+            luminance.amount
+        } else {
+            0.0
+        };
         self.native_middle_gray = [
             1.0 + (luminance.middle_gray - 1.0) * amount,
             amount,
@@ -1295,7 +1684,9 @@ impl RenderBridge {
         if parts.is_empty() {
             return None;
         }
-        if self.hud_materials.is_none() && let Some(vfs) = vfs {
+        if self.hud_materials.is_none()
+            && let Some(vfs) = vfs
+        {
             self.hud_materials = Some(load_hud_materials(vfs));
         }
         let mut batch = HudDrawBatch {
@@ -1309,8 +1700,12 @@ impl RenderBridge {
             // Monolith binds m_WVP, composing view and model transforms before
             // rasterization so local vertices retain precision near the camera.
             let model_view = matrix_mul_43(&batch.camera.view, &part.world_transform);
-            batch.transforms.push(matrix_mul_44(&batch.camera.proj, &model_view));
-            let material = part.shader.as_deref()
+            batch
+                .transforms
+                .push(matrix_mul_44(&batch.camera.proj, &model_view));
+            let material = part
+                .shader
+                .as_deref()
                 .and_then(|name| self.hud_materials.as_ref()?.get(name))
                 .copied()
                 .unwrap_or_default();
@@ -1318,13 +1713,27 @@ impl RenderBridge {
             let order = material.sort_order(distance_sq(camera.position, center));
             let lod = self.hud_texture_lod;
             let textures = self.resolve_hud_textures(
-                renderer, vfs, part.texture_vpath.as_deref(), material.blend,
+                renderer,
+                vfs,
+                part.texture_vpath.as_deref(),
+                material.blend,
                 |path| hud_first_mip(lod, weapon.is_lod_reduced_texture(path)),
             );
-            batch.draws.push(HudDrawItem { part, textures, material, transform_index, order });
+            batch.draws.push(HudDrawItem {
+                part,
+                textures,
+                material,
+                transform_index,
+                order,
+            });
         }
         batch.camera.set_hud_draw_layout(None);
-        batch.draws.sort_by(|a, b| a.order.0.cmp(&b.order.0).then_with(|| a.order.1.total_cmp(&b.order.1)));
+        batch.draws.sort_by(|a, b| {
+            a.order
+                .0
+                .cmp(&b.order.0)
+                .then_with(|| a.order.1.total_cmp(&b.order.1))
+        });
         Some(batch)
     }
 
@@ -1343,7 +1752,9 @@ impl RenderBridge {
             packed_bump: false,
             material_id: 1.0,
         };
-        let (Some(texture), Some(vfs)) = (texture, vfs) else { return textures };
+        let (Some(texture), Some(vfs)) = (texture, vfs) else {
+            return textures;
+        };
         let opaque = blend == HudBlend::Opaque;
         let key = (texture_stem_to_dds_vpath(texture), opaque);
         if let Some(cached) = self.hud_textures.get(&key) {
@@ -1365,7 +1776,9 @@ impl RenderBridge {
                         textures.normal_error = load(renderer, &bump.bump_hash_dds);
                     }
                 }
-                if textures.normal.is_none() && let Some(path) = links.ext_normal_map_dds {
+                if textures.normal.is_none()
+                    && let Some(path) = links.ext_normal_map_dds
+                {
                     textures.normal = load(renderer, &path);
                 }
             }
@@ -1381,7 +1794,9 @@ impl RenderBridge {
         batch: &HudDrawBatch,
         forward_lights: Option<u32>,
     ) -> WinResult<u32> {
-        let mut draws = batch.draws.iter()
+        let mut draws = batch
+            .draws
+            .iter()
             .filter(|draw| (draw.material.blend != HudBlend::Opaque) == forward_lights.is_some())
             .peekable();
         if draws.peek().is_none() {
@@ -1392,7 +1807,11 @@ impl RenderBridge {
         let mut count = 0;
         for draw in draws {
             let part = &draw.part;
-            let mesh = if let Some(cached) = self.hud_mesh_cache.get(&part.key).filter(|_| !part.transient) {
+            let mesh = if let Some(cached) = self
+                .hud_mesh_cache
+                .get(&part.key)
+                .filter(|_| !part.transient)
+            {
                 *cached
             } else {
                 let mesh = renderer.create_hud_mesh(&part.vertices, &part.indices)?;
@@ -1405,12 +1824,20 @@ impl RenderBridge {
             let material = draw.material;
             let result = match forward_lights {
                 Some(lights) => renderer.draw_hud_mesh_with_material(
-                    mesh, Some(textures.albedo), draw.transform_index, lights,
-                    material.blend, material.alpha_ref,
+                    mesh,
+                    Some(textures.albedo),
+                    draw.transform_index,
+                    lights,
+                    material.blend,
+                    material.alpha_ref,
                 ),
                 None => renderer.draw_gbuffer_surface(
-                    mesh, Some(textures.albedo), textures.normal, textures.normal_error,
-                    draw.transform_index, GBufferSurface::Hud {
+                    mesh,
+                    Some(textures.albedo),
+                    textures.normal,
+                    textures.normal_error,
+                    draw.transform_index,
+                    GBufferSurface::Hud {
                         alpha_ref: material.alpha_ref,
                         packed_bump: textures.packed_bump,
                         material_id: textures.material_id,
@@ -1438,14 +1865,24 @@ impl RenderBridge {
         let (a, b) = weather.sky_env_dds_vpaths();
         let [first, second] = [a, b].map(|path| {
             let index = try_load_vfs_texture(renderer, vfs, path.as_deref()?)?;
-            renderer.get_texture_by_index(index)?.is_cubemap.then_some(index.0)
+            renderer
+                .get_texture_by_index(index)?
+                .is_cubemap
+                .then_some(index.0)
         });
-        let Some(index) = first.or(second) else { return };
-        light_params.environment_indices = [first.unwrap_or(index), second.unwrap_or(index), u32::MAX, u32::MAX];
+        let Some(index) = first.or(second) else {
+            return;
+        };
+        light_params.environment_indices = [
+            first.unwrap_or(index),
+            second.unwrap_or(index),
+            u32::MAX,
+            u32::MAX,
+        ];
         for axis in 0..3 {
             // R4 phase_combine binds ambient separately from the environment tint.
-            light_params.environment_color[axis] = (2.0 * weather.hemi_color[axis] + 1e-5)
-                * 2.0 * self.hemisphere_scale;
+            light_params.environment_color[axis] =
+                (2.0 * weather.hemi_color[axis] + 1e-5) * 2.0 * self.hemisphere_scale;
         }
         light_params.environment_color[3] = weather.weight;
     }
@@ -1467,12 +1904,17 @@ impl RenderBridge {
             // supplies the first-person sample origin until the actor visual is available.
             for sample in tracker.next_hemi_ray_indices(config.dhemi_count) {
                 let direction = xray_formats::skinning::normalize_vec3(HEMI_SAMPLE_DIRS[sample]);
-                tracker.ray_clear[sample] = bvh.raycast(
-                    camera.position,
-                    direction,
-                    50.0,
-                    RaycastOptions { only_first: true, ..Default::default() },
-                ).is_empty();
+                tracker.ray_clear[sample] = bvh
+                    .raycast(
+                        camera.position,
+                        direction,
+                        50.0,
+                        RaycastOptions {
+                            only_first: true,
+                            ..Default::default()
+                        },
+                    )
+                    .is_empty();
             }
             tracker.accumulate_sky_hemi(config.dhemi_sky_scale);
             tracker.step_smooth(if first_sample { 1.0 } else { dt }, config.lt_smooth);
@@ -1520,6 +1962,31 @@ impl RenderBridge {
         }
 
         let mut stats = FrameRenderStats::default();
+        // Resolve DDS before starting the graphics command list. Texture uploads
+        // may submit their own copy work. Only emit batches with a real atlas.
+        if let Some(hw)=hud_weapon.as_ref(){
+            for batch in hw.particles.batches(camera){
+                let Some(texture)=batch.texture.as_deref().and_then(|v|crate::hud_weapon::effects::WeaponParticles::textures(v).next()) else{continue;};
+                let Some(index)=try_load_vfs_texture(renderer,vfs,texture) else{continue;};
+                let blend_mode=match batch.shader.as_deref(){
+                    Some(r"particles\add"|r"particles\alpha_add"|r"particles\xadd")=>1,
+                    Some(r"particles\xdistort")=>continue,
+                    _=>0,
+                };
+                stats.weapon_particle_instances_drawn+=batch.instances.len() as u32;
+                self.frame_particles.extend(batch.instances.into_iter().map(|p|GpuParticleInstance{
+                    position:p.center,
+                    rotation:p.rotation_rad,
+                    size:p.half_size.map(|x|2.*x),
+                    color:p.color_rgba,
+                    texture_index:index.0,
+                    uv_min:p.uv_min,
+                    uv_max:p.uv_max,
+                    blend_mode,
+                    ..Default::default()
+                }));
+            }
+        }
         let cam_constants = camera.to_render_constants();
         renderer.update_camera(&cam_constants)?;
 
@@ -1529,8 +1996,14 @@ impl RenderBridge {
         let frustum = ClipFrustum::from_view_proj_dx(&vp_xray, frustum_planes::ALL);
         let ssa_discard = self.ssa_discard(renderer, camera);
         let (static_level, dynamic_level, optimize_shadows) = self.geometry_optimization;
-        let static_cutoffs = static_level.checked_sub(1).and_then(|level| STATIC_CUTOFFS.get(level as usize)).map_or(&[][..], |profile| &profile[..]);
-        let dynamic_cutoffs = dynamic_level.checked_sub(1).and_then(|level| DYNAMIC_CUTOFFS.get(level as usize)).map_or(&[][..], |profile| &profile[..]);
+        let static_cutoffs = static_level
+            .checked_sub(1)
+            .and_then(|level| STATIC_CUTOFFS.get(level as usize))
+            .map_or(&[][..], |profile| &profile[..]);
+        let dynamic_cutoffs = dynamic_level
+            .checked_sub(1)
+            .and_then(|level| DYNAMIC_CUTOFFS.get(level as usize))
+            .map_or(&[][..], |profile| &profile[..]);
         let mut shadow_cutoffs = [(0.0, 0.0); 6];
         shadow_cutoffs[..5].copy_from_slice(&STATIC_CUTOFFS[2]);
         if let Some(cascade) = self.config.sun_cascades.cascades.last() {
@@ -1540,26 +2013,66 @@ impl RenderBridge {
 
         let env = world.and_then(|w| w.weather.current_env.as_ref());
         let (sun_dir_to_surface, weather_sun_rgb, ambient_rgb) = extract_lighting_env(env);
-        let sun_rgb = if self.scene.sunlight { weather_sun_rgb } else { [0.0; 3] };
-        let sun_pos = std::array::from_fn(|axis| {
-            camera.position[axis] - sun_dir_to_surface[axis] * 500.0
-        });
-        let sun_plan = (sun_rgb.iter().any(|&channel| channel > 1e-5)).then(|| build_3split_csm_atlas(
-            &self.config.sun_cascades,
-            camera.position,
-            camera.forward(),
-            &view_mat,
-            &proj_mat,
-            sun_pos,
-            sun_dir_to_surface,
-            self.csm_atlas.tile_size,
-            CsmAtlasPacking::Row3x1,
-            self.config.csm_blend_band,
-            self.scene.volumetric_shafts,
-        )).flatten();
-        let is_aiming_ads = hud_weapon.as_ref().is_some_and(|hw| hw.state == WeaponState::Aiming);
-        let mut hud_draws = hud_weapon.as_deref_mut()
-            .filter(|weapon| self.show_hud_weapon || weapon.backpack_blocks_input())
+        let sun_rgb = if self.scene.sunlight {
+            weather_sun_rgb
+        } else {
+            [0.0; 3]
+        };
+        let sun_pos =
+            std::array::from_fn(|axis| camera.position[axis] - sun_dir_to_surface[axis] * 500.0);
+        let sun_plan = (sun_rgb.iter().any(|&channel| channel > 1e-5))
+            .then(|| {
+                build_3split_csm_atlas(
+                    &self.config.sun_cascades,
+                    camera.position,
+                    camera.forward(),
+                    &view_mat,
+                    &proj_mat,
+                    sun_pos,
+                    sun_dir_to_surface,
+                    self.csm_atlas.tile_size,
+                    CsmAtlasPacking::Row3x1,
+                    self.config.csm_blend_band,
+                    self.scene.volumetric_shafts,
+                )
+            })
+            .flatten();
+        let is_aiming_ads = hud_weapon
+            .as_ref()
+            .is_some_and(|hw| hw.state == WeaponState::Aiming);
+        let viewport =
+            xray_formats::xml_ui::UiViewport::new(renderer.width as f32, renderer.height as f32);
+        let scope_layers = hud_weapon
+            .as_deref()
+            .filter(|hw| {
+                self.config.render_hud
+                    && self.show_hud_weapon
+                    && hw.visible
+                    && hw.ads_blend > 0.95
+                    && !hw.backpack_blocks_input()
+            })
+            .and_then(|hw| {
+                hw.active_weapon()
+                    .operation
+                    .as_ref()?
+                    .scope_texture
+                    .as_ref()
+            })
+            .and_then(|id| {
+                let vfs = vfs?;
+                let layers = self
+                    .scope_layouts
+                    .entry((viewport.screen_mode(), id.clone()))
+                    .or_insert_with(|| {
+                        load_scope_layers(renderer, vfs, viewport, id).unwrap_or_default()
+                    });
+                (!layers.is_empty()).then(|| layers.clone())
+            });
+        let mut hud_draws = hud_weapon
+            .as_deref_mut()
+            .filter(|weapon| {
+                weapon.mounted.is_none() && scope_layers.is_none() && (self.show_hud_weapon || weapon.backpack_blocks_input())
+            })
             .and_then(|weapon| self.prepare_hud_draws(renderer, weapon, camera, vfs));
 
         // ---------------------------------------------------------------------
@@ -1592,7 +2105,13 @@ impl RenderBridge {
             if mesh.bsphere_radius > 1e-4 {
                 if dist_sq > (MAX_VIS_DIST + mesh.bsphere_radius).powi(2)
                     || below_ssa_discard(mesh.bsphere_radius, dist_sq, ssa_discard)
-                    || (mesh.can_optimize && past_geometry_cutoff(mesh.bsphere_radius, dist_sq, camera.fov_deg, static_cutoffs))
+                    || (mesh.can_optimize
+                        && past_geometry_cutoff(
+                            mesh.bsphere_radius,
+                            dist_sq,
+                            camera.fov_deg,
+                            static_cutoffs,
+                        ))
                 {
                     continue;
                 }
@@ -1601,13 +2120,16 @@ impl RenderBridge {
                 }
             }
             if let Some(material) = mesh.forward {
-                forward_draws.push((dist_sq, LevelForwardDraw {
-                    mesh: mesh.mesh_handle,
-                    albedo: mesh.albedo_tex,
-                    lightmap: material.lightmap,
-                    hemisphere_map: mesh.hemisphere_map,
-                    alpha_ref: material.alpha_ref,
-                }));
+                forward_draws.push((
+                    dist_sq,
+                    LevelForwardDraw {
+                        mesh: mesh.mesh_handle,
+                        albedo: mesh.albedo_tex,
+                        lightmap: material.lightmap,
+                        hemisphere_map: mesh.hemisphere_map,
+                        alpha_ref: material.alpha_ref,
+                    },
+                ));
                 continue;
             }
             renderer.draw_level_gbuffer(
@@ -1620,9 +2142,14 @@ impl RenderBridge {
             )?;
             stats.gbuffer_static_draws += 1;
         }
-        for inst in dynamic_draws.iter().filter(|instance| instance.visibility.camera) {
+        for inst in dynamic_draws
+            .iter()
+            .filter(|instance| instance.visibility.camera)
+        {
             for sub in inst.submeshes.iter() {
-                if inst.culled(sub, camera, dynamic_cutoffs) { continue; }
+                if inst.culled(sub, camera, dynamic_cutoffs) {
+                    continue;
+                }
                 renderer.draw_gbuffer_mesh(
                     sub.mesh_handle,
                     Some(sub.albedo_tex),
@@ -1633,9 +2160,17 @@ impl RenderBridge {
                 stats.gbuffer_dynamic_draws += 1;
             }
         }
-        if self.config.render_details && self.scene.grass_radius > 0 && let Some(world) = world {
+        if self.config.render_details
+            && self.scene.grass_radius > 0
+            && let Some(world) = world
+        {
             stats.detail_instances_drawn = self.draw_level_details(
-                renderer, world, camera, &frustum, &vp_xray, ssa_discard,
+                renderer,
+                world,
+                camera,
+                &frustum,
+                &vp_xray,
+                ssa_discard,
                 env.map_or(0.35, |weather| weather.wind_direction),
                 env.map_or(120.0, |weather| weather.wind_velocity),
                 elapsed_sec,
@@ -1661,7 +2196,12 @@ impl RenderBridge {
                         view: XRAY_IDENTITY_MATRIX,
                         proj: slot.view_proj,
                         view_proj: slot.view_proj,
-                        cam_pos: [camera.position[0], camera.position[1], camera.position[2], 1.0],
+                        cam_pos: [
+                            camera.position[0],
+                            camera.position[1],
+                            camera.position[2],
+                            1.0,
+                        ],
                         padding: [0.0; 12],
                     };
                     renderer.update_camera(&csm_cam)?;
@@ -1678,12 +2218,20 @@ impl RenderBridge {
                                 continue;
                             }
                             if !slot.cull_frustum.planes.is_empty()
-                                && !slot.cull_frustum.test_sphere(mesh.bsphere_center, mesh.bsphere_radius)
+                                && !slot
+                                    .cull_frustum
+                                    .test_sphere(mesh.bsphere_center, mesh.bsphere_radius)
                             {
                                 continue;
                             }
-                            if optimize_shadows && static_level > 0
-                                && past_geometry_cutoff(mesh.bsphere_radius, dist_sq, camera.fov_deg, &shadow_cutoffs)
+                            if optimize_shadows
+                                && static_level > 0
+                                && past_geometry_cutoff(
+                                    mesh.bsphere_radius,
+                                    dist_sq,
+                                    camera.fov_deg,
+                                    &shadow_cutoffs,
+                                )
                             {
                                 continue;
                             }
@@ -1691,9 +2239,15 @@ impl RenderBridge {
                         let caster = mesh.fastpath_handle.unwrap_or(mesh.mesh_handle);
                         shadow_draws.push((caster, u32::MAX));
                     }
-                    for inst in dynamic_draws.iter().filter(|instance| instance.visibility.shadows[cascade_idx]) {
+                    for inst in dynamic_draws
+                        .iter()
+                        .filter(|instance| instance.visibility.shadows[cascade_idx])
+                    {
                         for sub in inst.submeshes.iter() {
-                            if optimize_shadows && dynamic_level > 0 && inst.culled(sub, camera, &shadow_cutoffs) {
+                            if optimize_shadows
+                                && dynamic_level > 0
+                                && inst.culled(sub, camera, &shadow_cutoffs)
+                            {
                                 continue;
                             }
                             shadow_draws.push((sub.mesh_handle, inst.transform_index));
@@ -1740,7 +2294,9 @@ impl RenderBridge {
                 1.0,
             ],
             fog_color: env.map_or([0.0; 4], |weather| weather.fog_color_rgba()),
-            fog_range: env.map_or([0.0; 4], |weather| [weather.fog_near, weather.fog_far, 0.0, 0.0]),
+            fog_range: env.map_or([0.0; 4], |weather| {
+                [weather.fog_near, weather.fog_far, 0.0, 0.0]
+            }),
             hud_projection: hud_draws.as_ref().map_or([0.0; 4], |batch| {
                 let p = batch.camera.proj;
                 [p[0][0], p[1][1], p[2][2], p[3][2]]
@@ -1749,7 +2305,9 @@ impl RenderBridge {
         };
         if let Some(weather) = env {
             self.set_environment_cubemaps(renderer, weather, vfs, &mut light_params);
-            if stats.hud_weapon_draws > 0 && let Some(world) = world {
+            if stats.hud_weapon_draws > 0
+                && let Some(world) = world
+            {
                 self.set_hud_hemisphere(world, weather, camera, dt, &mut light_params);
             }
         }
@@ -1766,7 +2324,9 @@ impl RenderBridge {
         // ---------------------------------------------------------------------
         let width = renderer.width.max(1);
         let height = renderer.height.max(1);
-        let native_tonemap = self.native_tonemap.filter(|_| self.config.tonemap_mode == 0);
+        let native_tonemap = self
+            .native_tonemap
+            .filter(|_| self.config.tonemap_mode == 0);
         if let Some(tonemap) = native_tonemap {
             let settings = renderer.postprocess_manager_mut();
             settings.tonemap = tonemap;
@@ -1820,8 +2380,15 @@ impl RenderBridge {
             sky_texture0: sky_tex0,
             sky_texture1: sky_tex1,
             blend_factor: sky_blend,
-            is_cubemap: u32::from(renderer.get_texture_by_index(DescriptorIndex(sky_tex0)).is_some_and(|t| t.is_cubemap))
-                | (u32::from(renderer.get_texture_by_index(DescriptorIndex(sky_tex1)).is_some_and(|t| t.is_cubemap)) << 1),
+            is_cubemap: u32::from(
+                renderer
+                    .get_texture_by_index(DescriptorIndex(sky_tex0))
+                    .is_some_and(|t| t.is_cubemap),
+            ) | (u32::from(
+                renderer
+                    .get_texture_by_index(DescriptorIndex(sky_tex1))
+                    .is_some_and(|t| t.is_cubemap),
+            ) << 1),
             sky_color,
             sun_color: sun_glow,
             sun_dir: [
@@ -1909,7 +2476,12 @@ impl RenderBridge {
                 &LevelForwardLighting {
                     ambient: [ambient[0], ambient[1], ambient[2], 0.0],
                     hemi,
-                    sun_color: [weather_sun_rgb[0], weather_sun_rgb[1], weather_sun_rgb[2], 0.0],
+                    sun_color: [
+                        weather_sun_rgb[0],
+                        weather_sun_rgb[1],
+                        weather_sun_rgb[2],
+                        0.0,
+                    ],
                     sun_direction: light_params.sun_direction,
                     fog_color: light_params.fog_color,
                     fog_range: light_params.fog_range,
@@ -1937,7 +2509,13 @@ impl RenderBridge {
         let (rain_density, rain_color) = env
             .map(|e| (e.rain_density, e.rain_color_rgba()))
             .unwrap_or((0.0, [0.8, 0.85, 0.9, 0.75]));
-        renderer.step_rain(camera.position, wind_dir, wind_vel, rain_density, dt.max(0.0));
+        renderer.step_rain(
+            camera.position,
+            wind_dir,
+            wind_vel,
+            rain_density,
+            dt.max(0.0),
+        );
         let active_rain = renderer.rain_manager_mut().active_count();
         if active_rain > 0 {
             let rain_push = RainPushConstants {
@@ -1978,17 +2556,29 @@ impl RenderBridge {
         if let Some(batch) = &mut hud_draws {
             if let Some(weather) = env {
                 let ambient = weather.ambient_color.map(|channel| 2.0 * channel);
-                let hemi = weather.hemi_color.map(|channel| 1.5 * self.hud_light_tracker.hemi_smooth * channel);
-                let sun = weather.sun_color.map(|channel| 1.5 * self.hud_light_tracker.sun_smooth * channel);
-                batch.camera.set_hud_draw_layout(Some(batch.transforms.len()));
+                let hemi = weather
+                    .hemi_color
+                    .map(|channel| 1.5 * self.hud_light_tracker.hemi_smooth * channel);
+                let sun = weather
+                    .sun_color
+                    .map(|channel| 1.5 * self.hud_light_tracker.sun_smooth * channel);
+                batch
+                    .camera
+                    .set_hud_draw_layout(Some(batch.transforms.len()));
                 batch.transforms.push([
                     [ambient[0], ambient[1], ambient[2], 0.0],
                     [hemi[0], hemi[1], hemi[2], 0.0],
                     [sun[0], sun[1], sun[2], 0.0],
-                    [-weather.sun_dir[0], -weather.sun_dir[1], -weather.sun_dir[2], 0.0],
+                    [
+                        -weather.sun_dir[0],
+                        -weather.sun_dir[1],
+                        -weather.sun_dir[2],
+                        0.0,
+                    ],
                 ]);
             }
-            stats.hud_weapon_draws += self.draw_hud_pass(renderer, batch, Some(stats.combine_light_count))?;
+            stats.hud_weapon_draws +=
+                self.draw_hud_pass(renderer, batch, Some(stats.combine_light_count))?;
         }
 
         // ---------------------------------------------------------------------
@@ -1999,21 +2589,53 @@ impl RenderBridge {
                 && let Some(vfs_ref) = vfs
             {
                 self.ui_font_attempted = true;
-                if let Ok(fonts) = load_ltx_tree_from_vfs(vfs_ref, "$game_configs$/fonts.ltx", &[]) {
-                    self.ui_font = ["ui_font_letterica16_russian", "ui_font_arial_14", "ui_font_letterica18_russian", "hud_font_medium"]
-                        .into_iter().find_map(|section| load_ui_font(renderer, vfs_ref, &fonts, section, height));
+                if let Ok(fonts) = load_ltx_tree_from_vfs(vfs_ref, "$game_configs$/fonts.ltx", &[])
+                {
+                    self.ui_font = [
+                        "ui_font_letterica16_russian",
+                        "ui_font_arial_14",
+                        "ui_font_letterica18_russian",
+                        "hud_font_medium",
+                    ]
+                    .into_iter()
+                    .find_map(|section| load_ui_font(renderer, vfs_ref, &fonts, section, height));
                     self.inventory_fonts = [
                         ("letterica18", "ui_font_letterica18_russian"),
                         ("graffiti22", "ui_font_graffiti22_russian"),
-                    ].into_iter().filter_map(|(name, section)| {
-                        Some((name, load_ui_font(renderer, vfs_ref, &fonts, section, height)?))
-                    }).collect();
+                    ]
+                    .into_iter()
+                    .filter_map(|(name, section)| {
+                        Some((
+                            name,
+                            load_ui_font(renderer, vfs_ref, &fonts, section, height)?,
+                        ))
+                    })
+                    .collect();
                 }
-                self.ui_equipment_tex = try_load_vfs_texture(renderer, Some(vfs_ref), "textures\\ui\\ui_icon_equipment.dds");
-                self.ui_grid_tex = try_load_vfs_texture(renderer, Some(vfs_ref), "textures\\ui\\ui_grid.dds");
+                self.ui_equipment_tex = try_load_vfs_texture(
+                    renderer,
+                    Some(vfs_ref),
+                    "textures\\ui\\ui_icon_equipment.dds",
+                );
+                self.ui_grid_tex =
+                    try_load_vfs_texture(renderer, Some(vfs_ref), "textures\\ui\\ui_grid.dds");
                 self.ensure_inventory_atlas(vfs_ref);
             }
             let font_ref = self.ui_font.as_ref();
+            if let Some(layers) = scope_layers
+                && !level_transition.is_some_and(|lt| lt.is_loading())
+            {
+                for (rect, tex) in layers {
+                    renderer.ui_draw_textured_rect(
+                        viewport.virtual_to_screen_rect(rect),
+                        [0., 0., 1., 1.],
+                        tex,
+                        [1.; 4],
+                    );
+                    stats.scope_layers_drawn += 1;
+                    stats.ui_elements_drawn += 1;
+                }
+            }
 
             if let Some(lt) = level_transition
                 && lt.is_loading()
@@ -2047,7 +2669,12 @@ impl RenderBridge {
                 if let Some(lt) = level_transition {
                     let font = self.inventory_fonts.get("letterica18").or(font_ref);
                     stats.ui_elements_drawn += lt.render_ui_with_atlas(
-                        renderer, vfs, width, height, font, self.inventory_atlas.as_ref(),
+                        renderer,
+                        vfs,
+                        width,
+                        height,
+                        font,
+                        self.inventory_atlas.as_ref(),
                     );
                 }
             } else if self.show_hud_overlay {
@@ -2081,7 +2708,10 @@ impl RenderBridge {
                 );
                 stats.ui_elements_drawn += 4;
             }
-            if inventory.is_none() && let Some(lt) = level_transition && !lt.is_loading() {
+            if inventory.is_none()
+                && let Some(lt) = level_transition
+                && !lt.is_loading()
+            {
                 stats.ui_elements_drawn += lt.render_ui(renderer, vfs, width, height, font_ref);
             }
             self.ui_cursor_drawn = cursor.is_some_and(|position| {
@@ -2117,12 +2747,16 @@ impl RenderBridge {
         wind_vel: f32,
         elapsed_sec: f32,
     ) -> WinResult<u32> {
-        let (Some(state), Some(details), Some(cform)) = (&mut self.level_details, &world.details, &world.cform) else {
+        let (Some(state), Some(details), Some(cform)) =
+            (&mut self.level_details, &world.details, &world.cform)
+        else {
             return Ok(0);
         };
         let position = camera.position;
         let (sx, sz) = LevelDetails::world_to_cache_center(position[0], position[2]);
-        let cache = state.cache.get_or_insert_with(|| DetailCacheGrid::new(details, self.scene.grass_radius));
+        let cache = state
+            .cache
+            .get_or_insert_with(|| DetailCacheGrid::new(details, self.scene.grass_radius));
         let config = DetailDecompressConfig {
             density: self.scene.grass_density,
             detail_height: self.scene.grass_height,
@@ -2130,10 +2764,22 @@ impl RenderBridge {
         };
         // Monolith fills the initial grid, then decompresses up to seven new cells per update.
         cache.update_cache_with_cform(
-            details, sx, sz, position, 7, &config, &cform.build_bvh(), cform, world.gamemtl.as_ref(),
+            details,
+            sx,
+            sz,
+            position,
+            7,
+            &config,
+            &cform.build_bvh(),
+            cform,
+            world.gamemtl.as_ref(),
         );
         let visible = cache.collect_visible(
-            position, frustum, None, view_proj, renderer.frame_index as u32,
+            position,
+            frustum,
+            None,
+            view_proj,
+            renderer.frame_index as u32,
             &DetailVisibilityConfig {
                 ssa_discard,
                 ..Default::default()
@@ -2141,7 +2787,11 @@ impl RenderBridge {
         );
         let mut instances = Vec::new();
         let mut batches = Vec::new();
-        for (groups, wind_strength) in [(&visible.still, 0.0), (&visible.wave1, 0.15), (&visible.wave2, 0.15)] {
+        for (groups, wind_strength) in [
+            (&visible.still, 0.0),
+            (&visible.wave1, 0.15),
+            (&visible.wave2, 0.15),
+        ] {
             for (group, prototype) in groups.iter().zip(&state.prototypes) {
                 let Some(prototype) = prototype.as_ref().filter(|_| !group.is_empty()) else {
                     continue;
@@ -2177,7 +2827,11 @@ impl RenderBridge {
 }
 
 fn model_search_paths(key: &str, level_dir: Option<&str>) -> impl Iterator<Item = String> {
-    let file = if key.rsplit('\\').next().is_some_and(|name| name.contains('.')) {
+    let file = if key
+        .rsplit('\\')
+        .next()
+        .is_some_and(|name| name.contains('.'))
+    {
         key.to_owned()
     } else {
         format!("{key}.ogf")
@@ -2188,7 +2842,9 @@ fn model_search_paths(key: &str, level_dir: Option<&str>) -> impl Iterator<Item 
         (key != file).then(|| file.clone()),
         level_dir.and_then(|dir| normalize_virtual_path(&format!("{dir}\\{file}")).ok()),
         (!file.starts_with("meshes\\")).then(|| format!("meshes\\{file}")),
-    ].into_iter().flatten()
+    ]
+    .into_iter()
+    .flatten()
 }
 
 fn upload_resolved_mesh(
@@ -2205,7 +2861,8 @@ fn upload_resolved_mesh(
 }
 
 fn world_vertex(v: &StaticVertex) -> XRayVertex {
-    let n_len_sq = v.normal[0] * v.normal[0] + v.normal[1] * v.normal[1] + v.normal[2] * v.normal[2];
+    let n_len_sq =
+        v.normal[0] * v.normal[0] + v.normal[1] * v.normal[1] + v.normal[2] * v.normal[2];
     let normal = if n_len_sq > 1e-10 {
         let inv = 1.0 / n_len_sq.sqrt();
         [v.normal[0] * inv, v.normal[1] * inv, v.normal[2] * inv]
@@ -2222,7 +2879,9 @@ fn world_vertex(v: &StaticVertex) -> XRayVertex {
 }
 
 fn load_hud_materials(vfs: &VirtualFileSystem) -> BTreeMap<String, HudMaterial> {
-    let mut materials: BTreeMap<_, _> = vfs.read_bytes("shaders.xr").ok()
+    let mut materials: BTreeMap<_, _> = vfs
+        .read_bytes("shaders.xr")
+        .ok()
         .and_then(|bytes| EngineShaderLibrary::parse(&bytes).ok())
         .into_iter()
         .flat_map(|library| library.blenders)
@@ -2232,12 +2891,41 @@ fn load_hud_materials(vfs: &VirtualFileSystem) -> BTreeMap<String, HudMaterial> 
         })
         .collect();
     // The installed r3 Lua pass uses srcalpha/one, alpha ref 0 and depth test without writes.
-    materials.insert("models\\lfo_light_dot_weapons_old".to_owned(), HudMaterial {
-        blend: HudBlend::Additive,
-        alpha_ref: Some(0),
-        strict_sorting: true,
-    });
+    materials.insert(
+        "models\\lfo_light_dot_weapons_old".to_owned(),
+        HudMaterial {
+            blend: HudBlend::Additive,
+            alpha_ref: Some(0),
+            strict_sorting: true,
+        },
+    );
     materials
+}
+
+/// CWeapon::SetUIScope uses every auto_static in the viewport-specific window.
+/// Keep the weapon visible if any part of the original overlay cannot be loaded.
+fn load_scope_layers(
+    renderer: &mut Dx12Renderer,
+    vfs: &VirtualFileSystem,
+    viewport: xray_formats::xml_ui::UiViewport,
+    id: &str,
+) -> Option<Vec<([f32; 4], DescriptorIndex)>> {
+    let xml = xray_formats::vfs_bridge::load_ui_xml_for_viewport_from_vfs(
+        vfs,
+        "configs/ui/scopes.xml",
+        &viewport,
+    )
+    .ok()?;
+    let node = xml.navigate(id, 0)?;
+    node.children_named("auto_static")
+        .map(|layer| {
+            let name = layer.navigate("texture", 0)?.read_text()?.trim();
+            let texture =
+                try_load_vfs_texture(renderer, Some(vfs), &format!("textures\\wpn\\{name}.dds"))?;
+            let rect = ["x", "y", "width", "height"].map(|attr| layer.attr_f32(attr, 0.));
+            (rect[2] > 0. && rect[3] > 0.).then_some((rect, texture))
+        })
+        .collect()
 }
 
 fn try_load_vfs_texture(
@@ -2313,12 +3001,17 @@ fn load_vfs_texture_mips(
         return Ok(existing.descriptor_index);
     }
     let vfs = vfs.ok_or_else(|| "VFS not attached".to_owned())?;
-    let source = vfs.resolve(&key).map_err(|e| format!("VFS lookup {key}: {e:?}"))?;
-    let bytes = vfs.read_bytes(&key).map_err(|e| format!("VFS read {source:?}: {e:?}"))?;
+    let source = vfs
+        .resolve(&key)
+        .map_err(|e| format!("VFS lookup {key}: {e:?}"))?;
+    let bytes = vfs
+        .read_bytes(&key)
+        .map_err(|e| format!("VFS read {source:?}: {e:?}"))?;
     let mut dds = xray_render_dx12::texture::parse_dds(&bytes)
         .map_err(|e| format!("DDS decode {key} from {source:?}: {e:?}"))?;
     dds.skip_finest_2d_mips(first_mip);
-    renderer.load_parsed_dds_texture(&gpu_key, &dds)
+    renderer
+        .load_parsed_dds_texture(&gpu_key, &dds)
         .map_err(|e| format!("GPU upload {key} from {source:?}: {e:?}"))
 }
 
@@ -2332,7 +3025,11 @@ pub(crate) fn load_ui_font(
     let (cfg, atlas) = load_font_from_vfs(vfs, fonts, section, screen_height).ok()?;
     let texture_index = try_load_vfs_texture(renderer, Some(vfs), &cfg.texture_dds_vpath)?;
     let texture = renderer.get_texture_by_index(texture_index)?;
-    Some(UiFontResource { atlas, texture_index, texture_size: [texture.width, texture.height] })
+    Some(UiFontResource {
+        atlas,
+        texture_index,
+        texture_size: [texture.width, texture.height],
+    })
 }
 
 fn load_solid_dds(
@@ -2377,15 +3074,55 @@ fn create_unit_actor_box_mesh(renderer: &mut Dx12Renderer) -> WinResult<MeshHand
     let h = 1.8f32;
     let verts = [
         // Front (+Z)
-        XRayVertex { position: [-hw, 0.0, hw], normal: [0.0, 0.0, 1.0], uv: [0.0, 1.0], tangent: [1.0, 0.0, 0.0] },
-        XRayVertex { position: [hw, 0.0, hw], normal: [0.0, 0.0, 1.0], uv: [1.0, 1.0], tangent: [1.0, 0.0, 0.0] },
-        XRayVertex { position: [hw, h, hw], normal: [0.0, 0.0, 1.0], uv: [1.0, 0.0], tangent: [1.0, 0.0, 0.0] },
-        XRayVertex { position: [-hw, h, hw], normal: [0.0, 0.0, 1.0], uv: [0.0, 0.0], tangent: [1.0, 0.0, 0.0] },
+        XRayVertex {
+            position: [-hw, 0.0, hw],
+            normal: [0.0, 0.0, 1.0],
+            uv: [0.0, 1.0],
+            tangent: [1.0, 0.0, 0.0],
+        },
+        XRayVertex {
+            position: [hw, 0.0, hw],
+            normal: [0.0, 0.0, 1.0],
+            uv: [1.0, 1.0],
+            tangent: [1.0, 0.0, 0.0],
+        },
+        XRayVertex {
+            position: [hw, h, hw],
+            normal: [0.0, 0.0, 1.0],
+            uv: [1.0, 0.0],
+            tangent: [1.0, 0.0, 0.0],
+        },
+        XRayVertex {
+            position: [-hw, h, hw],
+            normal: [0.0, 0.0, 1.0],
+            uv: [0.0, 0.0],
+            tangent: [1.0, 0.0, 0.0],
+        },
         // Back (-Z)
-        XRayVertex { position: [hw, 0.0, -hw], normal: [0.0, 0.0, -1.0], uv: [0.0, 1.0], tangent: [-1.0, 0.0, 0.0] },
-        XRayVertex { position: [-hw, 0.0, -hw], normal: [0.0, 0.0, -1.0], uv: [1.0, 1.0], tangent: [-1.0, 0.0, 0.0] },
-        XRayVertex { position: [-hw, h, -hw], normal: [0.0, 0.0, -1.0], uv: [1.0, 0.0], tangent: [-1.0, 0.0, 0.0] },
-        XRayVertex { position: [hw, h, -hw], normal: [0.0, 0.0, -1.0], uv: [0.0, 0.0], tangent: [-1.0, 0.0, 0.0] },
+        XRayVertex {
+            position: [hw, 0.0, -hw],
+            normal: [0.0, 0.0, -1.0],
+            uv: [0.0, 1.0],
+            tangent: [-1.0, 0.0, 0.0],
+        },
+        XRayVertex {
+            position: [-hw, 0.0, -hw],
+            normal: [0.0, 0.0, -1.0],
+            uv: [1.0, 1.0],
+            tangent: [-1.0, 0.0, 0.0],
+        },
+        XRayVertex {
+            position: [-hw, h, -hw],
+            normal: [0.0, 0.0, -1.0],
+            uv: [1.0, 0.0],
+            tangent: [-1.0, 0.0, 0.0],
+        },
+        XRayVertex {
+            position: [hw, h, -hw],
+            normal: [0.0, 0.0, -1.0],
+            uv: [0.0, 0.0],
+            tangent: [-1.0, 0.0, 0.0],
+        },
     ];
     let indices: [u16; 36] = [
         0, 1, 2, 0, 2, 3, // Front

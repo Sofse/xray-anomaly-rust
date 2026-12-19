@@ -1,0 +1,20 @@
+# Changelog
+
+## Unreleased — Rust Anomaly engine development
+
+### Added
+
+- Windows MSVC `xray-script` crate integrating bundled LuaJIT 2.0.4, Luabind and selected Lua extensions with VFS-backed namespaces, UI bindings and INI persistence.
+- Experimental `--original-menu` path and Lua New Game integration with actor creation and an initial equipped weapon.
+- Server entity IDs and item lifecycle for pickup, drop, equipment and consumption. F5 writes paired `.scop` and `.scoc` files for cold restart.
+- Data-driven weapon and ammunition compatibility, weapon attachment and upgrade state, HUD and reload transitions, and initial handling for grenades, launchers, mounted weapons and selected utility items.
+- Regression tests for actor position, item ownership and restart, Lua bindings, inventory, HUD state, audio and level transition recovery.
+
+### Changed
+
+- Level transitions carry the active ALife session and restore source state after a failed destination load.
+- Weapon audio resolves configured layers with gain, delay and HUD or positional playback.
+- The runtime routes Lua UI input and draws through the DX12 bridge. Writable VFS mounts support script-generated configuration and game state.
+- The English and French setup guides, architecture and Lua documentation describe the Windows build and the scope of the port.
+
+See the [porting status](docs/PORTING_STATUS.md) for scenario evidence and remaining parity work.

@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use xray_engine::game_loop::{EngineConfig, EngineRuntime, NetworkSession};
+use xray_engine::alife_manager::{EntityRole, LiveAlifeEntity};
 use xray_engine::input::{EngineInput, MouseButton};
 use xray_engine::level_transition::TransitionState;
 use xray_engine::ui_inventory::EquipmentSlot;
@@ -27,7 +28,7 @@ use xray_formats::cform::{CformTriangle, CFORM_CURRENT_VERSION};
 use xray_formats::level::{d3d_decl_type, d3d_decl_usage, level_chunks, VertexElement9};
 use xray_formats::savegames::{SavedGameTask, SavedTaskScriptHelper};
 use xray_formats::scoc::{ScocFile, ScocInventoryItem, ScocPeerState};
-use xray_formats::scop::{ScopGraphAndQuests, ScopStoryQuest};
+use xray_formats::scop::{ScopAlifeKind, ScopGraphAndQuests, ScopStoryQuest};
 use xray_formats::spawns::{
     alife_object_flags, m_spawn_flags, AlifeLevelChangerState, AlifeObjectState,
     AlifeSpaceRestrictorState, LevelSpawnData, ServerShapeDef, SpawnPacket, INVALID_OBJECT_ID,
@@ -251,7 +252,7 @@ fn build_multi_level_vfs(root: &Path) -> Arc<VirtualFileSystem> {
     fs::create_dir_all(&intro_dir).unwrap();
     fs::create_dir_all(&ui_dir).unwrap();
 
-    // Level 1: Cordon (`y = 0.0`), changer at [12.0, 0.9, 20.0] -> `l02_garbage` at [-80.0, 3.65, -140.0]
+    // Level 1: Cordon (`y = 0.0`), changer at [12.0, 0.9, 20.0] -> physical destination at y = 2.0.
     let esc_to_gar = build_level_changer_spawn_packet(
         700,
         "esc_level_changer_to_garbage",
@@ -259,7 +260,7 @@ fn build_multi_level_vfs(root: &Path) -> Arc<VirtualFileSystem> {
         4.5,
         "l02_garbage",
         "gar_start_from_escape",
-        [-80.0, 3.65, -140.0],
+        [-80.0, 2.0, -140.0],
         [0.0, 1.25, 0.0],
     );
     write_level_dir(&root.join("levels").join("l01_escape"), 0.0, vec![esc_to_gar]);
@@ -272,7 +273,7 @@ fn build_multi_level_vfs(root: &Path) -> Arc<VirtualFileSystem> {
         4.5,
         "l01_escape",
         "esc_start_from_garbage",
-        [0.0, 1.65, 0.0],
+        [0.0, 0.0, 0.0],
         [0.0, 0.0, 0.0],
     );
     write_level_dir(&root.join("levels").join("l02_garbage"), 2.0, vec![gar_to_esc]);
@@ -322,6 +323,59 @@ id = 2
     let mut vfs = VirtualFileSystem::new();
     vfs.mount_loose_dir(root);
     Arc::new(vfs)
+}
+
+#[test]
+fn failed_level_load_restores_source_world_and_actor() {
+    let tmp = make_temp_dir("failed_transition");
+    let vfs = build_multi_level_vfs(&tmp.0);
+    let mut runtime = EngineRuntime::new(EngineConfig {
+        window: WindowConfig { visible: false, ..Default::default() },
+        ..Default::default()
+    }, false).unwrap();
+    runtime.attach_vfs(Arc::clone(&vfs));
+    let config = LevelLoadConfig {
+        level_dir: "levels/l01_escape".into(),
+        resolve_visual_meshes: false,
+        resolve_textures: false,
+        load_fastpath_geom: false,
+        load_optional_aux: true,
+        load_weather: false,
+    };
+    runtime.level_transition.default_load_config = config.clone();
+    runtime.load_world_and_save_from_vfs(&vfs, &config, None).unwrap();
+    let manager = runtime.alife.as_mut().unwrap();
+    manager.register_entity(LiveAlifeEntity {
+        id: 0, parent_id: INVALID_OBJECT_ID, story_id: 321,
+        name: "test actor".into(), section: "actor".into(),
+        role: EntityRole::LocalHostActor, kind: ScopAlifeKind::Actor,
+        position: [1.0, 0.0, 1.0], angle: [0.0; 3], velocity: [0.0; 3],
+        health: 0.8, online: true, game_vertex_id: 10, level_vertex_id: 100,
+        anim_state: 0, weapon_state: 0, visual_name: None,
+        dirty_net_sync: false, source_scop: None,
+    }).unwrap();
+    manager.spawn_guid = [42; 16];
+    runtime.physics.feet_position = [1.0, 0.0, 1.0];
+    runtime.camera.position = runtime.physics.eye_position();
+    assert!(runtime.initiate_level_transition("missing_level", [8.0, 4.0, 9.0], [0.0; 3]));
+    runtime.step_frame().unwrap();
+    assert_eq!(runtime.level_transition.state, TransitionState::UnloadLevel);
+    runtime.alife.as_mut().unwrap().tick = 12345;
+    for _ in 0..8 {
+        runtime.step_frame().unwrap();
+        if !runtime.level_transition.is_loading() { break; }
+    }
+    assert!(runtime.level_transition.last_error.is_some());
+    assert_eq!(runtime.level_transition.completed_transitions, 0);
+    assert!(runtime.world.as_ref().unwrap().level_dir.contains("l01_escape"));
+    let manager = runtime.alife.as_ref().unwrap();
+    assert_eq!(manager.spawn_guid, [42; 16]);
+    assert_eq!(manager.tick, 12345);
+    assert_eq!(manager.host_actor().unwrap().id, 0);
+    assert_eq!(manager.find_by_story_id(321).unwrap().id, 0);
+    assert_eq!(runtime.physics.feet_position, [1.0, 0.0, 1.0]);
+    assert_eq!(runtime.camera.position, runtime.physics.eye_position());
+    assert_eq!(runtime.level_transition.changers.len(), 1);
 }
 
 #[test]
@@ -435,6 +489,17 @@ fn test_coop_level_transition_loading_screen_and_state_sync() {
     );
 
     if let Some(mgr) = host_rt.alife.as_mut() {
+        // A synthetic registered actor checks that transition keeps identity and physical position.
+        mgr.register_entity(LiveAlifeEntity {
+            id: 0, parent_id: INVALID_OBJECT_ID, story_id: 321,
+            name: "test actor".into(), section: "actor".into(),
+            role: EntityRole::LocalHostActor, kind: ScopAlifeKind::Actor,
+            position: [12.0, 0.0, 20.0], angle: [0.0; 3], velocity: [0.0; 3],
+            health: 0.8, online: true, game_vertex_id: 10, level_vertex_id: 100,
+            anim_state: 0, weapon_state: 0, visual_name: None,
+            dirty_net_sync: false, source_scop: None,
+        }).unwrap();
+        mgr.spawn_guid = [42; 16];
         let peer_scoc = ScocFile::default();
         mgr.attach_peer_scoc(1, "Falcon", 7777, &peer_scoc);
         mgr.graph_and_quests = ScopGraphAndQuests {
@@ -493,11 +558,16 @@ fn test_coop_level_transition_loading_screen_and_state_sync() {
     host_seen_states.push(host_rt.level_transition.state);
     assert_eq!(host_rt.level_transition.state, TransitionState::SavingPlayerState);
 
+    let mut late_update_sent = false;
     for _ in 0..40 {
         client_rt.step_frame().unwrap();
         client_seen_states.push(client_rt.level_transition.state);
         host_rt.step_frame().unwrap();
         host_seen_states.push(host_rt.level_transition.state);
+        if !late_update_sent && host_rt.level_transition.state == TransitionState::UnloadLevel {
+            host_rt.alife.as_mut().unwrap().graph_and_quests.active_quest_id = "q_late_update".into();
+            late_update_sent = true;
+        }
 
         let both_done = host_rt.level_transition.completed_transitions == 1
             && client_rt.level_transition.completed_transitions == 1
@@ -526,6 +596,7 @@ fn test_coop_level_transition_loading_screen_and_state_sync() {
         );
     }
     assert_eq!(host_rt.level_transition.completed_transitions, 1);
+    assert!(late_update_sent);
     assert_eq!(client_rt.level_transition.completed_transitions, 1);
     assert_eq!(host_rt.level_transition.current_level, "l02_garbage");
     assert_eq!(client_rt.level_transition.current_level, "l02_garbage");
@@ -588,7 +659,7 @@ fn test_coop_level_transition_loading_screen_and_state_sync() {
             .unwrap()
             .graph_and_quests
             .active_quest_id,
-        "q_visit_garbage",
+        "q_late_update",
         "active ScopStoryQuest must carry over across level transition"
     );
     assert_eq!(
@@ -596,6 +667,15 @@ fn test_coop_level_transition_loading_screen_and_state_sync() {
         1,
         "co-op peer avatar must remain attached across transition"
     );
+    let manager = host_rt.alife.as_ref().unwrap();
+    let actor = manager.host_actor().expect("actor survives transition");
+    assert_eq!(actor.id, 0);
+    assert_eq!(actor.game_vertex_id, 412);
+    assert_eq!(actor.level_vertex_id, 98_765);
+    assert_eq!(manager.find_by_story_id(321).unwrap().id, 0);
+    assert_eq!(manager.spawn_guid, [42; 16]);
+    assert_eq!(actor.position, host_rt.physics.feet_position);
+    assert!((host_rt.camera.position[1] - host_rt.physics.eye_position()[1]).abs() < 0.01);
 
     // 6. Live DirectX 12 GPU Loading Screen UI Verification (when GPU adapter is available)
     let gpu_runtime = EngineRuntime::new(
@@ -666,4 +746,139 @@ fn test_coop_level_transition_loading_screen_and_state_sync() {
         assert_eq!(gpu_rt.level_transition.completed_transitions, 1);
         assert_eq!(gpu_rt.level_transition.current_level, "l02_garbage");
     }
+}
+
+#[test]
+fn network_abort_rolls_back_source_world_alife_and_actor_transform() {
+    use xray_net::{LevelChangeNotice, LevelChangePhase};
+
+    let tmp = make_temp_dir("network_abort_rollback");
+    let vfs = build_multi_level_vfs(&tmp.0);
+
+    let cfg = LevelLoadConfig {
+        level_dir: "levels/l01_escape".to_string(),
+        resolve_visual_meshes: false,
+        resolve_textures: false,
+        load_fastpath_geom: false,
+        load_optional_aux: false,
+        load_weather: false,
+    };
+    let mut rt = EngineRuntime::new(
+        EngineConfig {
+            window: WindowConfig {
+                title: "AbortRollback".to_string(),
+                width: 320,
+                height: 240,
+                visible: false,
+            },
+            ..Default::default()
+        },
+        false,
+    )
+    .unwrap();
+    rt.attach_vfs(Arc::clone(&vfs));
+    rt.level_transition.default_load_config = cfg.clone();
+    rt.load_world_and_save_from_vfs(&vfs, &cfg, None).unwrap();
+    rt.alife
+        .as_mut()
+        .unwrap()
+        .register_entity(LiveAlifeEntity {
+            id: 0,
+            parent_id: INVALID_OBJECT_ID,
+            story_id: 777,
+            name: "actor_rollback".into(),
+            section: "actor".into(),
+            role: EntityRole::LocalHostActor,
+            kind: ScopAlifeKind::Actor,
+            position: [5.0, 1.0, 6.0],
+            angle: [0.2, 0.9, 0.0],
+            velocity: [0.0; 3],
+            health: 0.75,
+            online: true,
+            game_vertex_id: 12,
+            level_vertex_id: 345,
+            anim_state: 0,
+            weapon_state: 0,
+            visual_name: None,
+            dirty_net_sync: false,
+            source_scop: None,
+        })
+        .unwrap();
+    rt.alife.as_mut().unwrap().spawn_guid = [99; 16];
+    rt.physics.feet_position = [5.0, 1.0, 6.0];
+    rt.camera.pitch = 0.2;
+    rt.camera.yaw = 0.9;
+    rt.camera.position = rt.physics.eye_position();
+
+    let notice = rt
+        .level_transition
+        .begin_transition("l02_garbage", [100.0, 20.0, 300.0], [0.0, 0.0, 0.0], 0, true)
+        .expect("networked begin_transition emits PrepareTransition");
+    // Advance into LoadAssets substep 2 (after source_world was taken and physics moved).
+    for _ in 0..4 {
+        let _ = rt.level_transition.step_transition(
+            0.05,
+            Some(&vfs),
+            &mut rt.world,
+            &mut rt.alife,
+            &mut rt.renderer,
+            &mut rt.render_bridge,
+            &mut rt.inventory,
+            &mut rt.hud_weapon,
+            &mut rt.camera,
+            &mut rt.physics,
+            &mut rt.audio,
+            true,
+            true,
+            0,
+        );
+    }
+    assert_eq!(rt.level_transition.state, TransitionState::LoadAssets);
+
+    rt.level_transition.handle_network_notice(
+        &LevelChangeNotice {
+            transition_id: notice.transition_id,
+            sender_slot: 1,
+            phase: LevelChangePhase::Abort,
+            source_level: "l01_escape".into(),
+            target_level: "l02_garbage".into(),
+            target_point: String::new(),
+            spawn_pos: [100.0, 20.0, 300.0],
+            spawn_angles: [0.0; 3],
+            game_vertex_id: u16::MAX,
+            level_vertex_id: u32::MAX,
+        },
+        0,
+    );
+    let out = rt.level_transition.step_transition(
+        0.05,
+        Some(&vfs),
+        &mut rt.world,
+        &mut rt.alife,
+        &mut rt.renderer,
+        &mut rt.render_bridge,
+        &mut rt.inventory,
+        &mut rt.hud_weapon,
+        &mut rt.camera,
+        &mut rt.physics,
+        &mut rt.audio,
+        true,
+        true,
+        0,
+    );
+    assert!(out.error.is_some());
+    assert_eq!(rt.level_transition.state, TransitionState::Idle);
+    assert_eq!(
+        xray_engine::canonical_level_name(&rt.world.as_ref().unwrap().level_dir),
+        "l01_escape"
+    );
+    let restored_alife = rt.alife.as_ref().expect("source ALife restored");
+    assert_eq!(restored_alife.spawn_guid, [99; 16]);
+    let actor = restored_alife.host_actor().expect("source actor restored");
+    assert_eq!(actor.story_id, 777);
+    assert_eq!(actor.game_vertex_id, 12);
+    assert_eq!(actor.level_vertex_id, 345);
+    assert_eq!(rt.physics.feet_position, [5.0, 1.0, 6.0]);
+    assert!((rt.camera.yaw - 0.9).abs() < 1e-5);
+    assert!((rt.camera.pitch - 0.2).abs() < 1e-5);
 }

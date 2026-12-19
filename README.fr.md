@@ -1,0 +1,42 @@
+# X-Ray Monolith — Moteur Rust pour Anomaly
+
+[English README](README.md) · [Journal des changements](CHANGELOG.md)
+
+Portage expérimental du moteur X-Ray Monolith pour Windows, avec DirectX 12, audio spatial WASAPI et lecture des archives Anomaly par VFS. Le parcours solo vise une installation locale d’Anomaly 1.5.2, qui fournit les scripts et ressources du jeu.
+
+## Fonctionnalités
+
+- LuaJIT 2.0.4 et Luabind, scripts et interfaces chargés par VFS, menu Lua d’origine expérimental avec `--original-menu` et sauvegarde des INI inscriptibles.
+- Création de l’acteur et suivi des objets côté client et serveur, équipement, ramassage, dépôt, sauvegarde rapide F5 en `.scop` et `.scoc` et reprise sur les parcours testés.
+- Gestion du HUD et des armes à partir des définitions du jeu, avec munitions, accessoires, modes de tir, rechargement, animations et couches audio. Les armes spéciales et objets lancés ont une prise en charge partielle.
+- Sessions réseau directes et synchronisation des changements de niveau. Le détail des transports figure dans le [README anglais](README.md#native-p2p-co-op-multiplayer).
+
+## Compilation et lancement
+
+Utiliser Windows x64, Rust stable pour `x86_64-pc-windows-msvc`, les outils C++ x64 de Visual Studio Build Tools et le SDK Windows. Le rendu nécessite un GPU DirectX 12 compatible Shader Model 6.6 et `dxc.exe` avec ses DLL. Le moteur recherche DXC via le SDK, `PATH` ou `DXC_PATH`.
+
+Depuis la racine du dépôt, adapter `D:\Anomaly` au chemin de l’installation locale.
+
+```powershell
+cargo build --release --locked --manifest-path crates/Cargo.toml -p xray-engine --bin xray-engine
+.\crates\target\release\xray-engine.exe --headless --max-frames 60
+.\crates\target\release\xray-engine.exe -fsltx D:\Anomaly\fsgame.ltx --original-menu
+.\crates\target\release\xray-engine.exe -fsltx D:\Anomaly\fsgame.ltx -level l01_escape
+```
+
+`E` ramasse l’objet visé. `Tab` ou `I` ouvre l’inventaire et `Suppr` dépose l’objet sélectionné. `F5` écrit `quicksave.scop` et son compagnon `quicksave.scoc` dans le dossier `savedgames` de l’appdata configuré.
+
+## Vérification
+
+```powershell
+cargo check --locked --manifest-path crates/Cargo.toml --workspace --all-targets
+cargo test --locked --manifest-path crates/Cargo.toml --workspace --no-fail-fast
+```
+
+Les sondes qui utilisent Anomaly demandent `XRAY_ANOMALY_ROOT`. Certains scénarios doivent également être sélectionnés avec `--ignored`. Les résultats, commandes et limites figurent dans le [suivi du portage](docs/PORTING_STATUS.md) et le [rapport armes et munitions](docs/RAPPORT_SYSTEME_ARMES_COMPLET.md).
+
+## Limites et provenance
+
+Les exports Lua, les écrans secondaires, la simulation des PNJ, les quêtes et la validation interactive de bout en bout restent partiels. La parité du rendu, du son et des classes d’armes spéciales reste à vérifier. Le CLI assure les sessions directes. STUN et le relais XRRL restent disponibles au niveau de la bibliothèque.
+
+Voir les [conditions de redistribution non commerciale de GSC Game World](License.txt), les [crédits des dépendances natives](docs/LUA_RUNTIME.md#source-provenance-and-notices) et le [guide d’architecture](docs/ARCHITECTURE.md).

@@ -4,23 +4,30 @@
 //! and co-op peer `.scoc` inventory/state saves ([`ScocFile`] / [`ScocPeerState`]) into the live
 //! fixed-timestep simulation loop, generating and consuming [`xray_net::EntityDelta`] packets.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::world_loader::WorldWeatherState;
 use xray_formats::ai_graph::GameGraph;
 use xray_formats::chunk::FormatError;
-use xray_formats::savegames::GameDateTime;
+use xray_formats::savegames::{GameDateTime, SaveObjectRecord};
 use xray_formats::scoc::{ScocFile, ScocInventoryItem, ScocPeerState};
 use xray_formats::scop::{
-    classify_alife_section, ScopActorStats, ScopAlifeEntity, ScopAlifeKind, ScopAlifePayload,
-    ScopGraphAndQuests, ScopHeader, ScopSaveFile, ScopWeatherState,
+    ScopActorStats, ScopAlifeEntity, ScopAlifeKind, ScopAlifePayload, ScopGraphAndQuests,
+    ScopHeader, ScopSaveFile, ScopWeatherState, classify_alife_section,
 };
 use xray_formats::spawns::{
-    alife_object_flags, AlifeObjectState, LevelSpawnData, INVALID_OBJECT_ID, INVALID_STORY_ID,
+    AlifeObjectState, INVALID_OBJECT_ID, INVALID_STORY_ID, LevelSpawnData, M_UPDATE,
+    alife_object_flags,
 };
-use xray_formats::vfs_bridge::{load_scoc_from_vfs, load_scop_save_from_vfs, AssetLoadError};
+use xray_formats::vfs_bridge::{AssetLoadError, load_scoc_from_vfs, load_scop_save_from_vfs};
 use xray_net::EntityDelta;
 use xray_vfs::VirtualFileSystem;
+
+mod items;
+pub(crate) use items::{hand_grenade,throwable};
+mod npc_weapons;
+mod spatial;
+pub use spatial::{RestrictionKind, SpatialZone};
 
 /// High-level simulation role of a live entity inside [`AlifeManager`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,6 +96,26 @@ pub struct LiveAlifeEntity {
     pub source_scop: Option<ScopAlifeEntity>,
 }
 
+/// A live registration must not overwrite an existing object or story binding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntityRegistrationError {
+    InvalidId,
+    DuplicateId(u16),
+    DuplicateStoryId(u32),
+}
+
+/// Failure while assigning a server identity to an already constructed entity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerRegistrationError {
+    NoNewGameContext,
+    ActorAlreadyRegistered,
+    EntityNotRegistered(u16),
+    EntityHasChildren(u16),
+    InvalidItemOwner(u16),
+    IdAllocation(crate::server_ids::IdError),
+    Registry(EntityRegistrationError),
+}
+
 impl LiveAlifeEntity {
     /// Convert this entity's current transform, health, and anim state into a network delta.
     #[inline]
@@ -108,6 +135,13 @@ impl LiveAlifeEntity {
 
     /// Construct a `LiveAlifeEntity` from a decoded host `.scop` ALife record.
     pub fn from_scop_entity(ent: &ScopAlifeEntity) -> Self {
+        // CSE_ALifeCreatureActor::UPDATE_Read follows Spawn_Read and replaces o_Position.
+        // Older synthetic records may have only the four-byte health update.
+        let actor_update = if matches!(&ent.payload, ScopAlifePayload::Actor(_)) {
+            xray_formats::spawns::AlifeActorUpdate::parse(&ent.update_payload).ok()
+        } else {
+            None
+        };
         let visual_name = ent
             .payload
             .visual()
@@ -121,7 +155,7 @@ impl LiveAlifeEntity {
             section: ent.section().to_string(),
             role: EntityRole::from_scop_kind(ent.kind()),
             kind: ent.kind(),
-            position: ent.position(),
+            position: actor_update.map_or_else(|| ent.position(), |update| update.position),
             angle: ent.angle(),
             velocity: [0.0; 3],
             health: ent.health().unwrap_or(1.0),
@@ -139,11 +173,30 @@ impl LiveAlifeEntity {
     /// Synchronize mutated transform/health back into the preserved [`ScopAlifeEntity`] record.
     pub fn to_scop_entity(&self) -> Option<ScopAlifeEntity> {
         let mut cloned = self.source_scop.clone()?;
+        cloned.spawn.id = self.id;
         cloned.spawn.position = self.position;
         cloned.spawn.angle = self.angle;
         cloned.spawn.parent_id = self.parent_id;
+        if matches!(&cloned.payload, ScopAlifePayload::Actor(_)) {
+            let complete_update =
+                xray_formats::spawns::AlifeActorUpdate::parse(&cloned.update_payload).is_ok();
+            if cloned.update_payload.len() >= 4 {
+                cloned.update_payload[..4].copy_from_slice(&self.health.to_le_bytes());
+            }
+            if complete_update {
+                for (index, coordinate) in self.position.iter().enumerate() {
+                    let offset = 9 + index * 4;
+                    cloned.update_payload[offset..offset + 4]
+                        .copy_from_slice(&coordinate.to_le_bytes());
+                }
+            }
+        }
         match &mut cloned.payload {
-            ScopAlifePayload::Actor(s) => s.creature.health = self.health,
+            ScopAlifePayload::Actor(s) => {
+                s.creature.health = self.health;
+                s.creature.base.alife.game_vertex_id = self.game_vertex_id;
+                s.creature.base.alife.level_vertex_id = self.level_vertex_id;
+            }
             ScopAlifePayload::Stalker(s) => s.human.monster.creature.health = self.health,
             ScopAlifePayload::Mutant(s) => s.monster.creature.health = self.health,
             _ => {}
@@ -202,6 +255,18 @@ pub struct AlifeManager {
     pub actor_stats: ScopActorStats,
     pub graph_and_quests: ScopGraphAndQuests,
     pub(crate) game_graph: Option<GameGraph>,
+    new_game_spawns: Option<std::sync::Arc<xray_formats::spawns::AlifeSpawnArchive>>,
+    new_game_spawn_roots: Vec<u16>,
+    new_game_server_ids: Option<crate::server_ids::ServerIds>,
+    can_register_objects: bool,
+    graph_objects: BTreeMap<u8, BTreeSet<u16>>,
+    scheduled_objects: BTreeSet<u16>,
+    server_actor: Option<crate::actor::ServerActor>,
+    server_items: BTreeMap<u16, crate::actor::ServerWeaponItem>,
+    npc_weapons: BTreeMap<u16, npc_weapons::NpcWeapon>,
+    active_level: Option<String>,
+    has_level_ai: bool,
+    level_spawn_origins: BTreeMap<u16, String>,
     pub weather_snapshot: ScopWeatherState,
     pub extra_chunks: Vec<(u32, Vec<u8>)>,
     pub entities: BTreeMap<u16, LiveAlifeEntity>,
@@ -227,6 +292,18 @@ impl Default for AlifeManager {
             actor_stats: ScopActorStats::default(),
             graph_and_quests: ScopGraphAndQuests::default(),
             game_graph: None,
+            new_game_spawns: None,
+            new_game_spawn_roots: Vec::new(),
+            new_game_server_ids: None,
+            can_register_objects: true,
+            graph_objects: BTreeMap::new(),
+            scheduled_objects: BTreeSet::new(),
+            server_actor: None,
+            server_items: BTreeMap::new(),
+            npc_weapons: BTreeMap::new(),
+            active_level: None,
+            has_level_ai: false,
+            level_spawn_origins: BTreeMap::new(),
             weather_snapshot: ScopWeatherState::default(),
             extra_chunks: Vec::new(),
             entities: BTreeMap::new(),
@@ -238,6 +315,573 @@ impl Default for AlifeManager {
 }
 
 impl AlifeManager {
+    /// Load the stock spawn archive and graph used to initialize a new game.
+    ///
+    /// This establishes the original ALife world context only. It deliberately does not
+    /// instantiate spawn templates or claim that a server/client actor is alive.
+    pub fn load_new_game_spawn_context(
+        vfs: &VirtualFileSystem,
+        spawn_name: &str,
+    ) -> Result<Self, AssetLoadError> {
+        let mut manager = Self::default();
+        let archive = manager.load_spawn_archive(vfs, spawn_name)?;
+        manager.load_alife_time_config(vfs);
+        manager.new_game_spawn_roots = Self::spawn_graph_roots(&archive);
+        manager.new_game_spawns = Some(std::sync::Arc::new(archive));
+        let mut ids = crate::server_ids::ServerIds::new();
+        // CALifeUpdateManager::new_game reserves zero before spawning objects.
+        ids.reserve(0).expect("zero is available in a new server");
+        manager.new_game_server_ids = Some(ids);
+        Ok(manager)
+    }
+
+    /// Read `[alife]` time settings from `configs/alife.ltx`, matching `CALifeTimeManager::init`.
+    pub fn load_alife_time_config(&mut self, vfs: &VirtualFileSystem) {
+        let Ok(doc) = xray_formats::vfs_bridge::load_ltx_tree_from_vfs(vfs, "configs/alife.ltx", &[])
+        else {
+            return;
+        };
+        if let Some(tf) = doc
+            .read_str("alife", "time_factor")
+            .and_then(|s| s.parse::<f32>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0)
+        {
+            self.time_factor = tf;
+        }
+        if let Some(ntf) = doc
+            .read_str("alife", "normal_time_factor")
+            .and_then(|s| s.parse::<f32>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0)
+        {
+            self.normal_time_factor = ntf;
+        }
+        if let (Some(date), Some(time)) = (
+            doc.read_str("alife", "start_date"),
+            doc.read_str("alife", "start_time"),
+        ) {
+            let mut d = date.split('.').filter_map(|p| p.trim().parse::<u32>().ok());
+            let mut t = time.split(':').filter_map(|p| p.trim().parse::<u32>().ok());
+            if let (Some(day), Some(month), Some(year), Some(hour), Some(minute), Some(second)) =
+                (d.next(), d.next(), d.next(), t.next(), t.next(), t.next())
+            {
+                let dt = GameDateTime {
+                    year,
+                    month,
+                    day,
+                    hour,
+                    minute,
+                    second,
+                    millisecond: 0,
+                };
+                self.game_time_ms = dt.to_game_time_ms();
+            }
+        }
+    }
+
+    pub fn can_register_objects(&self) -> bool {
+        self.can_register_objects
+    }
+
+    pub fn set_can_register_objects(&mut self, value: bool) {
+        self.can_register_objects = value;
+    }
+
+    pub fn server_actor(&self) -> Option<&crate::actor::ServerActor> {
+        self.server_actor.as_ref()
+    }
+
+    pub fn server_actor_mut(&mut self) -> Option<&mut crate::actor::ServerActor> {
+        self.server_actor.as_mut()
+    }
+
+    pub(crate) fn register_entity_if_missing_server_actor(
+        &mut self,
+        actor: crate::actor::ServerActor,
+    ) {
+        if self.server_actor.is_none() {
+            self.host_actor_id = Some(actor.id);
+            self.scheduled_objects.insert(actor.id);
+            if let Some((level_id, _)) = self.resolve_level_for_game_vertex(actor.game_vertex_id) {
+                self.graph_objects
+                    .entry(level_id)
+                    .or_default()
+                    .insert(actor.id);
+            }
+            self.server_actor = Some(actor);
+        }
+    }
+
+    pub fn server_item(&self, id: u16) -> Option<&crate::actor::ServerWeaponItem> {
+        self.server_items.get(&id)
+    }
+
+    pub fn server_items(&self) -> &BTreeMap<u16, crate::actor::ServerWeaponItem> {
+        &self.server_items
+    }
+
+    pub fn graph_objects_on_level(&self, level_id: u8) -> Option<&BTreeSet<u16>> {
+        self.graph_objects.get(&level_id)
+    }
+
+    pub fn scheduled_objects(&self) -> &BTreeSet<u16> {
+        &self.scheduled_objects
+    }
+
+    /// Resolve `(level_id, level_name)` from the loaded `game.graph` for `gvid`.
+    pub fn resolve_level_for_game_vertex(&self, gvid: u16) -> Option<(u8, String)> {
+        let graph = self.game_graph.as_ref()?;
+        let vertex = graph.vertices.get(usize::from(gvid))?;
+        let info = graph
+            .header
+            .levels
+            .iter()
+            .find(|level| level.id == vertex.level_id)?;
+        Some((info.id, info.name.clone()))
+    }
+
+    /// Register a constructed `ServerActor` mirroring `CALifeSimulatorBase::create` + `register_object`.
+    ///
+    /// Assigns reserved ID `0` when no local actor exists yet, inserts into object, story,
+    /// graph, and schedule registries, and fires `on_before_register` (plus `on_register`
+    /// when `can_register_objects` is true).
+    pub fn register_server_actor(
+        &mut self,
+        mut actor: crate::actor::ServerActor,
+    ) -> Result<u16, ServerRegistrationError> {
+        if self.host_actor_id.is_some() || self.server_actor.is_some() {
+            return Err(ServerRegistrationError::ActorAlreadyRegistered);
+        }
+        let ids = self
+            .new_game_server_ids
+            .as_ref()
+            .ok_or(ServerRegistrationError::NoNewGameContext)?;
+        let mut next_ids = ids.clone();
+        if !next_ids.is_reserved(0) {
+            next_ids
+                .reserve(0)
+                .map_err(ServerRegistrationError::IdAllocation)?;
+        }
+        actor.id = 0;
+        let _ = actor.on_before_register();
+        let live = actor.to_live_entity();
+        self.register_entity(live)
+            .map_err(ServerRegistrationError::Registry)?;
+        if let Some((level_id, _)) = self.resolve_level_for_game_vertex(actor.game_vertex_id) {
+            self.graph_objects.entry(level_id).or_default().insert(0);
+        }
+        self.scheduled_objects.insert(0);
+        if self.can_register_objects {
+            let _ = actor.on_register();
+        }
+        self.new_game_server_ids = Some(next_ids);
+        self.server_actor = Some(actor);
+        Ok(0)
+    }
+
+    /// Register a constructed `ServerWeaponItem` mirroring `CALifeSimulatorBase::spawn_item` + `register_object`.
+    pub fn register_server_item(
+        &mut self,
+        mut item: crate::actor::ServerWeaponItem,
+    ) -> Result<u16, ServerRegistrationError> {
+        if item.attached != (item.parent_id != INVALID_OBJECT_ID)
+            || (item.attached
+                && self
+                    .server_actor
+                    .as_ref()
+                    .is_none_or(|a| a.id != item.parent_id)
+                && !self
+                    .entities
+                    .get(&item.parent_id)
+                    .is_some_and(|e| e.role == EntityRole::Stalker))
+        {
+            return Err(ServerRegistrationError::InvalidItemOwner(item.parent_id));
+        }
+        if item.parent_id != INVALID_OBJECT_ID && !self.entities.contains_key(&item.parent_id) {
+            return Err(ServerRegistrationError::EntityNotRegistered(item.parent_id));
+        }
+        let ids = self
+            .new_game_server_ids
+            .as_ref()
+            .ok_or(ServerRegistrationError::NoNewGameContext)?;
+        let mut next_ids = ids.clone();
+        let id = next_ids
+            .allocate()
+            .map_err(ServerRegistrationError::IdAllocation)?;
+        item.id = id;
+        if item.attached && self.server_actor.as_ref().is_some_and(|a| a.children.contains(&id)) {
+            return Err(ServerRegistrationError::Registry(EntityRegistrationError::DuplicateId(id)));
+        }
+        if item.spawn_id == INVALID_OBJECT_ID {
+            item.format_name_replace();
+        }
+        item.sync_packet();
+        item.lifecycle = crate::actor::ServerLifecycleState::BeforeRegister;
+        let live = item.to_live_entity();
+        self.register_entity(live)
+            .map_err(ServerRegistrationError::Registry)?;
+        if item.parent_id != INVALID_OBJECT_ID && item.attached {
+            if let Some(actor) = self.server_actor.as_mut()
+                && actor.id == item.parent_id
+            {
+                actor.attach_child(id).expect("owner and new child validated");
+            }
+        } else if let Some((level_id, _)) = self.resolve_level_for_game_vertex(item.game_vertex_id) {
+            self.graph_objects.entry(level_id).or_default().insert(id);
+        }
+        self.scheduled_objects.insert(id);
+        if self.can_register_objects {
+            item.lifecycle = if item.online {
+                crate::actor::ServerLifecycleState::Online
+            } else {
+                crate::actor::ServerLifecycleState::Registered
+            };
+        }
+        self.new_game_server_ids = Some(next_ids);
+        self.server_items.insert(id, item);
+        Ok(id)
+    }
+
+    /// Unregister and remove a constructed `ServerWeaponItem`, detaching it from its parent.
+    pub fn unregister_server_item(
+        &mut self,
+        id: u16,
+        time: u32,
+    ) -> Result<crate::actor::ServerWeaponItem, ServerRegistrationError> {
+        if !self.server_items.contains_key(&id) {
+            return Err(ServerRegistrationError::EntityNotRegistered(id));
+        }
+        let ids = self
+            .new_game_server_ids
+            .as_ref()
+            .ok_or(ServerRegistrationError::NoNewGameContext)?;
+        let mut next_ids = ids.clone();
+        next_ids
+            .release(id, time)
+            .map_err(ServerRegistrationError::IdAllocation)?;
+        let mut item = self.server_items.remove(&id).expect("checked above");
+        item.lifecycle = crate::actor::ServerLifecycleState::Unregistering;
+        if let Some(actor) = self.server_actor.as_mut() {
+            actor.detach_child(id);
+        }
+        for set in self.graph_objects.values_mut() {
+            set.remove(&id);
+        }
+        self.scheduled_objects.remove(&id);
+        let _ = self.remove_registry_entry(id);
+        self.new_game_server_ids = Some(next_ids);
+        item.lifecycle = crate::actor::ServerLifecycleState::Destroyed;
+        Ok(item)
+    }
+
+    /// Unregister and destroy the constructed `ServerActor` (children must be removed first).
+    pub fn unregister_server_actor(
+        &mut self,
+        time: u32,
+    ) -> Result<crate::actor::ServerActor, ServerRegistrationError> {
+        let Some(actor_id) = self.server_actor.as_ref().map(|a| a.id) else {
+            return Err(ServerRegistrationError::EntityNotRegistered(0));
+        };
+        if self
+            .server_actor
+            .as_ref()
+            .is_some_and(|a| !a.children.is_empty())
+            || self.entities.values().any(|entity| entity.parent_id == actor_id)
+        {
+            return Err(ServerRegistrationError::EntityHasChildren(actor_id));
+        }
+        let ids = self
+            .new_game_server_ids
+            .as_ref()
+            .ok_or(ServerRegistrationError::NoNewGameContext)?;
+        let mut next_ids = ids.clone();
+        next_ids
+            .release(actor_id, time)
+            .map_err(ServerRegistrationError::IdAllocation)?;
+        let mut actor = self.server_actor.take().expect("checked above");
+        let _ = actor.on_unregister();
+        for set in self.graph_objects.values_mut() {
+            set.remove(&actor_id);
+        }
+        self.scheduled_objects.remove(&actor_id);
+        let _ = self.remove_registry_entry(actor_id);
+        self.new_game_server_ids = Some(next_ids);
+        actor.mark_destroyed();
+        Ok(actor)
+    }
+
+    /// Update graph registry when the registered actor changes game vertex (e.g. `ChangeLevel`).
+    pub fn move_actor_graph_vertex(&mut self, new_gvid: u16, new_lvid: u32) {
+        let Some(actor_id) = self.host_actor_id else {
+            return;
+        };
+        for set in self.graph_objects.values_mut() {
+            set.remove(&actor_id);
+        }
+        if let Some((level_id, level_name)) = self.resolve_level_for_game_vertex(new_gvid) {
+            self.graph_objects
+                .entry(level_id)
+                .or_default()
+                .insert(actor_id);
+            self.level_id = Some(level_id);
+            self.level_name = level_name;
+        }
+        if let Some(actor) = self.server_actor.as_mut() {
+            actor.game_vertex_id = new_gvid;
+            actor.level_vertex_id = new_lvid;
+        }
+        if let Some(ent) = self.entities.get_mut(&actor_id) {
+            ent.game_vertex_id = new_gvid;
+            ent.level_vertex_id = new_lvid;
+        }
+        let child_ids: Vec<u16> = self
+            .server_items
+            .iter_mut()
+            .filter_map(|(&id, item)| {
+                if item.parent_id == actor_id {
+                    item.game_vertex_id = new_gvid;
+                    item.level_vertex_id = new_lvid;
+                    Some(id)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for id in child_ids {
+            self.publish_item(id);
+        }
+        self.update_item_levels();
+    }
+
+    /// Move all registered server items attached to `parent_id` to `pos` and return their Lua sync metadata.
+    pub fn reposition_server_items_for_parent(
+        &mut self,
+        parent_id: u16,
+        pos: [f32; 3],
+    ) -> Vec<(u16, u16, i32, String, [f32; 3], [f32; 3])> {
+        let synced: Vec<_> = self
+            .server_items
+            .values_mut()
+            .filter(|item| item.parent_id == parent_id)
+            .map(|item| {
+                item.position = pos;
+                (
+                    item.id,
+                    item.parent_id,
+                    item.script_clsid,
+                    item.name.clone(),
+                    item.position,
+                    item.angle,
+                )
+            })
+            .collect();
+        for (id, ..) in &synced {
+            self.publish_item(*id);
+        }
+        synced
+    }
+
+    /// Instantiate the stock actor template from the retained `all.spawn` archive,
+    /// mirroring `CALifeUpdateManager::new_game` (starts in its original spawn vertex, e.g. `fake_start`).
+    pub fn instantiate_new_game_actor_from_archive(
+        &mut self,
+        clsid: [u8; 8],
+        script_clsid: i32,
+    ) -> Result<u16, String> {
+        let template = self
+            .new_game_spawns
+            .as_ref()
+            .ok_or_else(|| "new-game spawn archive not loaded".to_string())?
+            .spawns
+            .iter()
+            .find(|v| v.spawn.section == "actor")
+            .cloned()
+            .ok_or_else(|| "stock spawn archive contains no 'actor' vertex".to_string())?;
+        let actor = crate::actor::ServerActor::from_spawn_template(&template, clsid, script_clsid)
+            .map_err(|e| e.to_string())?;
+        let initial_gvid = actor.game_vertex_id;
+        let id = self
+            .register_server_actor(actor)
+            .map_err(|e| format!("failed to register server actor: {e:?}"))?;
+        if let Some((level_id, level_name)) = self.resolve_level_for_game_vertex(initial_gvid) {
+            self.level_id = Some(level_id);
+            self.level_name = level_name;
+        }
+        Ok(id)
+    }
+
+    /// Finalize new-game registration (`can_register_objects = true` then `on_register()` / `on_spawn()`).
+    pub fn finalize_new_game_registration(&mut self) {
+        self.can_register_objects = true;
+        if let Some(actor) = self.server_actor.as_mut() {
+            let _ = actor.on_register();
+            actor.on_spawn();
+            if let Some(ent) = self.entities.get_mut(&actor.id) {
+                ent.online = actor.online;
+                ent.source_scop = actor.to_scop_entity();
+            }
+        }
+        for item in self.server_items.values_mut() {
+            if item.lifecycle == crate::actor::ServerLifecycleState::BeforeRegister {
+                item.lifecycle = if item.online {
+                    crate::actor::ServerLifecycleState::Online
+                } else {
+                    crate::actor::ServerLifecycleState::Registered
+                };
+            }
+        }
+    }
+
+    /// The server ID allocator for a new-game context, if one has been initialized.
+    pub fn new_game_server_ids(&self) -> Option<&crate::server_ids::ServerIds> {
+        self.new_game_server_ids.as_ref()
+    }
+
+    /// Serialized templates retained for new-game spawn selection, not live entities.
+    pub fn new_game_spawns(&self) -> Option<&xray_formats::spawns::AlifeSpawnArchive> {
+        self.new_game_spawns.as_deref()
+    }
+
+    /// Root vertices of the retained new-game spawn graph.
+    pub fn new_game_spawn_roots(&self) -> &[u16] {
+        &self.new_game_spawn_roots
+    }
+
+    /// Root spawn graph vertices (all vertices less vertices targeted by an edge),
+    /// matching CALifeSpawnRegistry::build_root_spawns. Does not select or spawn objects.
+    pub fn spawn_graph_roots(archive: &xray_formats::spawns::AlifeSpawnArchive) -> Vec<u16> {
+        let mut roots: std::collections::BTreeSet<u16> = archive
+            .spawns
+            .iter()
+            .map(|vertex| vertex.spawn_id)
+            .collect();
+        for edge in &archive.edges {
+            roots.remove(&edge.to);
+        }
+        roots.into_iter().collect()
+    }
+    /// Load the original spawn archive and retain its graph and identity.
+    /// This does not instantiate spawn objects or create an ALife session.
+    pub fn load_spawn_archive(
+        &mut self,
+        vfs: &VirtualFileSystem,
+        name: &str,
+    ) -> Result<xray_formats::spawns::AlifeSpawnArchive, AssetLoadError> {
+        let archive = xray_formats::vfs_bridge::load_all_spawn_from_vfs(vfs, name)?;
+        let mut graph_guid = [0u8; 16];
+        graph_guid[..8].copy_from_slice(&archive.game_graph.header.guid[0].to_le_bytes());
+        graph_guid[8..].copy_from_slice(&archive.game_graph.header.guid[1].to_le_bytes());
+        if archive.header.graph_guid != graph_guid {
+            return Err(
+                FormatError::InvalidValue("spawn and game graph GUIDs do not match").into(),
+            );
+        }
+        self.new_game_spawns = None;
+        self.new_game_spawn_roots.clear();
+        self.new_game_server_ids = None;
+        self.spawn_name = name.to_owned();
+        self.spawn_guid = archive.header.guid;
+        self.game_graph = Some(archive.game_graph.clone());
+        Ok(archive)
+    }
+
+    /// Borrow the game graph loaded for this ALife world, when available.
+    pub fn game_graph(&self) -> Option<&xray_formats::ai_graph::GameGraph> {
+        self.game_graph.as_ref()
+    }
+
+    /// Register a new live entity without replacing an existing registry entry.
+    /// Save hydration uses `insert_entity` separately because it supports replacement.
+    pub fn register_entity(
+        &mut self,
+        entity: LiveAlifeEntity,
+    ) -> Result<(), EntityRegistrationError> {
+        if entity.id == INVALID_OBJECT_ID {
+            return Err(EntityRegistrationError::InvalidId);
+        }
+        if self.entities.contains_key(&entity.id) {
+            return Err(EntityRegistrationError::DuplicateId(entity.id));
+        }
+        if entity.story_id != INVALID_STORY_ID && self.story_id_index.contains_key(&entity.story_id)
+        {
+            return Err(EntityRegistrationError::DuplicateStoryId(entity.story_id));
+        }
+        self.insert_entity(entity);
+        Ok(())
+    }
+
+    /// Assign a server ID to an already constructed object and register it.
+    ///
+    /// This does not construct an object or run CSE lifecycle callbacks. The caller
+    /// must supply a real constructed object. The first local actor uses the ID zero
+    /// reserved by `new_game`; other objects use the server generator.
+    pub fn register_constructed_server_entity(
+        &mut self,
+        mut entity: LiveAlifeEntity,
+    ) -> Result<u16, ServerRegistrationError> {
+        let is_actor = matches!(entity.role, EntityRole::LocalHostActor);
+        if is_actor && self.host_actor_id.is_some() {
+            return Err(ServerRegistrationError::ActorAlreadyRegistered);
+        }
+        let ids = self
+            .new_game_server_ids
+            .as_ref()
+            .ok_or(ServerRegistrationError::NoNewGameContext)?;
+        let mut next_ids = ids.clone();
+        let id = if is_actor {
+            if !next_ids.is_reserved(0) {
+                next_ids
+                    .reserve(0)
+                    .map_err(ServerRegistrationError::IdAllocation)?;
+            }
+            0
+        } else {
+            next_ids
+                .allocate()
+                .map_err(ServerRegistrationError::IdAllocation)?
+        };
+        entity.id = id;
+        self.register_entity(entity)
+            .map_err(ServerRegistrationError::Registry)?;
+        self.new_game_server_ids = Some(next_ids);
+        Ok(id)
+    }
+
+    /// Remove a server-registered object after its external lifecycle has completed.
+    /// Child objects must be released first. `time` is the server's async clock in ms.
+    pub fn remove_constructed_server_entity(
+        &mut self,
+        id: u16,
+        time: u32,
+    ) -> Result<LiveAlifeEntity, ServerRegistrationError> {
+        if !self.entities.contains_key(&id) {
+            return Err(ServerRegistrationError::EntityNotRegistered(id));
+        }
+        if self.entities.values().any(|entity| entity.parent_id == id) {
+            return Err(ServerRegistrationError::EntityHasChildren(id));
+        }
+        if self.server_items.contains_key(&id) {
+            let live = self.entities[&id].clone();
+            self.unregister_server_item(id, time)?;
+            return Ok(live);
+        }
+        if self.server_actor.as_ref().is_some_and(|actor| actor.id == id) {
+            let live = self.entities[&id].clone();
+            self.unregister_server_actor(time)?;
+            return Ok(live);
+        }
+        let ids = self
+            .new_game_server_ids
+            .as_ref()
+            .ok_or(ServerRegistrationError::NoNewGameContext)?;
+        let mut next_ids = ids.clone();
+        next_ids
+            .release(id, time)
+            .map_err(ServerRegistrationError::IdAllocation)?;
+        let entity = self.remove_entity(id).expect("entity checked above");
+        self.new_game_server_ids = Some(next_ids);
+        Ok(entity)
+    }
+
     /// Construct a fresh manager from a parsed host [`ScopSaveFile`].
     pub fn from_scop(scop: &ScopSaveFile) -> Self {
         let mut mgr = Self {
@@ -255,6 +899,18 @@ impl AlifeManager {
             actor_stats: scop.header.actor_stats.clone(),
             graph_and_quests: scop.graph_and_quests.clone(),
             game_graph: None,
+            new_game_spawns: None,
+            new_game_spawn_roots: Vec::new(),
+            new_game_server_ids: None,
+            can_register_objects: true,
+            graph_objects: BTreeMap::new(),
+            scheduled_objects: BTreeSet::new(),
+            server_actor: None,
+            server_items: BTreeMap::new(),
+            npc_weapons: BTreeMap::new(),
+            active_level: None,
+            has_level_ai: false,
+            level_spawn_origins: BTreeMap::new(),
             weather_snapshot: scop.weather.clone(),
             extra_chunks: scop.extra_chunks.clone(),
             entities: BTreeMap::new(),
@@ -274,7 +930,7 @@ impl AlifeManager {
     /// Parse compressed or uncompressed `.scop` bytes into a live [`AlifeManager`].
     pub fn from_scop_bytes(bytes: &[u8]) -> Result<Self, FormatError> {
         let scop = ScopSaveFile::parse(bytes)?;
-        Ok(Self::from_scop(&scop))
+        Self::checked_save(&scop)
     }
 
     /// Stream a `.scop` host savegame directly from [`VirtualFileSystem`].
@@ -283,19 +939,32 @@ impl AlifeManager {
         scop_vpath: &str,
     ) -> Result<Self, AssetLoadError> {
         let scop = load_scop_save_from_vfs(vfs, scop_vpath)?;
-        Ok(Self::from_scop(&scop))
+        Ok(Self::checked_save(&scop)?)
+    }
+
+    fn checked_save(scop: &ScopSaveFile) -> Result<Self, FormatError> {
+        let mut ids = BTreeSet::new();
+        if scop.entities.iter().any(|e| e.id() == INVALID_OBJECT_ID || !ids.insert(e.id())) {
+            return Err(FormatError::InvalidValue("invalid or duplicate saved ALife id"));
+        }
+        Ok(Self::from_scop(scop))
     }
 
     /// Restore the world graph referenced by a native save.
     pub fn restore_game_graph(&mut self, vfs: &VirtualFileSystem) {
-        let Ok(graph) = xray_formats::vfs_bridge::load_spawn_game_graph_from_vfs(vfs, &self.spawn_name)
+        let Ok(graph) =
+            xray_formats::vfs_bridge::load_spawn_game_graph_from_vfs(vfs, &self.spawn_name)
         else {
             return;
         };
         if self.level_name.is_empty()
             && let Some(actor) = self.host_actor()
             && let Some(vertex) = graph.vertices.get(usize::from(actor.game_vertex_id))
-            && let Some(info) = graph.header.levels.iter().find(|level| level.id == vertex.level_id)
+            && let Some(info) = graph
+                .header
+                .levels
+                .iter()
+                .find(|level| level.id == vertex.level_id)
         {
             eprintln!(
                 "[engine] Auto-resolved level from all.spawn game.graph (gvid {}): {}",
@@ -309,6 +978,14 @@ impl AlifeManager {
 
     /// Insert or replace an entity while maintaining `host_actor_id`, `story_id_index`, and `next_dynamic_id`.
     pub fn insert_entity(&mut self, entity: LiveAlifeEntity) {
+        if let Some(previous) = self.entities.get(&entity.id) {
+            if self.story_id_index.get(&previous.story_id) == Some(&entity.id) {
+                self.story_id_index.remove(&previous.story_id);
+            }
+            if self.host_actor_id == Some(entity.id) {
+                self.host_actor_id = None;
+            }
+        }
         if matches!(entity.role, EntityRole::LocalHostActor) || entity.id == 0 {
             self.host_actor_id = Some(entity.id);
         }
@@ -318,27 +995,74 @@ impl AlifeManager {
         if entity.id >= self.next_dynamic_id && entity.id < INVALID_OBJECT_ID {
             self.next_dynamic_id = entity.id.saturating_add(1);
         }
+        self.level_spawn_origins.remove(&entity.id);
         self.entities.insert(entity.id, entity);
+    }
+
+    pub fn remove_entity(&mut self, id: u16) -> Option<LiveAlifeEntity> {
+        if self.server_items.values().any(|it| it.parent_id == id) {
+            return None;
+        }
+        if self.server_items.contains_key(&id)
+            || self.server_actor.as_ref().is_some_and(|a| a.id == id)
+        {
+            return self.remove_constructed_server_entity(id, self.tick).ok();
+        }
+        self.remove_registry_entry(id)
+    }
+
+    fn remove_registry_entry(&mut self, id: u16) -> Option<LiveAlifeEntity> {
+        let entity = self.entities.remove(&id)?;
+        self.npc_weapons
+            .retain(|owner, active| *owner != id && active.id != id);
+        self.level_spawn_origins.remove(&id);
+        self.remote_peers.remove(&id);
+        if self.host_actor_id == Some(id) {
+            self.host_actor_id = None;
+        }
+        if self.story_id_index.get(&entity.story_id) == Some(&id) {
+            self.story_id_index.remove(&entity.story_id);
+        }
+        Some(entity)
     }
 
     /// Allocate the next free entity ID below [`INVALID_OBJECT_ID`] (`0xFFFF`).
     pub fn allocate_entity_id(&mut self) -> u16 {
+        self.try_allocate_entity_id()
+            .expect("ALife entity ID space exhausted")
+    }
+
+    /// Return `None` when all non-reserved IDs are occupied, without looping forever.
+    pub fn try_allocate_entity_id(&mut self) -> Option<u16> {
         let mut candidate = self.next_dynamic_id.max(1);
-        while self.entities.contains_key(&candidate) || candidate == INVALID_OBJECT_ID {
-            candidate = candidate.wrapping_add(1);
-            if candidate == 0 {
+        for _ in 1..INVALID_OBJECT_ID {
+            if candidate == INVALID_OBJECT_ID {
                 candidate = 1;
             }
+            if !self.entities.contains_key(&candidate) {
+                self.next_dynamic_id = candidate.saturating_add(1);
+                return Some(candidate);
+            }
+            candidate = candidate.saturating_add(1);
         }
-        self.next_dynamic_id = candidate.saturating_add(1);
-        candidate
+        None
     }
 
     /// Seed initial world entities from a level's static `level.spawn` packets when starting without `.scop`.
     pub fn seed_from_level_spawn(&mut self, level_name: &str, spawn: &LevelSpawnData) {
         self.level_name = level_name.to_string();
+        let origin = crate::level_transition::canonical_level_name(level_name);
         for pkt in &spawn.spawns {
+            // CSE_ALifeGraphPoint has a separate STATE layout. It is an AI
+            // graph marker, not a dynamic object with a story ID.
+            if pkt.is_graph_point() {
+                continue;
+            }
             let kind = classify_alife_section(pkt.id, &pkt.section);
+            // A compiled actor marker is not a second local player.
+            if kind == ScopAlifeKind::Actor && self.host_actor_id.is_some() {
+                continue;
+            }
             let decoded_state = pkt.decode_alife_state().unwrap_or(AlifeObjectState {
                 game_vertex_id: 0,
                 distance: 0.0,
@@ -350,11 +1074,59 @@ impl AlifeManager {
                 spawn_story_id: INVALID_STORY_ID,
                 subclass_payload: Vec::new(),
             });
+            let spatial = matches!(
+                kind,
+                ScopAlifeKind::SmartTerrain | ScopAlifeKind::SpaceRestrictor
+            );
+            if spatial
+                && self.level_spawn_origins.get(&pkt.id) == Some(&origin)
+                && self
+                    .entities
+                    .get(&pkt.id)
+                    .and_then(|entity| entity.source_scop.as_ref())
+                    .is_some_and(|entity| entity.spawn == *pkt)
+            {
+                continue;
+            }
             let entity_id = if pkt.id == INVALID_OBJECT_ID || self.entities.contains_key(&pkt.id) {
-                self.allocate_entity_id()
+                let Some(id) = self.try_allocate_entity_id() else {
+                    eprintln!(
+                        "[alife] Cannot register {}: entity ID space exhausted",
+                        pkt.section
+                    );
+                    break;
+                };
+                id
             } else {
                 pkt.id
             };
+            if spatial {
+                let mut packet = pkt.clone();
+                packet.id = entity_id;
+                let record = SaveObjectRecord {
+                    spawn: packet,
+                    update_msg_id: M_UPDATE,
+                    update_payload: Vec::new(),
+                };
+                if let Ok(source) = ScopAlifeEntity::from_save_object(&record)
+                    && let Some(live) = Self::validated_spatial_entity(&source)
+                {
+                    match self.register_entity(live) {
+                        Ok(()) => {
+                            self.level_spawn_origins.insert(entity_id, origin.clone());
+                        }
+                        Err(error) => {
+                            eprintln!("[alife] Cannot register {}: {error:?}", pkt.section)
+                        }
+                    }
+                    continue;
+                }
+                eprintln!(
+                    "[alife] Cannot activate malformed zone {} ({})",
+                    pkt.section, pkt.id
+                );
+                // Retain the existing entity fallback for damaged packets.
+            }
             let online = (decoded_state.flags & alife_object_flags::SWITCH_ONLINE) != 0
                 || kind == ScopAlifeKind::Actor;
             let live = LiveAlifeEntity {
@@ -378,7 +1150,12 @@ impl AlifeManager {
                 dirty_net_sync: false,
                 source_scop: None,
             };
-            self.insert_entity(live);
+            match self.register_entity(live) {
+                Ok(()) => {
+                    self.level_spawn_origins.insert(entity_id, origin.clone());
+                }
+                Err(error) => eprintln!("[alife] Cannot register {}: {error:?}", pkt.section),
+            }
         }
     }
 
@@ -394,11 +1171,7 @@ impl AlifeManager {
         let peer_state = scoc.extract_peer_state();
 
         // Reuse existing avatar entity if this co-op slot reconnects.
-        if let Some((&existing_id, _)) = self
-            .remote_peers
-            .iter()
-            .find(|(_, p)| p.slot == slot)
-        {
+        if let Some((&existing_id, _)) = self.remote_peers.iter().find(|(_, p)| p.slot == slot) {
             if let Some(avatar) = self.remote_peers.get_mut(&existing_id) {
                 avatar.nickname = nickname.clone();
                 avatar.lan_id = lan_id;
@@ -407,10 +1180,7 @@ impl AlifeManager {
             }
             if let Some(ent) = self.entities.get_mut(&existing_id) {
                 ent.name = nickname.clone();
-                ent.role = EntityRole::RemotePeerActor {
-                    slot,
-                    nickname,
-                };
+                ent.role = EntityRole::RemotePeerActor { slot, nickname };
                 ent.visual_name = peer_state.head_tbl.visual.clone();
                 ent.online = true;
             }
@@ -420,7 +1190,13 @@ impl AlifeManager {
         let entity_id = self.allocate_entity_id();
         let spawn_pos = self
             .host_actor()
-            .map(|a| [a.position[0] + 1.5 * f32::from(slot), a.position[1], a.position[2]])
+            .map(|a| {
+                [
+                    a.position[0] + 1.5 * f32::from(slot),
+                    a.position[1],
+                    a.position[2],
+                ]
+            })
             .unwrap_or([0.0, 0.0, 0.0]);
         let visual_name = peer_state.head_tbl.visual.clone();
 
@@ -504,6 +1280,13 @@ impl AlifeManager {
         let Some(actor_id) = self.host_actor_id else {
             return;
         };
+        if let Some(actor) = self.server_actor.as_mut()
+            && actor.id == actor_id
+        {
+            actor.position = position;
+            actor.angle = [pitch, yaw, 0.0];
+            actor.torso = [pitch, yaw, 0.0];
+        }
         if let Some(actor) = self.entities.get_mut(&actor_id) {
             let moved = (actor.position[0] - position[0]).abs() > 1e-4
                 || (actor.position[1] - position[1]).abs() > 1e-4
@@ -566,20 +1349,44 @@ impl AlifeManager {
             self.game_time_ms = self.game_time_ms.saturating_add(delta_game_ms);
         }
 
-        for ent in self.entities.values_mut() {
-            if !ent.online {
+        if !fixed_dt.is_finite() || fixed_dt <= 0.0 {
+            return;
+        }
+        // Check moves against the transforms at the beginning of this simulation step.
+        let mut moves = Vec::new();
+        let mut zones = None;
+        for entity in self.entities.values() {
+            if !entity.online
+                || entity.role == EntityRole::LocalHostActor
+                || entity.velocity == [0.0; 3]
+            {
                 continue;
             }
-            if matches!(ent.role, EntityRole::LocalHostActor) {
+            let destination =
+                std::array::from_fn(|i| entity.position[i] + entity.velocity[i] * fixed_dt);
+            if self.has_level_ai
+                && matches!(entity.role, EntityRole::Stalker | EntityRole::Mutant)
+                && self.entity_on_active_level(entity)
+                && !spatial::default_destination_allowed(
+                    zones.get_or_insert_with(|| self.spatial_zones().collect::<Vec<_>>()),
+                    destination,
+                )
+            {
                 continue;
             }
-            if ent.velocity != [0.0; 3] && fixed_dt.is_finite() && fixed_dt > 0.0 {
-                ent.position[0] += ent.velocity[0] * fixed_dt;
-                ent.position[1] += ent.velocity[1] * fixed_dt;
-                ent.position[2] += ent.velocity[2] * fixed_dt;
-                if !matches!(ent.role, EntityRole::RemotePeerActor { .. }) {
-                    ent.dirty_net_sync = true;
-                }
+            moves.push((entity.id, destination));
+        }
+        for (id, destination) in moves {
+            let entity = self
+                .entities
+                .get_mut(&id)
+                .expect("entity belongs to this step");
+            entity.position = destination;
+            if !matches!(entity.role, EntityRole::RemotePeerActor { .. }) {
+                entity.dirty_net_sync = true;
+            }
+            if entity.role == EntityRole::Stalker {
+                self.reposition_server_items_for_parent(id, destination);
             }
         }
     }
@@ -641,9 +1448,20 @@ impl AlifeManager {
             header.actor_stats.angles = actor.angle;
             header.actor_stats.health = actor.health;
         }
+        if let Some(srv) = self.server_actor.as_ref() {
+            header.actor_stats.money = srv.money;
+            header.actor_stats.rank = srv.rank;
+            header.actor_stats.reputation = srv.reputation;
+            header.actor_stats.community_index = srv.community_index;
+            header.actor_stats.actor_name = srv.character_name.clone();
+        }
 
         let mut scop_entities = Vec::new();
         for ent in self.entities.values() {
+            if self.server_items.get(&ent.id).is_some_and(|s|s.class()=="II_BOLT" && s.thrown.is_some()){
+                // CBolt missiles are temporary and CSE_ALifeItemBolt::can_save is false.
+                continue;
+            }
             if matches!(ent.role, EntityRole::RemotePeerActor { .. }) {
                 // Co-op peer state persists to each client's `.scoc`, not host world `.scop`.
                 continue;
@@ -666,14 +1484,16 @@ impl AlifeManager {
                     spawn_story_id: INVALID_STORY_ID,
                     subclass_payload: Vec::new(),
                 };
-                scop_entities.push(ScopAlifeEntity::new(
+                let mut record = ScopAlifeEntity::new(
                     ent.id,
                     ent.section.clone(),
                     ent.name.clone(),
                     ent.position,
                     ent.angle,
                     ScopAlifePayload::DynamicObject(fallback_alife),
-                ));
+                );
+                record.spawn.parent_id = ent.parent_id;
+                scop_entities.push(record);
             }
         }
 

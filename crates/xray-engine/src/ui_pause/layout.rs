@@ -143,7 +143,10 @@ impl MainLayout {
             background: background(xml)
                 .into_iter()
                 .filter(|widget| {
-                    !matches!(widget.name.as_str(), r"ui\moty2018" | r"ui\moty2019" | r"ui\moty2022")
+                    !matches!(
+                        widget.name.as_str(),
+                        r"ui\moty2018" | r"ui\moty2019" | r"ui\moty2022"
+                    )
                 })
                 .collect(),
             selector_art: TextureWidget::read(
@@ -233,6 +236,17 @@ pub(crate) struct MenuArt<'a> {
 
 impl MenuArt<'_> {
     pub fn draw(&mut self, name: &str, rect: Rect, source: Option<Rect>, tint: [f32; 4]) -> bool {
+        self.draw_texture(name, rect, source, tint, true)
+    }
+
+    pub(crate) fn draw_texture(
+        &mut self,
+        name: &str,
+        mut rect: Rect,
+        source: Option<Rect>,
+        tint: [f32; 4],
+        stretch: bool,
+    ) -> bool {
         let region = self.atlas.and_then(|atlas| atlas.get(name));
         let path = region.map_or_else(
             || xray_formats::thm::texture_stem_to_dds_vpath(name),
@@ -261,6 +275,13 @@ impl MenuArt<'_> {
             },
             |[x, y, width, height]| [x / w, y / h, (x + width) / w, (y + height) / h],
         );
+        if !stretch {
+            rect[2] = (uv[2] - uv[0]) * w;
+            rect[3] = (uv[3] - uv[1]) * h;
+        }
+        if rect[2] <= 0.0 || rect[3] <= 0.0 {
+            return false;
+        }
         self.renderer
             .ui_draw_textured_rect(self.vp.virtual_to_screen_rect(rect), uv, index, tint);
         true
@@ -300,7 +321,9 @@ impl OptionsLayout {
     }
 
     pub fn visible_rows(&self) -> usize {
-        ((self.area[1] + self.area[3] - self.rows_top()) / self.row_height).floor().max(1.0) as usize
+        ((self.area[1] + self.area[3] - self.rows_top()) / self.row_height)
+            .floor()
+            .max(1.0) as usize
     }
 
     pub fn read(xml: &XmlDocument, table: Option<&LocalizationTable>) -> Option<Self> {
@@ -485,13 +508,23 @@ impl CursorSequence {
         &self.frames[if index < n { index } else { 2 * n - index - 1 }]
     }
 
-    pub(crate) fn draw(&self, art: &mut MenuArt<'_>, (x, y): (f32, f32), [width, height]: [u32; 2]) -> bool {
+    pub(crate) fn draw(
+        &self,
+        art: &mut MenuArt<'_>,
+        (x, y): (f32, f32),
+        [width, height]: [u32; 2],
+    ) -> bool {
         if !(0.0..width as f32).contains(&x) || !(0.0..height as f32).contains(&y) {
             return false;
         }
         art.draw(
             self.frame(),
-            [art.vp.screen_to_virtual_width(x), art.vp.screen_to_virtual_height(y), 40.0 * art.vp.kx(), 40.0],
+            [
+                art.vp.screen_to_virtual_width(x),
+                art.vp.screen_to_virtual_height(y),
+                40.0 * art.vp.kx(),
+                40.0,
+            ],
             Some([0.0, 0.0, 40.0, 40.0]),
             [1.0; 4],
         )

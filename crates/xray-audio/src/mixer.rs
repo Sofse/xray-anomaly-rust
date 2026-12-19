@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use xray_formats::sound_env::{OggXRayParams, SoundOcclusionMesh};
 
-use crate::spatial::{compute_spatial_gains, AudioEmitter3D, AudioListener};
+use crate::spatial::{AudioEmitter3D, AudioListener, compute_spatial_gains};
 
 /// Default shared mixer output sample rate matching Windows WASAPI shared mode.
 pub const DEFAULT_MIXER_SAMPLE_RATE: u32 = 48_000;
@@ -28,6 +28,7 @@ pub enum AudioCategory {
     Weather,
     Dialogue,
     Interface,
+    Music,
 }
 
 /// Decoded PCM audio clip ready for fast lock-free-style mixing across voices.
@@ -108,6 +109,7 @@ pub struct ActiveVoice {
     pub looping: bool,
     pub paused: bool,
     pub frame_cursor: f64,
+    pub delay_frames: usize,
     pub target_left_gain: f32,
     pub target_right_gain: f32,
     pub current_left_gain: f32,
@@ -143,6 +145,7 @@ impl SpatialAudioMixer {
         category_volumes.insert(AudioCategory::Ambient, 0.75);
         category_volumes.insert(AudioCategory::Weather, 0.8);
         category_volumes.insert(AudioCategory::Dialogue, 1.0);
+        category_volumes.insert(AudioCategory::Music, 1.0);
 
         Self {
             sample_rate: sample_rate.max(8_000),
@@ -180,7 +183,8 @@ impl SpatialAudioMixer {
         let id = VoiceId(self.next_voice_id);
         self.next_voice_id += 1;
 
-        let spatial = compute_spatial_gains(&self.listener, &emitter, self.occlusion_mesh.as_deref());
+        let spatial =
+            compute_spatial_gains(&self.listener, &emitter, self.occlusion_mesh.as_deref());
         let cat_vol = self.category_volume(category) * self.master_volume.clamp(0.0, 2.0);
         let init_l = spatial.left_gain * cat_vol;
         let init_r = spatial.right_gain * cat_vol;
@@ -195,6 +199,7 @@ impl SpatialAudioMixer {
                 looping,
                 paused: false,
                 frame_cursor: 0.0,
+                delay_frames: 0,
                 target_left_gain: init_l,
                 target_right_gain: init_r,
                 current_left_gain: init_l,
@@ -203,6 +208,13 @@ impl SpatialAudioMixer {
             },
         );
         id
+    }
+
+    /// Delay in output frames, independent of source pitch and resampling.
+    pub fn set_start_delay(&mut self, id: VoiceId, seconds: f32) {
+        if let Some(voice) = self.voices.get_mut(&id) {
+            voice.delay_frames = (seconds.max(0.) * self.sample_rate as f32).round() as usize;
+        }
     }
 
     pub fn get_voice(&self, id: VoiceId) -> Option<&ActiveVoice> {
@@ -260,7 +272,18 @@ impl SpatialAudioMixer {
         let mut finished = Vec::new();
 
         for (&id, voice) in &mut self.voices {
-            if voice.paused || (self.gameplay_paused && voice.category != AudioCategory::Interface) {
+            if voice.paused
+                || (self.gameplay_paused
+                    && !matches!(
+                        voice.category,
+                        AudioCategory::Interface | AudioCategory::Music
+                    ))
+            {
+                continue;
+            }
+            let start = voice.delay_frames.min(out_frames);
+            voice.delay_frames -= start;
+            if start == out_frames {
                 continue;
             }
             let src_frames = voice.clip.frame_count();
@@ -283,7 +306,7 @@ impl SpatialAudioMixer {
                 && voice.target_right_gain.abs() < 1e-6;
 
             if silent {
-                voice.frame_cursor += step * out_frames as f64;
+                voice.frame_cursor += step * (out_frames - start) as f64;
                 if voice.frame_cursor >= src_frames as f64 {
                     if voice.looping {
                         voice.frame_cursor %= src_frames as f64;
@@ -297,7 +320,7 @@ impl SpatialAudioMixer {
             }
 
             let spatial_non_spatial = !voice.emitter.spatialized && voice.clip.channels >= 2;
-            for frame_idx in 0..out_frames {
+            for frame_idx in start..out_frames {
                 if voice.frame_cursor >= src_frames as f64 {
                     if voice.looping {
                         voice.frame_cursor %= src_frames as f64;
@@ -347,6 +370,39 @@ impl SpatialAudioMixer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delayed_weapon_layer_respects_pause_and_starts_inside_a_mix_block() {
+        let mut mixer = SpatialAudioMixer::new(48000);
+        let clip = Arc::new(SoundClip {
+            name: "layer".into(),
+            sample_rate: 24000,
+            channels: 1,
+            samples: vec![0.4; 240],
+            xray_params: OggXRayParams::default(),
+        });
+        let id = mixer.play(
+            clip,
+            AudioCategory::Weapon,
+            AudioEmitter3D {
+                spatialized: false,
+                ..Default::default()
+            },
+            false,
+        );
+        mixer.set_start_delay(id, 0.005);
+        let mut buf = [0.; 320];
+        mixer.gameplay_paused = true;
+        mixer.mix_frames(&mut buf);
+        assert_eq!(mixer.get_voice(id).unwrap().delay_frames, 240);
+        mixer.gameplay_paused = false;
+        mixer.mix_frames(&mut buf);
+        assert!(buf.iter().all(|&x| x == 0.));
+        mixer.mix_frames(&mut buf);
+        assert!(buf[..160].iter().all(|&x| x == 0.));
+        assert!(buf[160..].iter().all(|&x| x > 0.));
+        assert_eq!(mixer.get_voice(id).unwrap().frame_cursor, 40.);
+    }
 
     #[test]
     fn test_mixer_spatial_panning_resampling_and_oneshot_retirement() {

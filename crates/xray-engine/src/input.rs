@@ -40,6 +40,8 @@ pub struct EngineInput {
     key_down: [bool; 256],
     key_just_pressed: [bool; 256],
     key_just_released: [bool; 256],
+    key_scan: [Option<u8>; 256],
+    text_input: Vec<u16>,
 
     // Mouse button states
     mouse_down: [bool; 3],
@@ -70,17 +72,24 @@ impl EngineInput {
     pub const VK_KEY_4: usize = 0x34;
     pub const VK_KEY_5: usize = 0x35;
     pub const VK_KEY_6: usize = 0x36;
+    pub const VK_DELETE: usize = 0x2e;
     pub const VK_KEY_A: usize = 0x41;
     pub const VK_KEY_D: usize = 0x44;
     pub const VK_KEY_E: usize = 0x45;
     pub const VK_KEY_I: usize = 0x49;
     pub const VK_KEY_P: usize = 0x50;
+    pub const VK_PREV_FIRE_MODE: usize = 0xDB;
+    pub const VK_NEXT_FIRE_MODE: usize = 0xDD;
+    pub const VK_LAUNCHER: usize = 0x56;
+    pub const VK_GRENADE: usize = 0x47;
+    pub const VK_NEXT_AMMO: usize = 0x59;
     pub const VK_KEY_R: usize = 0x52;
     pub const VK_KEY_S: usize = 0x53;
     pub const VK_KEY_W: usize = 0x57;
     pub const VK_TAB: usize = 0x09;
     pub const VK_ESCAPE: usize = 0x1B;
     pub const VK_F1: usize = 0x70;
+    pub const VK_F5: usize = 0x74;
     pub const VK_F11: usize = 0x7a;
     pub const VK_SPACE: usize = 0x20;
     pub const VK_SHIFT: usize = 0x10;
@@ -91,6 +100,8 @@ impl EngineInput {
             key_down: [false; 256],
             key_just_pressed: [false; 256],
             key_just_released: [false; 256],
+            key_scan: [None; 256],
+            text_input: Vec::new(),
             mouse_down: [false; 3],
             mouse_just_pressed: [false; 3],
             mouse_just_released: [false; 3],
@@ -104,6 +115,7 @@ impl EngineInput {
 
     /// Reset per-frame edge detections and deltas. Call at start of each frame.
     pub fn begin_frame(&mut self) {
+        self.text_input.clear();
         self.key_just_pressed = [false; 256];
         self.key_just_released = [false; 256];
         self.mouse_just_pressed = [false; 3];
@@ -112,9 +124,13 @@ impl EngineInput {
         self.wheel_delta = 0.0;
     }
 
+    pub(crate) fn on_text_input(&mut self, unit: u16) { self.text_input.push(unit); }
+    pub(crate) fn text_input(&self) -> &[u16] { &self.text_input }
+
     /// Record a key down event
     pub fn on_key_down(&mut self, vk: usize) {
         if vk < 256 {
+            self.key_scan[vk] = None;
             if !self.key_down[vk] {
                 self.key_just_pressed[vk] = true;
             }
@@ -122,9 +138,28 @@ impl EngineInput {
         }
     }
 
+    pub(crate) fn on_key_down_scanned(&mut self, vk: usize, scan: u8) {
+        self.on_key_down(vk);
+        if vk < 256 {
+            self.key_scan[vk] = Some(scan);
+        }
+    }
+
+    pub(crate) fn on_key_up_scanned(&mut self, vk: usize, scan: u8) {
+        self.on_key_up(vk);
+        if vk < 256 {
+            self.key_scan[vk] = Some(scan);
+        }
+    }
+
+    pub(crate) fn physical_scan(&self, vk: usize) -> Option<u8> {
+        self.key_scan.get(vk).copied().flatten()
+    }
+
     /// Record a key up event
     pub fn on_key_up(&mut self, vk: usize) {
         if vk < 256 {
+            self.key_scan[vk] = None;
             if self.key_down[vk] {
                 self.key_just_released[vk] = true;
             }
@@ -154,6 +189,7 @@ impl EngineInput {
 
     pub(crate) fn release_on_focus_loss(&mut self) {
         self.key_down.fill(false);
+        self.key_scan.fill(None);
         self.mouse_down.fill(false);
         self.begin_frame();
     }
@@ -188,11 +224,7 @@ impl EngineInput {
     /// Check if virtual key is currently held down
     #[inline]
     pub fn is_key_down(&self, vk: usize) -> bool {
-        if vk < 256 {
-            self.key_down[vk]
-        } else {
-            false
-        }
+        if vk < 256 { self.key_down[vk] } else { false }
     }
 
     /// Check if virtual key was pressed down this frame
@@ -253,6 +285,11 @@ impl EngineInput {
             Self::VK_KEY_5,
             Self::VK_KEY_6,
             Self::VK_KEY_R,
+            Self::VK_NEXT_AMMO,
+            Self::VK_GRENADE,
+            Self::VK_LAUNCHER,
+            Self::VK_PREV_FIRE_MODE,
+            Self::VK_NEXT_FIRE_MODE,
         ] {
             copy.key_down[vk] = false;
             copy.key_just_pressed[vk] = false;

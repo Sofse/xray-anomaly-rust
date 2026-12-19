@@ -1,19 +1,19 @@
-# X-Ray Monolith Pure-Rust Engine — Architecture Guide
+# X-Ray Monolith Rust engine architecture
 
-This document describes the architecture, subsystem boundaries, data flow, and verification limits of the **Pure-Rust Standalone X-Ray Monolith Engine** located under [`crates/`](../crates/Cargo.toml).
+This document describes the architecture, subsystem boundaries, data flow, and verification limits of the **X-Ray Monolith Rust engine** located under [`crates/`](../crates/Cargo.toml).
 
 ---
 
-## 1. Design Principles & Clean-Room Verification
+## 1. Platform and build dependencies
 
-The Rust workspace targets a standalone runtime for X-Ray assets. Build separation and clean-room provenance are distinct claims.
+The Rust workspace targets Windows x64 and loads Anomaly resources through the VFS.
 
-- **Source/build inspection:** no `build.rs`, `.c`, or `.cpp` files were found under `crates/`. The engine dependency graph excludes the optional `xray-core-ffi` wrapper and legacy C++ targets.
+- `xray-script` builds vendored LuaJIT, Luabind and selected Lua extensions alongside its C/C++ bridge. Cargo stages native build outputs under `OUT_DIR`. `xray-core-ffi` remains an optional C ABI wrapper.
 - **Dependencies:** platform bindings use Microsoft's `windows` crate family and Rust `std`. Windows system libraries remain required. Rendered execution invokes external `dxc.exe` to compile HLSL; a standalone executable is not a dependency-free distribution.
-- **Provenance limit:** source and binary checks cannot certify clean-room authorship or licensing. Canonical C++ references occur in implementation history. Independent specification and source-access records would be needed to substantiate that stronger claim.
+- The compatibility layer refers to and adapts code from the X-Ray C++ tree. The [Lua runtime guide](LUA_RUNTIME.md#source-provenance-and-notices) records the native source provenance.
 - **Networking integration limit:** direct IPv4 hosting is wired in the CLI. IPv6 hosting, STUN coordination and XRRL relay integration are library capabilities, not an automatic CLI fallback chain. See the README for operational constraints.
 
-Current evidence and distribution instructions are recorded in [Phase E verification](PHASE_E_VERIFICATION.md).
+See [the porting status](PORTING_STATUS.md) for current evidence and [Phase E verification](PHASE_E_VERIFICATION.md) for the earlier standalone build.
 
 ---
 
@@ -39,6 +39,8 @@ Current evidence and distribution instructions are recorded in [Phase E verifica
 +-------------+           +---------------+      +---------------+
 ```
 
+`xray-engine` also depends on `xray-script`, which uses `xray-core`, `xray-formats` and `xray-vfs` for parsing, save interoperation and resource lookup.
+
 ### Crate Responsibilities
 
 | Crate | Purpose & Key Modules |
@@ -46,10 +48,11 @@ Current evidence and distribution instructions are recorded in [Phase E verifica
 | `xray-core` | Zero-copy LTX parser, multi-parent section inheritance, DLTX differential override/tombstone resolution (`depth` + insertion ordering), recursive `#include` / wildcard LTX tree loader (`ltx_loader`), concurrent `shared_str` interning (`string_table`). |
 | `xray-core-ffi` | Optional `cdylib` / `rlib` C ABI wrapper over `xray-core` (`LtxDocument` handle table with generational stale-handle guards). Unused by `xray-engine` itself. |
 | `xray-vfs` | Win32 memory-mapped archive backing (`mmap`), X-Ray `.db*` / `.xdb*` Chunk 666 archive reader (`archive`), bounds-checked pure-Rust LZO1X (`lzo`) & LZHuf (`lzhuf`) decompressors, priority `gamedata/` -> `.xdb*` -> `.db*` virtual filesystem (`vfs`) with `$game_*$` alias normalization and traversal guards. |
-| `xray-formats` | Clean-room parsers & CPU runtimes for X-Ray asset formats: `level` / `level.geom` / `level.geomx`, `cform` BVH + SAT box queries, `hom` + `OccRasterizer`, `ogf`, `omf`, `skinning`, `details` + SSFX grass benders, `particles` / `particle_sim`, `shaders_xr`, `sun` CSM hulls, `lighting`, `postprocess`, `weather`, `lanims`, `sound_env`, `gamemtl`, `ai_graph`, `spawns` + `spawn_overlays`, `scop` / `savegames` / `scoc` Lua marshal codec, `thm`, `fonts`, `xml_ui`, `world_maps`, and `vfs_bridge`. |
+| `xray-formats` | Parsers and CPU runtimes for X-Ray asset formats: `level` / `level.geom` / `level.geomx`, `cform` BVH + SAT box queries, `hom` + `OccRasterizer`, `ogf`, `omf`, `skinning`, `details` + SSFX grass benders, `particles` / `particle_sim`, `shaders_xr`, `sun` CSM hulls, `lighting`, `postprocess`, `weather`, `lanims`, `sound_env`, `gamemtl`, `ai_graph`, `spawns` + `spawn_overlays`, `scop` / `savegames` / `scoc` Lua marshal codec, `thm`, `fonts`, `xml_ui`, `world_maps`, and `vfs_bridge`. |
 | `xray-render-dx12` | DirectX 12 SM 6.6 bindless renderer: `device`, `swapchain`, `graph` DAG barrier compiler, `heaps` transient resource aliasing, `allocators` fenced command ring, `geometry` / `geometry_abi`, `bindless`, `texture` (DXT1/DXT5/ATI1/ATI2/BGRA8), `deferred` G-Buffer MRT + combine, `shadow` 3-split CSM atlas, `sky`, `clouds`, `details`, `wallmarks`, `rain`, `particle`, `lighting`, `postprocess` (bloom, Uncharted2/ACES/Reinhard), and `ui_canvas` (rects, textured atlases, font glyphs). |
 | `xray-net` | Pure-Rust co-op networking (`protocol`, `reliability` seq/ack-32bit bitmask, `transport` UDP IPv4/IPv6, `stun` RFC 5389 binding & UDP hole punching, `relay` XRRL fallback relay, `session` `HostSession` / `ClientSession` including `LevelChangeNotice` handshake). |
 | `xray-audio` | Pure-Rust OggS + Vorbis I stream decoder & `xr_sound` metadata reader (`ogg_vorbis`), 3D attenuation/panning/`level.som` occlusion (`spatial`), 48 kHz resampling mixer + `tanh` limiter (`mixer`), Windows WASAPI MTA output + `HeadlessNull` backend (`backend`), and gameplay `AudioManager` (`manager`: `gamemtl.xr` footsteps, weather, static sounds, weapon/ALife 3D emitters, UI SFX). |
+| `xray-script` | Persistent Lua VM, native and Rust compatibility exports, VFS namespace loading, writable INI views and Lua UI draw commands. |
 | `xray-engine` | Standalone executable (`main.rs`) and runtime coordinator (`game_loop.rs`): `window`, `input`, `camera`, `timer` (60 Hz fixed accumulator), `physics` (`StalkerController` capsule + stair-step + BVH), `world_loader`, `alife_manager`, `hud_weapon`, `ui_inventory`, `ui_pda`, `level_transition`, and `render_bridge`. |
 
 ---
@@ -85,5 +88,5 @@ Inside `EngineRuntime::step_frame` (`crates/xray-engine/src/game_loop.rs` + `ren
 2. Confirming initiates `TransitionState` progression:
    - `SavingPlayerState`: exports actor inventory/consumables/equipment via `InventoryManager::export_to_scoc()` and preserves `AlifeManager` `.scop` story quests & peer slots. Broadcasts `LevelChangeNotice { phase: PrepareTransition }`.
    - `UnloadLevel`: tears down old `LoadedWorld`, level changers, and world audio emitters; waits/exchanges `ReadyAtDestination` across connected co-op peers (`HostSession` / `ClientSession`).
-   - `LoadAssets`: mounts destination `WorldLoader::load_from_vfs`, destination `level.cform` BVH, weather cycles, `AlifeManager` spawns, and re-discovers destination changers; places capsule cleanly on destination spawn height resolved against `CformBvh`.
+   - `LoadAssets`: mounts destination `WorldLoader::load_from_vfs`, destination `level.cform` BVH, weather cycles, `AlifeManager` spawns, and re-discovers destination changers. The active ALife session carries the actor and owned items across the transition, and failed destination loads restore the source state.
    - `Ready` -> `Idle`: emits `CommitSpawn`, settles physics on ground, syncs GPU meshes/textures (`sync_world_to_gpu`), and resumes gameplay seamlessly across peers.

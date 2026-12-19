@@ -14,9 +14,7 @@ use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use xray_engine::{
-    EngineConfig, EngineRuntime, NetworkSession, WindowConfig,
-};
+use xray_engine::{EngineConfig, EngineRuntime, NetworkSession, WindowConfig};
 use xray_net::{ClientSession, HostSession};
 use xray_vfs::VirtualFileSystem;
 
@@ -35,6 +33,7 @@ pub struct LaunchArgs {
     pub height: u32,
     pub vsync: bool,
     pub headless: bool,
+    pub original_menu: bool,
     pub max_frames: Option<u64>,
     pub show_help: bool,
 }
@@ -52,6 +51,7 @@ impl Default for LaunchArgs {
             height: 720,
             vsync: true,
             headless: false,
+            original_menu: false,
             max_frames: None,
             show_help: false,
         }
@@ -84,6 +84,7 @@ fn print_usage() {
            --height <px>         Window height (default: 720)\n\
            --no-vsync            Disable VSync swapchain present\n\
            --headless            Create hidden window without DX12 initialization\n\
+           --original-menu       Run the experimental original Lua menu\n\
            --max-frames <n>      Exit cleanly after rendering <n> frames\n\
            -h, --help            Print this help message"
     );
@@ -163,6 +164,7 @@ where
             "--headless" | "-headless" => {
                 parsed.headless = true;
             }
+            "--original-menu" => parsed.original_menu = true,
             "--max-frames" => {
                 let val = take_next_arg(&raw, &mut i, arg)?;
                 parsed.max_frames = Some(
@@ -243,7 +245,9 @@ pub fn parse_fsgame_layout(fsltx_path: &Path) -> Result<FsLayout, Box<dyn std::e
             "$game_data$" if resolved_path.is_dir() => {
                 layout.game_data_dir = Some(resolved_path);
             }
-            "$app_data_root$" if resolved_path.is_dir() => {
+            // Save data may not exist on first launch; retain its configured destination so
+            // the runtime can create and mount it when the first save is written.
+            "$app_data_root$" => {
                 layout.app_data_dir = Some(resolved_path);
             }
             _ => {}
@@ -253,14 +257,14 @@ pub fn parse_fsgame_layout(fsltx_path: &Path) -> Result<FsLayout, Box<dyn std::e
     Ok(layout)
 }
 
-/// Mount `VirtualFileSystem` from `-fsltx` (or `./fsgame.ltx` / cwd fallback).
-pub fn mount_vfs_from_args(args: &LaunchArgs) -> Result<VirtualFileSystem, Box<dyn std::error::Error>> {
+/// Resolve the game directories from `-fsltx` (or `./fsgame.ltx` / cwd fallback).
+pub fn resolve_fsgame_layout(args: &LaunchArgs) -> Result<FsLayout, Box<dyn std::error::Error>> {
     let fsltx_candidate = match &args.fsltx {
         Some(p) => p.clone(),
         None => PathBuf::from("fsgame.ltx"),
     };
 
-    let layout = if args.fsltx.is_some() || fsltx_candidate.is_file() {
+    Ok(if args.fsltx.is_some() || fsltx_candidate.is_file() {
         parse_fsgame_layout(&fsltx_candidate)?
     } else {
         FsLayout {
@@ -268,22 +272,35 @@ pub fn mount_vfs_from_args(args: &LaunchArgs) -> Result<VirtualFileSystem, Box<d
             game_data_dir: None,
             app_data_dir: None,
         }
-    };
+    })
+}
 
+/// Mount a VFS from an already-resolved game directory layout.
+pub fn mount_vfs_from_layout(
+    layout: &FsLayout,
+) -> Result<VirtualFileSystem, Box<dyn std::error::Error>> {
     let mut vfs = VirtualFileSystem::mount_game_root(&layout.root_dir)?;
     if let Some(custom_gd) = &layout.game_data_dir
         && *custom_gd != layout.root_dir.join("gamedata")
     {
         vfs.mount_loose_dir(custom_gd);
     }
-    if let Some(app_data) = &layout.app_data_dir
-        && app_data.is_dir()
-    {
-        // Allows `savedgames/<name>.scop` stored under Anomaly's `appdata/` to resolve via VFS
-        vfs.mount_loose_dir(app_data);
-    }
+    // Keep the writable loose layer mounted even before its directory exists. A save created
+    // during this process then becomes visible to `list_files` and the load menu immediately.
+    let app_data = layout
+        .app_data_dir
+        .clone()
+        .unwrap_or_else(|| layout.root_dir.join("appdata"));
+    vfs.mount_app_data_dir(app_data);
 
     Ok(vfs)
+}
+
+/// Mount `VirtualFileSystem` from `-fsltx` (or `./fsgame.ltx` / cwd fallback).
+pub fn mount_vfs_from_args(
+    args: &LaunchArgs,
+) -> Result<VirtualFileSystem, Box<dyn std::error::Error>> {
+    mount_vfs_from_layout(&resolve_fsgame_layout(args)?)
 }
 
 /// Normalize `-level <name>` into a VFS directory path (e.g. `l01_escape` -> `levels\l01_escape`).
@@ -343,7 +360,24 @@ fn run_engine(args: LaunchArgs) -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    let vfs = Arc::new(mount_vfs_from_args(&args)?);
+    let layout = resolve_fsgame_layout(&args)?;
+    let mut mounted = mount_vfs_from_layout(&layout)?;
+    if args.original_menu {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        let overlay =
+            env::temp_dir().join(format!("xray-original-menu-{}-{nonce}", std::process::id()));
+        fs::create_dir_all(overlay.join("gamedata"))?;
+        fs::create_dir_all(overlay.join("appdata"))?;
+        mounted.mount_loose_dir(overlay.join("gamedata"));
+        mounted.mount_app_data_dir(overlay.join("appdata"));
+        eprintln!(
+            "[engine] Original menu writable overlay: {}",
+            overlay.display()
+        );
+    }
+    let vfs = Arc::new(mounted);
 
     let config = EngineConfig {
         window: WindowConfig {
@@ -358,9 +392,19 @@ fn run_engine(args: LaunchArgs) -> Result<(), Box<dyn std::error::Error>> {
 
     let preferences = env::var_os("LOCALAPPDATA")
         .map(|dir| PathBuf::from(dir).join("X-Ray Anomaly").join("extras.ltx"));
-    let mut runtime = EngineRuntime::new_with_preferences(config, !args.headless, preferences.as_deref())?;
-    if !args.headless && args.level.is_none() && args.save.is_none()
-        && args.connect.is_none() && args.host_port.is_none()
+    let mut runtime =
+        EngineRuntime::new_with_preferences(config, !args.headless, preferences.as_deref())?;
+    runtime.set_save_directory(
+        layout
+            .app_data_dir
+            .unwrap_or_else(|| layout.root_dir.join("appdata"))
+            .join("savedgames"),
+    );
+    if !args.headless
+        && args.level.is_none()
+        && args.save.is_none()
+        && args.connect.is_none()
+        && args.host_port.is_none()
     {
         runtime.attach_title_vfs(Arc::clone(&vfs));
     } else {
@@ -395,7 +439,18 @@ fn run_engine(args: LaunchArgs) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if args.level.is_some() || save_vpath.is_some() {
-        runtime.start_game_from_vfs(&vfs, args.level.as_deref().map(resolve_level_dir), save_vpath.as_deref())?;
+        runtime.start_game_from_vfs(
+            &vfs,
+            args.level.as_deref().map(resolve_level_dir),
+            save_vpath.as_deref(),
+        )?;
+    } else if args.original_menu && runtime.network.is_none() {
+        let report = runtime.show_original_main_menu("-fsltx stock")?;
+        eprintln!(
+            "[engine] Original menu bootstrap: {} namespace errors, {} rejected commands",
+            report.namespace_failures.len(),
+            report.rejected_commands.len()
+        );
     } else if !args.headless && runtime.network.is_none() {
         runtime.show_main_menu();
     }
@@ -539,10 +594,74 @@ mod tests {
         };
         let vfs = mount_vfs_from_args(&args).expect("mount vfs via fsgame.ltx");
         assert_eq!(
+            vfs.update_path("$game_config$", "system.ltx").unwrap(),
+            custom_gd
+                .join("configs")
+                .join("system.ltx")
+                .to_string_lossy()
+        );
+        assert_eq!(
+            vfs.update_path("$app_data_root$", "savedgames").unwrap(),
+            saves.to_string_lossy()
+        );
+        assert_eq!(
             resolve_save_vpath(&vfs, "falcon_coop").as_deref(),
             Some("savedgames\\falcon_coop.scop")
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn app_data_layer_created_after_mount_is_visible_to_vfs() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("xray_appdata_mount_test_{nonce}"));
+        let appdata = root.join("profile");
+        fs::create_dir_all(&root).unwrap();
+        let layout = FsLayout {
+            root_dir: root.clone(),
+            game_data_dir: None,
+            app_data_dir: Some(appdata.clone()),
+        };
+
+        let vfs = mount_vfs_from_layout(&layout).expect("mount with not-yet-created appdata");
+        let saves = appdata.join("savedgames");
+        fs::create_dir_all(&saves).unwrap();
+        fs::write(saves.join("quicksave.scop"), b"SCOP").unwrap();
+
+        assert!(vfs.exists("savedgames\\quicksave.scop"));
+        assert_eq!(
+            vfs.read_bytes("savedgames\\quicksave.scop").unwrap(),
+            b"SCOP"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn fsgame_layout_keeps_a_missing_app_data_destination() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("xray_missing_appdata_test_{nonce}"));
+        fs::create_dir_all(&root).unwrap();
+        let fsltx = root.join("fsgame.ltx");
+        fs::write(
+            &fsltx,
+            "$app_data_root$ = false | true | $fs_root$ | profile\\saves",
+        )
+        .unwrap();
+
+        let layout = parse_fsgame_layout(&fsltx).expect("parse fsgame layout");
+        assert_eq!(
+            layout.app_data_dir,
+            Some(root.join("profile").join("saves"))
+        );
+        assert!(!root.join("profile").exists());
+
+        fs::remove_dir_all(root).unwrap();
     }
 }

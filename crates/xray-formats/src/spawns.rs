@@ -2883,6 +2883,81 @@ impl AlifeHumanStalkerState {
     }
 }
 
+/// A compressed direction and magnitude as stored by `NET_Packet::w_sdir`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PackedScaledDirection {
+    pub direction: u16,
+    pub magnitude: f32,
+}
+
+/// Actor `M_UPDATE` payload after its message identifier.
+/// Physics payload is kept as bytes until its native state is applied by the physics system.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlifeActorUpdate {
+    pub health: f32,
+    pub timestamp: u32,
+    pub flags: u8,
+    pub position: [f32; 3],
+    pub model_yaw: f32,
+    pub torso_angles: [f32; 3],
+    pub team: u8,
+    pub squad: u8,
+    pub group: u8,
+    pub movement_state: u16,
+    pub acceleration: PackedScaledDirection,
+    pub velocity: PackedScaledDirection,
+    pub radiation: f32,
+    pub weapon: u8,
+    pub item_count: u16,
+    pub physics_payload: Vec<u8>,
+    pub trailing: Vec<u8>,
+}
+
+impl AlifeActorUpdate {
+    /// Decode the fields read by `CSE_ALifeCreatureActor::UPDATE_Read`.
+    pub fn parse(bytes: &[u8]) -> Result<Self, FormatError> {
+        let mut cur = ByteCursor::new(bytes);
+        let health = cur.read_f32()?;
+        let timestamp = cur.read_u32()?;
+        let flags = cur.read_u8()?;
+        let position = cur.read_f32_3()?;
+        let model_yaw = cur.read_f32()?;
+        let torso_angles = [cur.read_f32()?, cur.read_f32()?, cur.read_f32()?];
+        let team = cur.read_u8()?;
+        let squad = cur.read_u8()?;
+        let group = cur.read_u8()?;
+        let movement_state = cur.read_u16()?;
+        let acceleration = PackedScaledDirection {
+            direction: cur.read_u16()?,
+            magnitude: cur.read_f32()?,
+        };
+        let velocity = PackedScaledDirection {
+            direction: cur.read_u16()?,
+            magnitude: cur.read_f32()?,
+        };
+        let radiation = cur.read_f32()?;
+        let weapon = cur.read_u8()?;
+        let item_count = cur.read_u16()?;
+        let physics_payload = match item_count {
+            0 => Vec::new(),
+            1 => cur.read_bytes(77)?.to_vec(),
+            count => {
+                let bone_size = cur.read_u8()?;
+                let length = 24usize + usize::from(bone_size) * usize::from(count);
+                let mut payload = vec![bone_size];
+                payload.extend_from_slice(cur.read_bytes(length)?);
+                payload
+            }
+        };
+        let trailing = bytes[cur.position()..].to_vec();
+        Ok(Self {
+            health, timestamp, flags, position, model_yaw, torso_angles, team, squad, group,
+            movement_state, acceleration, velocity, radiation, weapon, item_count, physics_payload,
+            trailing,
+        })
+    }
+}
+
 /// Decoded `CSE_ALifeCreatureActor::STATE_Read` (`xrServer_Objects_ALife_Monsters.cpp:1474-1510`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AlifeCreatureActorState {
@@ -3757,6 +3832,36 @@ impl SpawnPacket {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn actor_update_checks_physics_payload_boundaries() {
+        // Creature fields, movement, two compressed directions, radiation, weapon, count.
+        let mut bytes = vec![0u8; 61];
+        bytes[0..4].copy_from_slice(&0.75f32.to_le_bytes());
+        bytes[9..13].copy_from_slice(&42.0f32.to_le_bytes());
+        let update = AlifeActorUpdate::parse(&bytes).unwrap();
+        assert_eq!(update.health, 0.75);
+        assert_eq!(update.position, [42.0, 0.0, 0.0]);
+        assert_eq!(update.item_count, 0);
+        assert!(AlifeActorUpdate::parse(&bytes[..60]).is_err());
+        bytes[59..61].copy_from_slice(&1u16.to_le_bytes());
+        assert!(AlifeActorUpdate::parse(&bytes).is_err());
+        bytes.extend_from_slice(&[0x5a; 77]);
+        assert_eq!(
+            AlifeActorUpdate::parse(&bytes).unwrap().physics_payload.len(),
+            77
+        );
+        bytes.truncate(61);
+        bytes[59..61].copy_from_slice(&2u16.to_le_bytes());
+        bytes.push(3);
+        bytes.extend_from_slice(&[0; 30]);
+        assert_eq!(
+            AlifeActorUpdate::parse(&bytes).unwrap().physics_payload.len(),
+            31
+        );
+        bytes.pop();
+        assert!(AlifeActorUpdate::parse(&bytes).is_err());
+    }
     use crate::ai_graph::{GameEdge, GameGraphHeader, GameLevelInfo, GameVertex};
 
     #[test]

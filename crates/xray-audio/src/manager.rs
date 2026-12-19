@@ -808,6 +808,38 @@ impl AudioManager {
         self.alife_emitters.retain(|k, _| active_keys.contains(k));
     }
 
+    /// Play a configured HUD_SOUND_ITEM layer. The caller has already
+    /// resolved variants, gain and delay from LTX. Never generate a substitute.
+    pub fn play_weapon_layer(
+        &mut self,
+        path: &str,
+        position: [f32; 3],
+        velocity: [f32; 3],
+        hud: bool,
+        gain: f32,
+        delay: f32,
+    ) -> Option<VoiceId> {
+        if gain <= 0.
+            || path
+                .rsplit(['\\', '/'])
+                .next()?
+                .trim_end_matches(".ogg")
+                .eq_ignore_ascii_case("$no_sound")
+        {
+            return None;
+        }
+        let clip = self.load_clip_from_vfs(path)?;
+        let mut emitter = AudioEmitter3D::from_xray_params(position, &clip.xray_params);
+        emitter.spatialized = !hud;
+        emitter.velocity = velocity;
+        emitter.gain = gain;
+        let mut mixer = self.mixer.lock().ok()?;
+        let id = mixer.play(clip, AudioCategory::Weapon, emitter, false);
+        mixer.set_start_delay(id, delay);
+        self.weapon_sounds_triggered += 1;
+        Some(id)
+    }
+
     /// Trigger a spatialized 3D weapon shot / reload sound at `muzzle_pos`.
     pub fn trigger_weapon_sound(
         &mut self,

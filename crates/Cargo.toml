@@ -7,6 +7,7 @@ members = [
     "xray-render-dx12",
     "xray-net",
     "xray-audio",
+    "xray-script",
     "xray-engine",
 ]
 resolver = "2"

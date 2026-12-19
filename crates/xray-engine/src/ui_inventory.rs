@@ -16,17 +16,25 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+mod items;
+
 use crate::alife_manager::{AlifeManager, EntityRole};
 use crate::hud_weapon::{HudWeaponController, WeaponFireMode, WeaponSpec};
 use crate::input::{EngineInput, MouseButton};
 use xray_audio::AudioManager;
 use xray_core::ltx_loader::OwnedLtxDocument;
 use xray_formats::fonts::{FontAlignment, FontAtlas, FontDrawParams};
-use xray_formats::spawns::INVALID_OBJECT_ID;
 use xray_formats::scoc::{ScocFile, ScocInventoryItem, ScocPeerState};
-use xray_formats::scop::{ScopActorInventory, ScopActorStats, ScopAlifeEntity, ScopAlifeKind, ScopAlifePayload, ScopItemPlace, ScopSaveFile};
+use xray_formats::scop::{
+    ScopActorInventory, ScopActorStats, ScopAlifeEntity, ScopAlifeKind, ScopAlifePayload,
+    ScopItemPlace, ScopSaveFile,
+};
 use xray_formats::spawns::AlifeItemAmmoState;
-use xray_formats::vfs_bridge::{load_ltx_tree_from_vfs, load_system_ltx_from_vfs, load_ui_xml_for_viewport_from_vfs, load_xml_from_vfs};
+use xray_formats::spawns::INVALID_OBJECT_ID;
+use xray_formats::vfs_bridge::{
+    load_ltx_tree_from_vfs, load_system_ltx_from_vfs, load_ui_xml_for_viewport_from_vfs,
+    load_xml_from_vfs,
+};
 use xray_formats::xml_ui::{UiTextureAtlasMap, UiViewport, XmlDocument, XmlNode};
 use xray_render_dx12::bindless::DescriptorIndex;
 use xray_render_dx12::renderer::Dx12Renderer;
@@ -62,7 +70,14 @@ impl UiFontResource {
         line_height_px: f32,
         color: [f32; 4],
     ) -> u32 {
-        self.draw_aligned(renderer, text, pos_xy, line_height_px, FontAlignment::Left, color)
+        self.draw_aligned(
+            renderer,
+            text,
+            pos_xy,
+            line_height_px,
+            FontAlignment::Left,
+            color,
+        )
     }
 
     pub(crate) fn draw_aligned(
@@ -82,7 +97,9 @@ impl UiFontResource {
             align,
             ..Default::default()
         };
-        let font_quads = self.atlas.build_string_quads(self.texture_size, pos_xy, text, &params);
+        let font_quads = self
+            .atlas
+            .build_string_quads(self.texture_size, pos_xy, text, &params);
         if font_quads.is_empty() {
             return 0;
         }
@@ -120,14 +137,23 @@ impl InventoryText {
         text: &str,
         color: [f32; 4],
     ) -> u32 {
-        let Some(font) = fonts.get(self.font.as_str()).or(default) else { return 0 };
+        let Some(font) = fonts.get(self.font.as_str()).or(default) else {
+            return 0;
+        };
         let [x, y, width, _] = self.rect;
         let x = match self.alignment {
             FontAlignment::Left => x,
             FontAlignment::Center => x + width * 0.5,
             FontAlignment::Right => x + width,
         };
-        font.draw_aligned(renderer, text, [x, y], font.atlas.line_height, self.alignment, color)
+        font.draw_aligned(
+            renderer,
+            text,
+            [x, y],
+            font.atlas.line_height,
+            self.alignment,
+            color,
+        )
     }
 }
 
@@ -195,6 +221,9 @@ impl EquipmentSlot {
     pub fn hud_slot_number(self) -> Option<u8> {
         match self {
             Self::NativeSlot(1) => Some(1),
+            Self::NativeSlot(5) => Some(5),
+            Self::NativeSlot(4) => Some(7),
+            Self::NativeSlot(6) => Some(6),
             Self::Pistol => Some(2),
             Self::PrimaryWeapon => Some(3),
             Self::SecondaryWeapon => Some(4),
@@ -304,7 +333,11 @@ fn classify_section_meta(section: &str) -> SectionItemMeta {
             preferred_slot: Some(EquipmentSlot::PrimaryWeapon),
         };
     }
-    if lower.contains("outfit") || lower.contains("exo") || lower.contains("suit") || lower.starts_with("stalker_outfit") {
+    if lower.contains("outfit")
+        || lower.contains("exo")
+        || lower.contains("suit")
+        || lower.starts_with("stalker_outfit")
+    {
         return SectionItemMeta {
             category: ItemCategory::Outfit,
             grid_size: (2, 3),
@@ -348,7 +381,11 @@ fn classify_section_meta(section: &str) -> SectionItemMeta {
             preferred_slot: None,
         };
     }
-    if lower.contains("medkit") || lower.contains("bandage") || lower.contains("antirad") || lower.contains("stim") {
+    if lower.contains("medkit")
+        || lower.contains("bandage")
+        || lower.contains("antirad")
+        || lower.contains("stim")
+    {
         return SectionItemMeta {
             category: ItemCategory::Medical,
             grid_size: (1, 1),
@@ -395,15 +432,21 @@ fn classify_section_meta(section: &str) -> SectionItemMeta {
 }
 
 fn inventory_picker_enabled(script: &str) -> bool {
-    script.lines().find_map(|line| {
-        let line = line.split("--").next()?;
-        let (binding, value) = line.split_once('=')?;
-        let mut binding = binding.split_whitespace();
-        if binding.next() != Some("local") || binding.next() != Some("enable_item_picker") || binding.next().is_some() {
-            return None;
-        }
-        Some(value.trim().trim_end_matches(';').trim() == "true")
-    }).unwrap_or(false)
+    script
+        .lines()
+        .find_map(|line| {
+            let line = line.split("--").next()?;
+            let (binding, value) = line.split_once('=')?;
+            let mut binding = binding.split_whitespace();
+            if binding.next() != Some("local")
+                || binding.next() != Some("enable_item_picker")
+                || binding.next().is_some()
+            {
+                return None;
+            }
+            Some(value.trim().trim_end_matches(';').trim() == "true")
+        })
+        .unwrap_or(false)
 }
 
 fn prettify_section(section: &str) -> String {
@@ -444,6 +487,14 @@ pub struct InventoryItem {
     pub ammo_elapsed: Option<i64>,
     pub ammo_type: Option<i64>,
     pub ammo_section: Option<String>,
+    pub addon_flags: u8,
+    pub grenade_mode: bool,
+    /// CSE_ALifeItemWeapon::a_elapsed_grenades, count in 0..6 and type in 6..8.
+    pub grenade_feed: u8,
+    pub fire_mode_index: u8,
+    pub upgrades: Vec<String>,
+    pub jammed: bool,
+    pub cartridges: Vec<u8>,
     pub weight_kg: f32,
     pub source_scoc: Option<ScocInventoryItem>,
 }
@@ -463,7 +514,7 @@ impl InventoryItem {
         }
         Self {
             uid,
-            source_id: Some(uid as i64),
+            source_id: None,
             section: section_str,
             display_name: meta.display_name,
             category: meta.category,
@@ -472,6 +523,13 @@ impl InventoryItem {
             equipped_slot: None,
             condition: 1.0,
             has_upgrades: false,
+            addon_flags: 0,
+            grenade_mode: false,
+            grenade_feed: 0,
+            fire_mode_index: 0,
+            upgrades: Vec::new(),
+            jammed: false,
+            cartridges: Vec::new(),
             remaining_uses: meta.default_uses,
             quantity: 1,
             ammo_elapsed: None,
@@ -508,15 +566,32 @@ impl InventoryItem {
         });
         Self {
             uid,
-            source_id: scoc.id.or(Some(uid as i64)),
+            source_id: scoc.id,
             section: scoc.section.clone(),
             display_name: meta.display_name,
             category: meta.category,
             grid_size: meta.grid_size,
             grid_pos: None,
-            equipped_slot,
+            equipped_slot: equipped_slot
+                .or_else(
+                    || match scoc.extra.get_str("weapon_native_slot")?.as_i64()? {
+                        n @ (1 | 4 | 5) => Some(EquipmentSlot::NativeSlot(n as u8)),
+                        _ => None,
+                    },
+                )
+                .or_else(|| {
+                    let n = usize::try_from(scoc.extra.get_str("quick_slot")?.as_i64()?).ok()?;
+                    (n < QUICK_SLOT_COUNT).then_some(EquipmentSlot::QuickSlot(n))
+                }),
             condition: (scoc.condition as f32).clamp(0.0, 1.0),
             has_upgrades: false,
+            addon_flags: 0,
+            grenade_mode: false,
+            grenade_feed: 0,
+            fire_mode_index: 0,
+            upgrades: Vec::new(),
+            jammed: false,
+            cartridges: Vec::new(),
             remaining_uses: resolved_uses,
             quantity: scoc.quantity.unwrap_or(1).max(1) as u32,
             ammo_elapsed: scoc.ammo_elapsed,
@@ -528,11 +603,10 @@ impl InventoryItem {
     }
 
     pub fn to_scoc_item(&self) -> ScocInventoryItem {
-        let mut out = self
-            .source_scoc
-            .clone()
-            .unwrap_or_else(|| ScocInventoryItem::new(self.section.clone(), f64::from(self.condition)));
-        out.id = self.source_id.or(Some(self.uid as i64));
+        let mut out = self.source_scoc.clone().unwrap_or_else(|| {
+            ScocInventoryItem::new(self.section.clone(), f64::from(self.condition))
+        });
+        out.id = self.source_id;
         out.section = self.section.clone();
         out.condition = f64::from(self.condition.clamp(0.0, 1.0));
         out.remaining_uses = self.remaining_uses;
@@ -540,6 +614,17 @@ impl InventoryItem {
         out.ammo_elapsed = self.ammo_elapsed;
         out.ammo_type = self.ammo_type;
         out.ammo_section = self.ammo_section.clone();
+        out.extra.remove_str("weapon_native_slot");
+        if let Some(EquipmentSlot::NativeSlot(n @ (1 | 4 | 5))) = self.equipped_slot {
+            out.extra.set_str(
+                "weapon_native_slot",
+                xray_formats::scoc::ScocValue::int(n as i64),
+            );
+        }
+        out.extra.remove_str("quick_slot");
+        if let Some(EquipmentSlot::QuickSlot(n)) = self.equipped_slot {
+            out.extra.set_str("quick_slot", xray_formats::scoc::ScocValue::int(n as i64));
+        }
         out.slot = self.equipped_slot.and_then(|slot| match slot {
             EquipmentSlot::Pistol => Some(1),
             EquipmentSlot::PrimaryWeapon => Some(2),
@@ -678,74 +763,134 @@ impl InventoryLayout {
             ),
             (
                 EquipmentSlot::Helmet,
-                [left_x + slot_unit * 2.35, top_y, slot_unit * 1.8, slot_unit * 1.4],
+                [
+                    left_x + slot_unit * 2.35,
+                    top_y,
+                    slot_unit * 1.8,
+                    slot_unit * 1.4,
+                ],
             ),
             (
                 EquipmentSlot::Backpack,
-                [left_x + slot_unit * 4.4, top_y, slot_unit * 1.8, slot_unit * 1.4],
+                [
+                    left_x + slot_unit * 4.4,
+                    top_y,
+                    slot_unit * 1.8,
+                    slot_unit * 1.4,
+                ],
             ),
             (
                 EquipmentSlot::PrimaryWeapon,
-                [left_x, top_y + slot_unit * 1.6, slot_unit * 3.8, slot_unit * 1.7],
+                [
+                    left_x,
+                    top_y + slot_unit * 1.6,
+                    slot_unit * 3.8,
+                    slot_unit * 1.7,
+                ],
             ),
             (
                 EquipmentSlot::SecondaryWeapon,
-                [left_x, top_y + slot_unit * 3.5, slot_unit * 3.8, slot_unit * 1.7],
+                [
+                    left_x,
+                    top_y + slot_unit * 3.5,
+                    slot_unit * 3.8,
+                    slot_unit * 1.7,
+                ],
             ),
             (
                 EquipmentSlot::Armor,
-                [left_x + slot_unit * 4.05, top_y + slot_unit * 1.6, slot_unit * 2.15, slot_unit * 3.6],
+                [
+                    left_x + slot_unit * 4.05,
+                    top_y + slot_unit * 1.6,
+                    slot_unit * 2.15,
+                    slot_unit * 3.6,
+                ],
             ),
             (
                 EquipmentSlot::Artifact(0),
-                [left_x, top_y + slot_unit * 5.5, slot_unit * 1.1, slot_unit * 1.1],
+                [
+                    left_x,
+                    top_y + slot_unit * 5.5,
+                    slot_unit * 1.1,
+                    slot_unit * 1.1,
+                ],
             ),
             (
                 EquipmentSlot::Artifact(1),
-                [left_x + slot_unit * 1.25, top_y + slot_unit * 5.5, slot_unit * 1.1, slot_unit * 1.1],
+                [
+                    left_x + slot_unit * 1.25,
+                    top_y + slot_unit * 5.5,
+                    slot_unit * 1.1,
+                    slot_unit * 1.1,
+                ],
             ),
             (
                 EquipmentSlot::Artifact(2),
-                [left_x + slot_unit * 2.5, top_y + slot_unit * 5.5, slot_unit * 1.1, slot_unit * 1.1],
+                [
+                    left_x + slot_unit * 2.5,
+                    top_y + slot_unit * 5.5,
+                    slot_unit * 1.1,
+                    slot_unit * 1.1,
+                ],
             ),
             (
                 EquipmentSlot::Artifact(3),
-                [left_x + slot_unit * 3.75, top_y + slot_unit * 5.5, slot_unit * 1.1, slot_unit * 1.1],
+                [
+                    left_x + slot_unit * 3.75,
+                    top_y + slot_unit * 5.5,
+                    slot_unit * 1.1,
+                    slot_unit * 1.1,
+                ],
             ),
             (
                 EquipmentSlot::Artifact(4),
-                [left_x + slot_unit * 5.0, top_y + slot_unit * 5.5, slot_unit * 1.1, slot_unit * 1.1],
+                [
+                    left_x + slot_unit * 5.0,
+                    top_y + slot_unit * 5.5,
+                    slot_unit * 1.1,
+                    slot_unit * 1.1,
+                ],
             ),
             (
                 EquipmentSlot::QuickSlot(0),
-                [left_x, top_y + slot_unit * 6.85, slot_unit * 1.35, slot_unit * 1.15],
+                [
+                    left_x,
+                    top_y + slot_unit * 6.85,
+                    slot_unit * 1.35,
+                    slot_unit * 1.15,
+                ],
             ),
             (
                 EquipmentSlot::QuickSlot(1),
-                [left_x + slot_unit * 1.55, top_y + slot_unit * 6.85, slot_unit * 1.35, slot_unit * 1.15],
+                [
+                    left_x + slot_unit * 1.55,
+                    top_y + slot_unit * 6.85,
+                    slot_unit * 1.35,
+                    slot_unit * 1.15,
+                ],
             ),
             (
                 EquipmentSlot::QuickSlot(2),
-                [left_x + slot_unit * 3.10, top_y + slot_unit * 6.85, slot_unit * 1.35, slot_unit * 1.15],
+                [
+                    left_x + slot_unit * 3.10,
+                    top_y + slot_unit * 6.85,
+                    slot_unit * 1.35,
+                    slot_unit * 1.15,
+                ],
             ),
             (
                 EquipmentSlot::QuickSlot(3),
-                [left_x + slot_unit * 4.65, top_y + slot_unit * 6.85, slot_unit * 1.35, slot_unit * 1.15],
+                [
+                    left_x + slot_unit * 4.65,
+                    top_y + slot_unit * 6.85,
+                    slot_unit * 1.35,
+                    slot_unit * 1.15,
+                ],
             ),
         ];
 
-        let use_button_rect = [
-            left_x,
-            panel_y + panel_h - 46.0,
-            130.0,
-            30.0,
-        ];
-        let close_button_rect = [
-            panel_x + panel_w - 36.0,
-            panel_y + 8.0,
-            26.0,
-            24.0,
-        ];
+        let use_button_rect = [left_x, panel_y + panel_h - 46.0, 130.0, 30.0];
+        let close_button_rect = [panel_x + panel_w - 36.0, panel_y + 8.0, 26.0, 24.0];
 
         let dlg_w = (fw * 0.56).clamp(320.0, 680.0);
         let dlg_h = 190.0;
@@ -753,7 +898,14 @@ impl InventoryLayout {
         let dlg_y = fh - dlg_h - 28.0;
         let dialogue_rect = [dlg_x, dlg_y, dlg_w, dlg_h];
         let dialogue_option_rects = (0..3)
-            .map(|i| [dlg_x + 18.0, dlg_y + 68.0 + (i as f32) * 34.0, dlg_w - 36.0, 28.0])
+            .map(|i| {
+                [
+                    dlg_x + 18.0,
+                    dlg_y + 68.0 + (i as f32) * 34.0,
+                    dlg_w - 36.0,
+                    28.0,
+                ]
+            })
             .collect();
 
         Self {
@@ -801,20 +953,31 @@ impl InventoryLayout {
         let player_origin = [player_rect[0], player_rect[1]];
         let equipment_origin = [equipment_rect[0], equipment_rect[1]];
         let [x, y, w, h] = Self::native_bag_rect(xml, viewport)?;
-        let pitch = (NATIVE_GRID_PITCH * viewport.scale()[1]).min(w / f32::from(self.grid_cols.max(1)));
+        let pitch =
+            (NATIVE_GRID_PITCH * viewport.scale()[1]).min(w / f32::from(self.grid_cols.max(1)));
         self.grid_origin = [x, y];
         self.cell_size = pitch;
         self.grid_rows = (h / pitch).floor().max(1.0) as u8;
         self.bag_viewport = Some([x, y, w, h]);
-        self.picker_rect = equipment.navigate("cont_picker", 0)
+        self.picker_rect = equipment
+            .navigate("cont_picker", 0)
             .map(|node| viewport.virtual_to_screen_rect(relative(node, equipment_origin)))
             .filter(|rect| rect[2] > 0.0 && rect[3] > 0.0);
-        self.backgrounds = [(equipment, equipment_origin), (player, player_origin)].into_iter()
+        self.backgrounds = [(equipment, equipment_origin), (player, player_origin)]
+            .into_iter()
             .filter_map(|(node, origin)| {
                 let background = node.navigate("background", 0)?;
-                let texture = background.navigate("texture", 0)?.read_text()?.trim().to_owned();
-                Some((viewport.virtual_to_screen_rect(relative(background, origin)), texture))
-            }).collect();
+                let texture = background
+                    .navigate("texture", 0)?
+                    .read_text()?
+                    .trim()
+                    .to_owned();
+                Some((
+                    viewport.virtual_to_screen_rect(relative(background, origin)),
+                    texture,
+                ))
+            })
+            .collect();
         let text_control = |path| {
             let node = player.navigate(path, 0)?;
             let text = node.navigate("text", 0)?;
@@ -834,7 +997,8 @@ impl InventoryLayout {
         self.money = text_control("money");
         self.name = text_control("name");
         self.faction = text_control("community");
-        self.portrait_rect = player.navigate("icon", 0)
+        self.portrait_rect = player
+            .navigate("icon", 0)
             .map(|node| viewport.virtual_to_screen_rect(relative(node, player_origin)));
         self.health_rect = equipment.navigate("actor_state_info", 0).and_then(|state| {
             let [x, y, _, _] = relative(state, equipment_origin);
@@ -847,9 +1011,14 @@ impl InventoryLayout {
             let [x, y, _, _] = relative(sorter, equipment_origin);
             for index in 0..8 {
                 if let Some(button) = sorter.navigate(&format!("btn_{}", index + 1), 0)
-                    && let Some(texture) = button.navigate("texture", 0).and_then(XmlNode::read_text)
+                    && let Some(texture) =
+                        button.navigate("texture", 0).and_then(XmlNode::read_text)
                 {
-                    self.filter_buttons.push((index, viewport.virtual_to_screen_rect(relative(button, [x, y])), texture.trim().to_owned()));
+                    self.filter_buttons.push((
+                        index,
+                        viewport.virtual_to_screen_rect(relative(button, [x, y])),
+                        texture.trim().to_owned(),
+                    ));
                 }
             }
         }
@@ -865,13 +1034,20 @@ impl InventoryLayout {
                 EquipmentSlot::Artifact(index) => ("cont_belt", *index + 1),
                 EquipmentSlot::QuickSlot(index) => ("cont_quick", *index + 1),
             };
-            let Some(container) = equipment.navigate(container, 0) else { continue };
+            let Some(container) = equipment.navigate(container, 0) else {
+                continue;
+            };
             let container_rect = relative(container, equipment_origin);
-            let Some(cell) = container.navigate(&format!("cell_{id}"), 0) else { continue };
+            let Some(cell) = container.navigate(&format!("cell_{id}"), 0) else {
+                continue;
+            };
             let [x, y, w, h] = relative(cell, [container_rect[0], container_rect[1]]);
             *rect = viewport.virtual_to_screen_rect([x, y, w, h]);
             if let Some(bar) = cell.navigate("bar", 0) {
-                self.condition_rects.insert(*slot, viewport.virtual_to_screen_rect(relative(bar, [x, y])));
+                self.condition_rects.insert(
+                    *slot,
+                    viewport.virtual_to_screen_rect(relative(bar, [x, y])),
+                );
             }
             if cell.navigate("pic", 0).is_some_and(|pic| {
                 pic.attr_bool("heading", false) && pic.attr_f32("heading_angle", 0.0).abs() == 90.0
@@ -889,19 +1065,22 @@ impl InventoryLayout {
         let bag = player.navigate("cont_bag", 0)?;
         let width = bag.attr_f32("width", 0.0);
         let height = bag.attr_f32("height", 0.0);
-        (width > 0.0 && height > 0.0).then(|| viewport.virtual_to_screen_rect([
-            player.attr_f32("x", 0.0) + bag.attr_f32("x", 0.0),
-            player.attr_f32("y", 0.0) + bag.attr_f32("y", 0.0),
-            width,
-            height,
-        ]))
+        (width > 0.0 && height > 0.0).then(|| {
+            viewport.virtual_to_screen_rect([
+                player.attr_f32("x", 0.0) + bag.attr_f32("x", 0.0),
+                player.attr_f32("y", 0.0) + bag.attr_f32("y", 0.0),
+                width,
+                height,
+            ])
+        })
     }
 
     pub fn grid_cell_center(&self, col: u8, row: u8, w: u8, h: u8) -> [f32; 2] {
         [
             self.grid_origin[0] + (f32::from(col) + f32::from(w) * 0.5) * self.cell_size,
-            self.grid_origin[1] + (f32::from(row) - f32::from(self.grid_scroll_row)
-                + f32::from(h) * 0.5) * self.cell_size,
+            self.grid_origin[1]
+                + (f32::from(row) - f32::from(self.grid_scroll_row) + f32::from(h) * 0.5)
+                    * self.cell_size,
         ]
     }
 
@@ -956,7 +1135,8 @@ impl InventoryLayout {
 #[cfg(test)]
 #[test]
 fn xml_inventory_layout_maps_draw_and_hit_rectangles_together() {
-    let xml = XmlDocument::parse(r#"
+    let xml = XmlDocument::parse(
+        r#"
         <w>
             <player x="600"><background width="400" height="768"><texture>bag</texture></background>
                 <cont_bag x="20" y="80" width="350" height="620"/>
@@ -967,9 +1147,15 @@ fn xml_inventory_layout_maps_draw_and_hit_rectangles_together() {
                 </cell_2></cont_equ>
             </equipment>
         </w>
-    "#).unwrap();
+    "#,
+    )
+    .unwrap();
     let mut layout = InventoryLayout::compute(1280, 720, 10, 12);
-    assert!(layout.apply_xml(&xml, UiViewport::new(1280.0, 720.0)).is_some());
+    assert!(
+        layout
+            .apply_xml(&xml, UiViewport::new(1280.0, 720.0))
+            .is_some()
+    );
     assert_eq!(layout.grid_origin, [775.0, 75.0]);
     assert_eq!(layout.hit_slot(500.0, 100.0), Some(EquipmentSlot::Pistol));
     assert!(layout.rotated_slots.contains(&EquipmentSlot::Pistol));
@@ -982,7 +1168,10 @@ fn xml_inventory_layout_maps_draw_and_hit_rectangles_together() {
 fn full_backpack_grows_and_scrolls_to_the_last_item() {
     let mut inventory = InventoryManager::new();
     let full_capacity = u16::from(DEFAULT_GRID_ROWS) * u16::from(DEFAULT_GRID_COLS);
-    let last = (0..=full_capacity).map(|_| inventory.add_item("bandage")).last().unwrap();
+    let last = (0..=full_capacity)
+        .map(|_| inventory.add_item("bandage"))
+        .last()
+        .unwrap();
     let (col, row) = inventory.item(last).unwrap().grid_pos.unwrap();
     assert!(row >= DEFAULT_GRID_ROWS);
 
@@ -1024,35 +1213,60 @@ fn configured_weight_and_display_stacks_preserve_individual_items() {
     assert_eq!(inventory.carry_limit_kg(), 62.0);
     assert!(inventory.move_item_to_grid(first, cell.0 + 1, cell.1));
     assert_eq!(inventory.visible_bag_stacks()[&cell].1, 1);
-    assert_eq!(inventory.item_at_grid_cell(cell.0, cell.1).unwrap().uid, second);
+    assert_eq!(
+        inventory.item_at_grid_cell(cell.0, cell.1).unwrap().uid,
+        second
+    );
 
     let component = inventory.add_item("prt_i_ammo");
     inventory.item_mut(component).unwrap().condition = 0.4;
     let another = inventory.add_item("prt_i_ammo");
-    assert_eq!(inventory.item(component).unwrap().grid_pos, inventory.item(another).unwrap().grid_pos);
+    assert_eq!(
+        inventory.item(component).unwrap().grid_pos,
+        inventory.item(another).unwrap().grid_pos
+    );
 
     let used = inventory.add_item("repair_kit");
     inventory.item_mut(used).unwrap().remaining_uses = Some(2);
     let full = inventory.add_item("repair_kit");
-    assert_ne!(inventory.item(used).unwrap().grid_pos, inventory.item(full).unwrap().grid_pos);
+    assert_ne!(
+        inventory.item(used).unwrap().grid_pos,
+        inventory.item(full).unwrap().grid_pos
+    );
 
     let unique = inventory.add_item("unique_supply");
     let other = inventory.add_item("unique_supply");
-    assert_ne!(inventory.item(unique).unwrap().grid_pos, inventory.item(other).unwrap().grid_pos);
+    assert_ne!(
+        inventory.item(unique).unwrap().grid_pos,
+        inventory.item(other).unwrap().grid_pos
+    );
 
     // The native item picker bypasses the strict per-instance checks for the backpack.
-    inventory.stack_all_sections = inventory_picker_enabled("-- local enable_item_picker = false\nlocal enable_item_picker\t= true -- stock setting");
+    inventory.stack_all_sections = inventory_picker_enabled(
+        "-- local enable_item_picker = false\nlocal enable_item_picker\t= true -- stock setting",
+    );
     inventory.repack_bag();
-    assert_eq!(inventory.item(used).unwrap().grid_pos, inventory.item(full).unwrap().grid_pos);
-    assert_eq!(inventory.item(unique).unwrap().grid_pos, inventory.item(other).unwrap().grid_pos);
+    assert_eq!(
+        inventory.item(used).unwrap().grid_pos,
+        inventory.item(full).unwrap().grid_pos
+    );
+    assert_eq!(
+        inventory.item(unique).unwrap().grid_pos,
+        inventory.item(other).unwrap().grid_pos
+    );
     assert_eq!(inventory.item(used).unwrap().remaining_uses, Some(2));
     assert_eq!(inventory.item(full).unwrap().remaining_uses, Some(3));
-    assert!(!inventory_picker_enabled("local enable_item_picker = false"));
+    assert!(!inventory_picker_enabled(
+        "local enable_item_picker = false"
+    ));
 
-    let xml = Arc::new(XmlDocument::parse(
-        r#"<w><player x="600"><cont_bag width="350" height="575"/></player>
+    let xml = Arc::new(
+        XmlDocument::parse(
+            r#"<w><player x="600"><cont_bag width="350" height="575"/></player>
         <equipment x="350"><cont_picker y="565" width="255" height="162"/></equipment></w>"#,
-    ).unwrap());
+        )
+        .unwrap(),
+    );
     inventory.ui_layouts = [Some(xml.clone()), Some(xml)];
     inventory.set_open(true, None);
     let (col, row) = inventory.item(full).unwrap().grid_pos.unwrap();
@@ -1065,8 +1279,14 @@ fn configured_weight_and_display_stacks_preserve_individual_items() {
     pointer.on_mouse_up(MouseButton::Left);
     inventory.handle_input(&pointer, 1366, 768, None, None, None);
 
-    let picker = inventory.picker_cells(&inventory.layout(1366, 768)).unwrap();
-    let ([x, y, w, h], _) = picker.cells.into_iter().find(|(_, item)| item.uid == full).unwrap();
+    let picker = inventory
+        .picker_cells(&inventory.layout(1366, 768))
+        .unwrap();
+    let ([x, y, w, h], _) = picker
+        .cells
+        .into_iter()
+        .find(|(_, item)| item.uid == full)
+        .unwrap();
     pointer.begin_frame();
     pointer.on_mouse_move(x + w * 0.5, y + h * 0.5);
     pointer.on_mouse_down(MouseButton::Left);
@@ -1080,27 +1300,42 @@ fn native_slot_accepts_items_with_the_configured_base_slot() {
     use xray_core::ltx_loader::LoadedLtxSource;
 
     let mut inventory = InventoryManager::new();
-    inventory.native_inventory = Some(ScopActorInventory { active_slot: 0, quick_slots: Default::default() });
-    inventory.item_settings = Some(Arc::new(OwnedLtxDocument::from_sources(&[LoadedLtxSource {
-        virtual_path: "items.ltx".to_owned(),
-        depth: 0,
-        text: "[bolt]\nslot = 5\n[utility]:bolt\n[loose_part]\nslot = -1\n".to_owned(),
-    }])));
+    inventory.native_inventory = Some(ScopActorInventory {
+        active_slot: 0,
+        quick_slots: Default::default(),
+    });
+    inventory.item_settings = Some(Arc::new(OwnedLtxDocument::from_sources(&[
+        LoadedLtxSource {
+            virtual_path: "items.ltx".to_owned(),
+            depth: 0,
+            text: "[bolt]\nslot = 5\n[utility]:bolt\n[loose_part]\nslot = -1\n".to_owned(),
+        },
+    ])));
     inventory.ui_layouts[0] = Some(Arc::new(XmlDocument::parse("<w/>").unwrap()));
     inventory.stack_all_sections = true;
-    let slot = EquipmentSlot::from_native_index(inventory.configured_base_slot("bolt").unwrap()).unwrap();
+    let slot =
+        EquipmentSlot::from_native_index(inventory.configured_base_slot("bolt").unwrap()).unwrap();
     let utility = inventory.add_item("utility");
     let replacement = inventory.add_item("utility");
     let spare = inventory.add_item("utility");
     let part = inventory.add_item("loose_part");
     assert!(inventory.equip_item(utility, slot, None, None));
     assert!(!inventory.equip_item(part, slot, None, None));
-    assert_eq!(inventory.item_in_slot(slot).map(|item| item.uid), Some(utility));
+    assert_eq!(
+        inventory.item_in_slot(slot).map(|item| item.uid),
+        Some(utility)
+    );
     assert!(inventory.equip_item(replacement, slot, None, None));
-    assert_eq!(inventory.item(utility).unwrap().grid_pos, inventory.item(spare).unwrap().grid_pos);
+    assert_eq!(
+        inventory.item(utility).unwrap().grid_pos,
+        inventory.item(spare).unwrap().grid_pos
+    );
     assert!(inventory.unequip_slot(slot, None, None));
     assert!(inventory.item_in_slot(slot).is_none());
-    assert_eq!(inventory.item(replacement).unwrap().grid_pos, inventory.item(spare).unwrap().grid_pos);
+    assert_eq!(
+        inventory.item(replacement).unwrap().grid_pos,
+        inventory.item(spare).unwrap().grid_pos
+    );
 }
 
 struct StackPickerCells<'a> {
@@ -1112,6 +1347,7 @@ struct StackPickerCells<'a> {
 /// Complete runtime inventory, equipment, actor vital stats, and dialogue manager.
 #[derive(Debug, Clone)]
 pub struct InventoryManager {
+    pub(crate) weapon_degradation: f32,
     pub open: bool,
     pub grid_cols: u8,
     pub grid_rows: u8,
@@ -1121,6 +1357,7 @@ pub struct InventoryManager {
     pub items: Vec<InventoryItem>,
     pub actor_stats: ScopActorStats,
     pub selected_uid: Option<u64>,
+    pub(crate) repair_support: Option<u64>,
     pub drag: Option<DragState>,
     pub hover_target: Option<UseTarget>,
     hud_visible: bool,
@@ -1129,7 +1366,7 @@ pub struct InventoryManager {
     pub max_carry_weight_kg: f32,
     pub grid_index: Option<Arc<ItemGridIndex>>,
     ui_layouts: [Option<Arc<XmlDocument>>; 2],
-    item_settings: Option<Arc<OwnedLtxDocument>>,
+    pub(crate) item_settings: Option<Arc<OwnedLtxDocument>>,
     actor_profiles: BTreeMap<String, String>,
     stack_all_sections: bool,
     default_equipment: Option<(EquipmentSlot, &'static str)>,
@@ -1192,9 +1429,13 @@ impl ItemGridIndex {
                 continue;
             }
             if trimmed.starts_with('[') && trimmed.contains(']') {
-                if let (Some(s), Some(x), Some(y), Some(w), Some(h)) =
-                    (current_sec.take(), gx.take(), gy.take(), gw.take(), gh.take())
-                {
+                if let (Some(s), Some(x), Some(y), Some(w), Some(h)) = (
+                    current_sec.take(),
+                    gx.take(),
+                    gy.take(),
+                    gw.take(),
+                    gh.take(),
+                ) {
                     self.entries.entry(s).or_insert((x, y, w, h));
                 }
                 let inside = &trimmed[1..trimmed.find(']').unwrap_or(trimmed.len())];
@@ -1233,7 +1474,9 @@ impl ItemGridIndex {
             return Some(*entry);
         }
         // Try stripping standard condition/variant suffixes
-        for suffix in &["_bad", "_verybad", "_worn", "_rusty", "_custom", "_camo", "_alt"] {
+        for suffix in &[
+            "_bad", "_verybad", "_worn", "_rusty", "_custom", "_camo", "_alt",
+        ] {
             if let Some(base) = lower.strip_suffix(suffix) {
                 if let Some(entry) = self.entries.get(base) {
                     return Some(*entry);
@@ -1323,12 +1566,14 @@ impl InventoryManager {
             open: false,
             grid_cols: DEFAULT_GRID_COLS,
             grid_rows: DEFAULT_GRID_ROWS,
+            weapon_degradation: 1.0,
             grid_scroll_row: 0,
             bag_filter: 0,
             stack_picker: None,
             items: Vec::new(),
             actor_stats: ScopActorStats::default(),
             selected_uid: None,
+            repair_support: None,
             drag: None,
             hover_target: None,
             hud_visible: true,
@@ -1380,7 +1625,8 @@ impl InventoryManager {
     }
 
     pub(crate) fn load_item_picker_default(&mut self, vfs: &VirtualFileSystem) {
-        self.stack_all_sections = vfs.read_to_string_lossy("scripts/ui_inventory.script")
+        self.stack_all_sections = vfs
+            .read_to_string_lossy("scripts/ui_inventory.script")
             .is_ok_and(|script| inventory_picker_enabled(&script));
     }
 
@@ -1388,32 +1634,48 @@ impl InventoryManager {
         self.ui_layouts = [
             UiViewport::new(1024.0, 768.0),
             UiViewport::new(1366.0, 768.0),
-        ].map(|viewport| {
+        ]
+        .map(|viewport| {
             load_ui_xml_for_viewport_from_vfs(vfs, "configs/ui/ui_inventory.xml", &viewport)
-                .ok().map(Arc::new)
+                .ok()
+                .map(Arc::new)
         });
         self.item_settings = load_system_ltx_from_vfs(vfs).ok().map(Arc::new);
         // CInventoryOwner::spawn_supplies gives the actor a default bolt. Its base slot
         // is supplied by the mounted item definition and real saved occupants take precedence.
-        self.default_equipment = self.configured_base_slot("bolt")
-            .and_then(EquipmentSlot::from_native_index).map(|slot| (slot, "bolt"));
-        let language = self.item_settings.as_ref()
+        self.default_equipment = self
+            .configured_base_slot("bolt")
+            .and_then(EquipmentSlot::from_native_index)
+            .map(|slot| (slot, "bolt"));
+        let language = self
+            .item_settings
+            .as_ref()
             .and_then(|settings| settings.read_str("string_table", "language"))
             .unwrap_or("eng");
-        self.currency_suffix = [language, "eng"].into_iter().find_map(|language| {
-            let doc = load_xml_from_vfs(vfs, &format!("configs/text/{language}/ui_xrrazom.xml")).ok()?;
-            let text = doc.navigate_with_attribute("string", "id", "st_xrr_currency")?
-                .navigate("text", 0)?.read_text()?.trim();
-            (!text.is_empty()).then(|| text.to_owned())
-        }).unwrap_or_else(|| "RU".to_owned());
+        self.currency_suffix = [language, "eng"]
+            .into_iter()
+            .find_map(|language| {
+                let doc =
+                    load_xml_from_vfs(vfs, &format!("configs/text/{language}/ui_xrrazom.xml"))
+                        .ok()?;
+                let text = doc
+                    .navigate_with_attribute("string", "id", "st_xrr_currency")?
+                    .navigate("text", 0)?
+                    .read_text()?
+                    .trim();
+                (!text.is_empty()).then(|| text.to_owned())
+            })
+            .unwrap_or_else(|| "RU".to_owned());
         if let Some(settings) = &self.item_settings {
-            self.max_carry_weight_kg = settings.read_f32("inventory", "max_weight", self.max_carry_weight_kg);
+            self.max_carry_weight_kg =
+                settings.read_f32("inventory", "max_weight", self.max_carry_weight_kg);
             for item in &mut self.items {
-                item.weight_kg = settings.read_f32(&item.section, "inv_weight", item.weight_kg);
+                Self::apply_configured_weight(item, settings);
             }
         }
         self.actor_profiles.clear();
-        if let Ok(doc) = load_xml_from_vfs(vfs, "configs/gameplay/character_desc_general_actor.xml") {
+        if let Ok(doc) = load_xml_from_vfs(vfs, "configs/gameplay/character_desc_general_actor.xml")
+        {
             let profiles = doc.roots.iter().flat_map(|node| {
                 std::iter::once(node)
                     .filter(|root| root.name == "specific_character")
@@ -1423,37 +1685,108 @@ impl InventoryManager {
                 if let Some(id) = profile.attr("id")
                     && let Some(icon) = profile.navigate("icon", 0).and_then(XmlNode::read_text)
                 {
-                    self.actor_profiles.insert(id.to_owned(), icon.trim().to_owned());
+                    self.actor_profiles
+                        .insert(id.to_owned(), icon.trim().to_owned());
                 }
             }
         }
-        self.community_ids = load_ltx_tree_from_vfs(vfs, "configs/creatures/game_relations.ltx", &[])
-            .ok().and_then(|doc| {
-                Some(doc.read_str("game_relations", "communities")?.split(',').step_by(2)
-                    .map(|id| id.trim().to_owned()).collect())
-            }).unwrap_or_default();
+        self.community_ids =
+            load_ltx_tree_from_vfs(vfs, "configs/creatures/game_relations.ltx", &[])
+                .ok()
+                .and_then(|doc| {
+                    Some(
+                        doc.read_str("game_relations", "communities")?
+                            .split(',')
+                            .step_by(2)
+                            .map(|id| id.trim().to_owned())
+                            .collect(),
+                    )
+                })
+                .unwrap_or_default();
+    }
+
+    fn apply_configured_weight(item: &mut InventoryItem, settings: &OwnedLtxDocument) {
+        item.weight_kg = crate::weapon_upgrades::value(
+            settings,
+            &item.section,
+            &item.upgrades,
+            "inv_weight",
+            item.weight_kg,
+        );
+        match settings.read_str(&item.section, "class") {
+            Some("II_FOOD")
+                if settings.read_str("addons_table", &item.section) == Some("scope") =>
+            {
+                item.category = ItemCategory::Misc
+            }
+            Some("II_FOOD") if crate::weapon_upgrades::maintenance_kit(settings,&item.section) => {
+                item.category=ItemCategory::Misc;
+                let max=settings.read_i32(&item.section,"max_uses",1) as f32;
+                let empty=settings.read_f32(&item.section,"empty_weight",0.);
+                if let Some(uses)=item.remaining_uses
+                    && settings.read_bool(&item.section,"use_condition",false) {
+                    item.weight_kg=empty+(item.weight_kg-empty)/max*uses as f32;
+                }
+            }
+            Some("WP_SCOPE" | "WP_SILEN" | "WP_GLAUN") => item.category = ItemCategory::Misc,
+            Some("AMMO" | "AMMO_S" | "S_VOG25" | "S_M209" | "S_OG7B") => {
+                item.category = ItemCategory::Ammo
+            }
+            Some(c) if crate::alife_manager::throwable(c) || c.starts_with("WP_") => {
+                item.category = ItemCategory::Weapon;
+                if settings.read_str(&item.section, "inv_weight").is_some() {
+                    item.weight_kg += item.payload_weight(settings);
+                }
+            }
+            _ => {}
+        }
+        if item.category == ItemCategory::Ammo
+            && let Some(n) = item.ammo_elapsed
+        {
+            item.weight_kg *= n as f32 / settings.read_f32(&item.section, "box_size", 1.).max(1.);
+        }
     }
 
     fn apply_item_metadata(&self, item: &mut InventoryItem) {
         if let Some(settings) = &self.item_settings {
-            item.weight_kg = settings.read_f32(&item.section, "inv_weight", item.weight_kg);
+            Self::apply_configured_weight(item, settings);
         }
-        if item.source_scoc.is_none() && let Some(max_uses) = self.configured_max_uses(&item.section) {
+        if item.source_scoc.is_none() && item.remaining_uses.is_none()
+            && let Some(max_uses) = self.configured_max_uses(&item.section)
+        {
             item.remaining_uses = Some(max_uses);
         }
-        if let Some((_, _, width, height)) = self.grid_index.as_ref().and_then(|index| index.get(&item.section)) {
+        if let Some((_, _, width, height)) = self
+            .grid_index
+            .as_ref()
+            .and_then(|index| index.get(&item.section))
+        {
             item.grid_size = (width.max(1), height.max(1));
         }
     }
 
     pub(crate) fn resolve_inventory_icons(&self, grid: &mut ItemGridIndex) {
-        let Some(settings) = &self.item_settings else { return };
+        let Some(settings) = &self.item_settings else {
+            return;
+        };
         for section in settings.sections.keys() {
             let layout = || {
-                let x = settings.read_str(section, "inv_grid_x")?.parse::<u32>().ok()?;
-                let y = settings.read_str(section, "inv_grid_y")?.parse::<u32>().ok()?;
-                let width = settings.read_str(section, "inv_grid_width")?.parse::<u8>().ok()?;
-                let height = settings.read_str(section, "inv_grid_height")?.parse::<u8>().ok()?;
+                let x = settings
+                    .read_str(section, "inv_grid_x")?
+                    .parse::<u32>()
+                    .ok()?;
+                let y = settings
+                    .read_str(section, "inv_grid_y")?
+                    .parse::<u32>()
+                    .ok()?;
+                let width = settings
+                    .read_str(section, "inv_grid_width")?
+                    .parse::<u8>()
+                    .ok()?;
+                let height = settings
+                    .read_str(section, "inv_grid_height")?
+                    .parse::<u8>()
+                    .ok()?;
                 (width > 0 && height > 0).then_some((x, y, width, height))
             };
             if let Some(rect) = layout() {
@@ -1463,22 +1796,36 @@ impl InventoryManager {
     }
 
     fn carry_limit_kg(&self) -> f32 {
-        let Some(settings) = &self.item_settings else { return self.max_carry_weight_kg };
-        let gear_bonus: f32 = self.items.iter().filter_map(|item| {
-            let (key, multiplier) = match item.equipped_slot? {
-                // Anomaly's scripted actor menu uses GetAdditionalMaxWeight for equipment.
-                EquipmentSlot::Armor | EquipmentSlot::Backpack if self.native_inventory.is_some() => {
-                    ("additional_inventory_weight2", 1.0)
-                }
-                EquipmentSlot::Armor | EquipmentSlot::Backpack => ("additional_inventory_weight", 1.0),
-                EquipmentSlot::Artifact(_) => {
-                    let condition = if self.native_inventory.is_some() { 1.0 } else { item.condition };
-                    ("additional_inventory_weight", condition)
-                }
-                _ => return None,
-            };
-            Some(settings.read_f32(&item.section, key, 0.0) * multiplier)
-        }).sum();
+        let Some(settings) = &self.item_settings else {
+            return self.max_carry_weight_kg;
+        };
+        let gear_bonus: f32 = self
+            .items
+            .iter()
+            .filter_map(|item| {
+                let (key, multiplier) = match item.equipped_slot? {
+                    // Anomaly's scripted actor menu uses GetAdditionalMaxWeight for equipment.
+                    EquipmentSlot::Armor | EquipmentSlot::Backpack
+                        if self.native_inventory.is_some() =>
+                    {
+                        ("additional_inventory_weight2", 1.0)
+                    }
+                    EquipmentSlot::Armor | EquipmentSlot::Backpack => {
+                        ("additional_inventory_weight", 1.0)
+                    }
+                    EquipmentSlot::Artifact(_) => {
+                        let condition = if self.native_inventory.is_some() {
+                            1.0
+                        } else {
+                            item.condition
+                        };
+                        ("additional_inventory_weight", condition)
+                    }
+                    _ => return None,
+                };
+                Some(settings.read_f32(&item.section, key, 0.0) * multiplier)
+            })
+            .sum();
         (self.max_carry_weight_kg + gear_bonus).max(1.0)
     }
 
@@ -1488,13 +1835,23 @@ impl InventoryManager {
     }
 
     fn actor_portrait(&self) -> Option<&str> {
-        self.specific_profile.as_ref().and_then(|id| self.actor_profiles.get(id))
-            .or_else(|| self.actor_community().and_then(|id| self.actor_profiles.get(id)))
+        self.specific_profile
+            .as_ref()
+            .and_then(|id| self.actor_profiles.get(id))
+            .or_else(|| {
+                self.actor_community()
+                    .and_then(|id| self.actor_profiles.get(id))
+            })
             .or_else(|| self.actor_profiles.get(&self.actor_stats.profile_name))
             .map(String::as_str)
     }
 
-    pub(crate) fn panel_texture_paths(&self, width: u32, height: u32, atlas: &UiTextureAtlasMap) -> BTreeSet<String> {
+    pub(crate) fn panel_texture_paths(
+        &self,
+        width: u32,
+        height: u32,
+        atlas: &UiTextureAtlasMap,
+    ) -> BTreeSet<String> {
         let layout = self.layout(width, height);
         let mut paths = BTreeSet::new();
         let mut add = |id: &str| {
@@ -1519,28 +1876,44 @@ impl InventoryManager {
         let visible_rows = self.grid_rows.min(DEFAULT_GRID_ROWS);
         let mut layout = InventoryLayout::compute(width, height, self.grid_cols, visible_rows);
         if self.native_inventory.is_some() {
-            layout.slot_rects.retain(|(slot, _)| *slot != EquipmentSlot::SecondaryWeapon);
-            layout.slot_rects.extend([1, 4, 5, 6, 8, 9, 10, 11, 14, 15, 16, 17, 18]
-                .into_iter().map(|id| (EquipmentSlot::NativeSlot(id), [0.0; 4])));
+            layout
+                .slot_rects
+                .retain(|(slot, _)| *slot != EquipmentSlot::SecondaryWeapon);
+            layout.slot_rects.extend(
+                [1, 4, 5, 6, 8, 9, 10, 11, 14, 15, 16, 17, 18]
+                    .into_iter()
+                    .map(|id| (EquipmentSlot::NativeSlot(id), [0.0; 4])),
+            );
         }
         let viewport = UiViewport::new(width as f32, height as f32);
         if let Some(xml) = self.ui_layouts[usize::from(viewport.is_widescreen())].as_ref() {
             layout.apply_xml(xml, viewport);
         }
-        layout.grid_scroll_row = self.grid_scroll_row.min(self.max_grid_scroll(layout.grid_rows));
-        layout.slot_rects.retain(|(_, rect)| rect[2] > 0.0 && rect[3] > 0.0);
+        layout.grid_scroll_row = self
+            .grid_scroll_row
+            .min(self.max_grid_scroll(layout.grid_rows));
+        layout
+            .slot_rects
+            .retain(|(_, rect)| rect[2] > 0.0 && rect[3] > 0.0);
         layout
     }
 
     pub(crate) fn fit_bag_to_viewport(&mut self, width: u32, height: u32) {
         let viewport = UiViewport::new(width as f32, height as f32);
         if let Some(xml) = self.ui_layouts[usize::from(viewport.is_widescreen())].as_ref()
-            && let Some([_, _, bag_width, bag_height]) = InventoryLayout::native_bag_rect(xml, viewport)
+            && let Some([_, _, bag_width, bag_height]) =
+                InventoryLayout::native_bag_rect(xml, viewport)
         {
-            let widest = self.items.iter().map(|item| item.grid_size.0).max().unwrap_or(1);
+            let widest = self
+                .items
+                .iter()
+                .map(|item| item.grid_size.0)
+                .max()
+                .unwrap_or(1);
             let pitch = NATIVE_GRID_PITCH * viewport.scale()[1];
             let columns = ((bag_width / pitch).floor() as u8).max(widest);
-            let visible_rows = (bag_height / pitch.min(bag_width / f32::from(columns))).floor() as u8;
+            let visible_rows =
+                (bag_height / pitch.min(bag_width / f32::from(columns))).floor() as u8;
             self.grid_rows = self.grid_rows.max(visible_rows);
             if columns != self.grid_cols {
                 self.grid_cols = columns;
@@ -1552,22 +1925,36 @@ impl InventoryManager {
     }
 
     fn max_grid_scroll(&self, visible_rows: u8) -> u8 {
-        self.items.iter().filter(|item| self.matches_bag_filter(item)).filter_map(|item| {
-            let (_, row) = item.grid_pos?;
-            Some(row.saturating_add(item.grid_size.1))
-        }).max().unwrap_or(0).saturating_sub(visible_rows)
+        self.items
+            .iter()
+            .filter(|item| self.matches_bag_filter(item))
+            .filter_map(|item| {
+                let (_, row) = item.grid_pos?;
+                Some(row.saturating_add(item.grid_size.1))
+            })
+            .max()
+            .unwrap_or(0)
+            .saturating_sub(visible_rows)
     }
 
     fn matches_bag_filter(&self, item: &InventoryItem) -> bool {
         let utility = item.category == ItemCategory::Misc
-            && ["tool", "repair", "kit"].iter().any(|word| item.section.contains(word));
+            && ["tool", "repair", "kit"]
+                .iter()
+                .any(|word| item.section.contains(word));
         match self.bag_filter {
             1 => item.category == ItemCategory::Weapon,
-            2 => matches!(item.category, ItemCategory::Outfit | ItemCategory::Helmet | ItemCategory::Backpack),
+            2 => matches!(
+                item.category,
+                ItemCategory::Outfit | ItemCategory::Helmet | ItemCategory::Backpack
+            ),
             3 => item.category == ItemCategory::Ammo,
             4 => item.category == ItemCategory::Artifact,
             5 => utility,
-            6 => matches!(item.category, ItemCategory::Medical | ItemCategory::Consumable),
+            6 => matches!(
+                item.category,
+                ItemCategory::Medical | ItemCategory::Consumable
+            ),
             7 => item.category == ItemCategory::Misc && !utility,
             _ => true,
         }
@@ -1593,6 +1980,7 @@ impl InventoryManager {
         }
         self.stack_picker = None;
         self.open = open;
+        self.repair_support = None;
         if !open {
             self.drag = None;
             self.grid_scroll_row = 0;
@@ -1616,7 +2004,10 @@ impl InventoryManager {
     pub(crate) fn restore_saved_item_uses(&mut self, peer: &ScocPeerState) {
         self.item_uses_extra = peer.item_remaining_uses_extra.clone();
         for item in &mut self.items {
-            if let Some(uses) = item.source_id.and_then(|id| peer.item_remaining_uses.get(&id)) {
+            if let Some(uses) = item
+                .source_id
+                .and_then(|id| peer.item_remaining_uses.get(&id))
+            {
                 item.remaining_uses = Some(*uses);
             }
         }
@@ -1694,24 +2085,33 @@ impl InventoryManager {
     }
 
     pub(crate) fn ui_language(&self) -> &str {
-        self.item_settings.as_ref()
+        self.item_settings
+            .as_ref()
             .and_then(|settings| settings.read_str("string_table", "language"))
             .unwrap_or("eng")
     }
 
     pub(crate) fn world_visual_for_section(&self, section: &str) -> Option<&str> {
-        self.item_settings.as_ref()?.read_str(section, "visual").filter(|name| !name.is_empty())
+        self.item_settings
+            .as_ref()?
+            .read_str(section, "visual")
+            .filter(|name| !name.is_empty())
     }
 
     /// Hydrate actor inventory from loaded `.scop` ALife entities (`parent_id == 0` or `parent_id == actor_id`).
-    pub fn hydrate_from_alife(
-        &mut self,
-        alife: &AlifeManager,
-        grid_index: Option<&ItemGridIndex>,
-    ) {
+    pub fn hydrate_from_alife(&mut self, alife: &AlifeManager, grid_index: Option<&ItemGridIndex>) {
         self.native_inventory = None;
-        if let Some(actor) = alife.host_actor().and_then(|actor| actor.source_scop.as_ref())
-            && self.hydrate_native_inventory(actor, alife.entities.values().filter_map(|entity| entity.source_scop.as_ref()), grid_index)
+        if let Some(actor) = alife
+            .host_actor()
+            .and_then(|actor| actor.source_scop.as_ref())
+            && self.hydrate_native_inventory(
+                actor,
+                alife
+                    .entities
+                    .values()
+                    .filter_map(|entity| entity.source_scop.as_ref()),
+                grid_index,
+            )
         {
             return;
         }
@@ -1723,16 +2123,16 @@ impl InventoryManager {
                 None
             }
         });
-        let actor_id = alife.host_actor_id.unwrap_or(0);
+        let Some(actor_id) = alife.host_actor_id else {
+            return;
+        };
         let owned_entities: Vec<_> = alife
             .entities
             .values()
-            .filter(|ent| ent.parent_id == actor_id || (actor_id == 0 && ent.parent_id == 0))
+            // Unknown sections can still be valid inventory items (for example an addon
+            // with a mod-defined name). Only reject kinds positively known not to be items.
+            .filter(|ent| ent.parent_id == actor_id && matches!(ent.kind, ScopAlifeKind::Weapon | ScopAlifeKind::InventoryItem | ScopAlifeKind::DynamicObject))
             .collect();
-
-        if owned_entities.is_empty() {
-            return;
-        }
 
         self.items.clear();
         self.stack_picker = None;
@@ -1747,7 +2147,9 @@ impl InventoryManager {
             self.apply_item_metadata(&mut item);
             if let Some(source) = &ent.source_scop {
                 match &source.payload {
-                    ScopAlifePayload::InventoryItem(saved) => item.condition = saved.condition.clamp(0.0, 1.0),
+                    ScopAlifePayload::InventoryItem(saved) => {
+                        item.condition = saved.condition.clamp(0.0, 1.0)
+                    }
                     ScopAlifePayload::Weapon(saved) => {
                         item.condition = saved.item.condition.clamp(0.0, 1.0);
                         item.ammo_elapsed = Some(i64::from(saved.ammo_elapsed));
@@ -1764,9 +2166,13 @@ impl InventoryManager {
                     let is_pistol = meta.preferred_slot == Some(EquipmentSlot::Pistol);
                     if is_pistol && self.item_in_slot(EquipmentSlot::Pistol).is_none() {
                         item.equipped_slot = Some(EquipmentSlot::Pistol);
-                    } else if !is_pistol && self.item_in_slot(EquipmentSlot::PrimaryWeapon).is_none() {
+                    } else if !is_pistol
+                        && self.item_in_slot(EquipmentSlot::PrimaryWeapon).is_none()
+                    {
                         item.equipped_slot = Some(EquipmentSlot::PrimaryWeapon);
-                    } else if !is_pistol && self.item_in_slot(EquipmentSlot::SecondaryWeapon).is_none() {
+                    } else if !is_pistol
+                        && self.item_in_slot(EquipmentSlot::SecondaryWeapon).is_none()
+                    {
                         item.equipped_slot = Some(EquipmentSlot::SecondaryWeapon);
                     }
                 }
@@ -1823,12 +2229,32 @@ impl InventoryManager {
 
         let mut items = Vec::new();
         let mut belt_slot = 0;
-        for entity in entities.filter(|entity| entity.id() != actor.id() && entity.parent_id() == actor.id()) {
-            let mut item = InventoryItem::from_section_indexed(self.allocate_uid(), entity.section(), grid_index);
+        for entity in
+            entities.filter(|entity| entity.id() != actor.id() && entity.parent_id() == actor.id())
+        {
+            let mut item = InventoryItem::from_section_indexed(
+                self.allocate_uid(),
+                entity.section(),
+                grid_index,
+            );
             item.source_id = Some(i64::from(entity.id()));
             self.apply_item_metadata(&mut item);
-            if self.item_settings.as_ref().and_then(|settings| settings.read_str(&item.section, "class"))
-                .is_some_and(|class| matches!(class, "II_FOOD" | "II_MEDKI" | "II_ANTIR" | "II_BANDG" | "II_BOTTL" | "S_FOOD" | "S_MEDKI"))
+            if self
+                .item_settings
+                .as_ref()
+                .and_then(|settings| settings.read_str(&item.section, "class"))
+                .is_some_and(|class| {
+                    matches!(
+                        class,
+                        "II_FOOD"
+                            | "II_MEDKI"
+                            | "II_ANTIR"
+                            | "II_BANDG"
+                            | "II_BOTTL"
+                            | "S_FOOD"
+                            | "S_MEDKI"
+                    )
+                })
                 && let Some(uses) = entity.eatable_item_remaining_uses()
             {
                 item.remaining_uses = Some(i64::from(uses));
@@ -1842,7 +2268,8 @@ impl InventoryManager {
                 item.has_upgrades = !saved.upgrades.is_empty();
             }
             if item.category == ItemCategory::Ammo
-                && let Ok(ammo) = AlifeItemAmmoState::parse(entity.spawn.version, &entity.spawn.state_payload)
+                && let Ok(ammo) =
+                    AlifeItemAmmoState::parse(entity.spawn.version, &entity.spawn.state_payload)
             {
                 item.ammo_elapsed = Some(i64::from(ammo.ammo_left));
                 if let Some(settings) = &self.item_settings {
@@ -1871,15 +2298,29 @@ impl InventoryManager {
 
         // Anomaly's sizekind sort uses width, height, configured kind order, and condition.
         items.sort_by_cached_key(|item| {
-            let kind_order = self.item_settings.as_ref().and_then(|settings| {
-                let kind = settings.read_str(&item.section, "kind")?;
-                settings.read_str("item_kind_order", kind)?.parse::<u32>().ok()
-            }).unwrap_or(u32::MAX);
-            (std::cmp::Reverse(item.grid_size), kind_order, item.section.clone(),
-                std::cmp::Reverse(item.condition.to_bits()))
+            let kind_order = self
+                .item_settings
+                .as_ref()
+                .and_then(|settings| {
+                    let kind = settings.read_str(&item.section, "kind")?;
+                    settings
+                        .read_str("item_kind_order", kind)?
+                        .parse::<u32>()
+                        .ok()
+                })
+                .unwrap_or(u32::MAX);
+            (
+                std::cmp::Reverse(item.grid_size),
+                kind_order,
+                item.section.clone(),
+                std::cmp::Reverse(item.condition.to_bits()),
+            )
         });
         for mut item in items {
-            if item.equipped_slot.is_some_and(|slot| self.item_in_slot(slot).is_some()) {
+            if item
+                .equipped_slot
+                .is_some_and(|slot| self.item_in_slot(slot).is_some())
+            {
                 item.equipped_slot = None;
             }
             if item.equipped_slot.is_none() {
@@ -1918,7 +2359,10 @@ impl InventoryManager {
         self.actor_stats = scop.header.actor_stats.clone();
         self.native_inventory = None;
         let grid_index = self.grid_index.clone();
-        if let Some(actor) = scop.entities.iter().find(|entity| entity.kind() == ScopAlifeKind::Actor)
+        if let Some(actor) = scop
+            .entities
+            .iter()
+            .find(|entity| entity.kind() == ScopAlifeKind::Actor)
             && self.hydrate_native_inventory(actor, scop.entities.iter(), grid_index.as_deref())
         {
             return;
@@ -1935,7 +2379,10 @@ impl InventoryManager {
             .iter()
             .filter(|e| {
                 e.parent_id() == actor_id
-                    && matches!(e.kind(), ScopAlifeKind::Weapon | ScopAlifeKind::InventoryItem)
+                    && matches!(
+                        e.kind(),
+                        ScopAlifeKind::Weapon | ScopAlifeKind::InventoryItem
+                    )
             })
             .collect();
 
@@ -2001,12 +2448,14 @@ impl InventoryManager {
     }
 
     fn visible_bag_item_at(&self, col: u8, row: u8) -> Option<&InventoryItem> {
-        self.item_at_grid_cell(col, row).filter(|item| self.matches_bag_filter(item))
+        self.item_at_grid_cell(col, row)
+            .filter(|item| self.matches_bag_filter(item))
     }
 
     /// Check whether a `w x h` rectangle at `(col, row)` fits within the grid without overlapping.
     pub fn can_place_at(&self, col: u8, row: u8, w: u8, h: u8, ignore_uid: Option<u64>) -> bool {
-        if w == 0 || h == 0
+        if w == 0
+            || h == 0
             || col.checked_add(w).is_none_or(|end| end > self.grid_cols)
             || row.checked_add(h).is_none_or(|end| end > self.grid_rows)
         {
@@ -2045,12 +2494,15 @@ impl InventoryManager {
             if item.equipped_slot.is_some() || Some(item.uid) == ignore_uid {
                 continue;
             }
-            let Some((x, y)) = item.grid_pos else { continue };
+            let Some((x, y)) = item.grid_pos else {
+                continue;
+            };
             let end_col = x.saturating_add(item.grid_size.0).min(self.grid_cols);
             let end_row = y.saturating_add(item.grid_size.1).min(self.grid_rows);
             for row in y..end_row {
                 let start = usize::from(row) * cols;
-                occupied[start + usize::from(x.min(end_col))..start + usize::from(end_col)].fill(true);
+                occupied[start + usize::from(x.min(end_col))..start + usize::from(end_col)]
+                    .fill(true);
             }
         }
         for row in 0..=self.grid_rows - h {
@@ -2079,24 +2531,31 @@ impl InventoryManager {
     }
 
     fn configured_max_uses(&self, section: &str) -> Option<i64> {
-        let uses = self.item_settings.as_ref()?.read_str(section, "max_uses")?.parse::<i64>().ok()?;
+        let uses = self
+            .item_settings
+            .as_ref()?
+            .read_str(section, "max_uses")?
+            .parse::<i64>()
+            .ok()?;
         (uses > 1).then_some(uses)
     }
 
     fn item_uses_condition(&self, item: &InventoryItem) -> bool {
-        let Some(settings) = &self.item_settings else { return show_item_condition(item.category) };
+        let Some(settings) = &self.item_settings else {
+            return show_item_condition(item.category);
+        };
         settings.read_bool(&item.section, "use_condition", false)
-            || settings.read_str(&item.section, "class").map_or_else(
-                || show_item_condition(item.category),
-                condition_gear_class,
-            )
+            || settings
+                .read_str(&item.section, "class")
+                .map_or_else(|| show_item_condition(item.category), condition_gear_class)
     }
 
     fn counts_rounds(&self, item: &InventoryItem) -> bool {
         if let Some(settings) = &self.item_settings
             && let Some(class) = settings.read_str(&item.section, "class")
         {
-            return matches!(class, "AMMO" | "AMMO_S") && !settings.read_bool(&item.section, "grenade_ammo", false);
+            return matches!(class, "AMMO" | "AMMO_S")
+                && !settings.read_bool(&item.section, "grenade_ammo", false);
         }
         item.category == ItemCategory::Ammo
     }
@@ -2112,7 +2571,9 @@ impl InventoryManager {
         }
         if let Some(settings) = &self.item_settings {
             let max_uses = self.configured_max_uses(&left.section).filter(|_| {
-                settings.read_str(&left.section, "class").is_none_or(|class| class == "II_FOOD")
+                settings
+                    .read_str(&left.section, "class")
+                    .is_none_or(|class| class == "II_FOOD")
                     && self.item_uses_condition(left)
             });
             if settings.read_bool(&left.section, "dont_stack", false)
@@ -2124,12 +2585,15 @@ impl InventoryManager {
                 return false;
             }
             // Anomaly's UICellContainer groups ordinary supplies by section.
-            return !self.item_uses_condition(left) || (!left.has_upgrades && !right.has_upgrades
-                && (max_uses.is_some()
-                    || (left.condition - right.condition).abs() < 0.1));
+            return !self.item_uses_condition(left)
+                || (!left.has_upgrades
+                    && !right.has_upgrades
+                    && (max_uses.is_some() || (left.condition - right.condition).abs() < 0.1));
         }
-        matches!(left.category, ItemCategory::Ammo | ItemCategory::Medical | ItemCategory::Consumable)
-            && (left.condition - right.condition).abs() < 0.01
+        matches!(
+            left.category,
+            ItemCategory::Ammo | ItemCategory::Medical | ItemCategory::Consumable
+        ) && (left.condition - right.condition).abs() < 0.01
             && left.remaining_uses == right.remaining_uses
             && (left.category == ItemCategory::Ammo || left.ammo_elapsed == right.ammo_elapsed)
             && left.ammo_type == right.ammo_type
@@ -2140,13 +2604,21 @@ impl InventoryManager {
         self.place_in_bag_ignoring(item, None)
     }
 
-    fn place_in_bag_ignoring(&mut self, item: &InventoryItem, ignore_uid: Option<u64>) -> Option<(u8, u8)> {
+    fn place_in_bag_ignoring(
+        &mut self,
+        item: &InventoryItem,
+        ignore_uid: Option<u64>,
+    ) -> Option<(u8, u8)> {
         let mut visited = std::collections::BTreeSet::new();
         if self.ui_layouts.iter().any(Option::is_some)
             && let Some(cell) = self.items.iter().find_map(|other| {
                 let cell = other.grid_pos?;
-                (Some(other.uid) != ignore_uid && other.equipped_slot.is_none() && other.section == item.section
-                    && visited.insert(cell) && self.compatible_stack(item, other)).then_some(cell)
+                (Some(other.uid) != ignore_uid
+                    && other.equipped_slot.is_none()
+                    && other.section == item.section
+                    && visited.insert(cell)
+                    && self.compatible_stack(item, other))
+                .then_some(cell)
             })
         {
             return Some(cell);
@@ -2157,25 +2629,35 @@ impl InventoryManager {
     fn visible_bag_stacks(&self) -> BTreeMap<(u8, u8), (&InventoryItem, u32)> {
         let mut stacks = BTreeMap::<_, (&InventoryItem, u32)>::new();
         for item in &self.items {
-            if item.equipped_slot.is_some() || !self.matches_bag_filter(item)
-                || self.drag.as_ref().is_some_and(|drag| drag.item_uid == item.uid)
+            if item.equipped_slot.is_some()
+                || !self.matches_bag_filter(item)
+                || self
+                    .drag
+                    .as_ref()
+                    .is_some_and(|drag| drag.item_uid == item.uid)
             {
                 continue;
             }
             let Some(pos) = item.grid_pos else { continue };
             let stack = stacks.entry(pos).or_insert((item, 0));
             let count = if self.counts_rounds(item) {
-                item.ammo_elapsed.and_then(|rounds| u32::try_from(rounds).ok()).unwrap_or(1)
+                item.ammo_elapsed
+                    .and_then(|rounds| u32::try_from(rounds).ok())
+                    .unwrap_or(1)
             } else {
                 1
             };
-            stack.1 = stack.1.saturating_add(count.saturating_mul(item.quantity.max(1)));
+            stack.1 = stack
+                .1
+                .saturating_add(count.saturating_mul(item.quantity.max(1)));
         }
         stacks
     }
 
     fn stack_members(&self, cell: (u8, u8)) -> impl Iterator<Item = &InventoryItem> {
-        self.items.iter().filter(move |item| item.equipped_slot.is_none() && item.grid_pos == Some(cell))
+        self.items
+            .iter()
+            .filter(move |item| item.equipped_slot.is_none() && item.grid_pos == Some(cell))
     }
 
     fn picker_cells(&self, layout: &InventoryLayout) -> Option<StackPickerCells<'_>> {
@@ -2189,7 +2671,11 @@ impl InventoryManager {
         if self.counts_rounds(members[0]) {
             members.sort_by_key(|item| std::cmp::Reverse(item.ammo_elapsed));
         } else {
-            members.sort_by(|a, b| b.has_upgrades.cmp(&a.has_upgrades).then_with(|| b.condition.total_cmp(&a.condition)));
+            members.sort_by(|a, b| {
+                b.has_upgrades
+                    .cmp(&a.has_upgrades)
+                    .then_with(|| b.condition.total_cmp(&a.condition))
+            });
         }
         let (width, height) = members[0].grid_size;
         let tile_width = (f32::from(width.max(1)) * layout.cell_size).min(w);
@@ -2197,13 +2683,22 @@ impl InventoryManager {
         let columns = (w / tile_width).floor() as usize;
         let visible_rows = (h / tile_height).floor() as usize;
         let max_scroll = members.len().div_ceil(columns).saturating_sub(visible_rows);
-        let cells = members.into_iter().skip(scroll.min(max_scroll) * columns)
-            .take(visible_rows * columns).enumerate().map(|(index, item)| {
+        let cells = members
+            .into_iter()
+            .skip(scroll.min(max_scroll) * columns)
+            .take(visible_rows * columns)
+            .enumerate()
+            .map(|(index, item)| {
                 let left = x + (index % columns) as f32 * tile_width;
                 let top = y + (index / columns) as f32 * tile_height;
                 ([left, top, tile_width, tile_height], item)
-            }).collect();
-        Some(StackPickerCells { rect, cells, max_scroll })
+            })
+            .collect();
+        Some(StackPickerCells {
+            rect,
+            cells,
+            max_scroll,
+        })
     }
 
     /// Move an item (either from another grid cell or unequipping a slot) to backpack cell `(col, row)`.
@@ -2237,7 +2732,7 @@ impl InventoryManager {
             EquipmentSlot::Armor => category == ItemCategory::Outfit,
             EquipmentSlot::Helmet => category == ItemCategory::Helmet,
             EquipmentSlot::Backpack => category == ItemCategory::Backpack,
-            EquipmentSlot::NativeSlot(1 | 4) => category == ItemCategory::Weapon,
+            EquipmentSlot::NativeSlot(1 | 4 | 5 | 6) => category == ItemCategory::Weapon,
             EquipmentSlot::NativeSlot(_) => false,
             EquipmentSlot::Artifact(idx) => {
                 idx < ARTIFACT_SLOT_COUNT && category == ItemCategory::Artifact
@@ -2250,13 +2745,42 @@ impl InventoryManager {
     }
 
     fn configured_base_slot(&self, section: &str) -> Option<u8> {
-        let index = self.item_settings.as_ref()?.read_str(section, "slot")?.parse::<i16>().ok()?;
+        let index = self
+            .item_settings
+            .as_ref()?
+            .read_str(section, "slot")?
+            .parse::<i16>()
+            .ok()?;
         u8::try_from(index.checked_add(1)?).ok()
     }
 
     fn can_equip(&self, item: &InventoryItem, slot: EquipmentSlot) -> bool {
+        if let Some(settings) = &self.item_settings {
+            match settings.read_str(&item.section, "class") {
+                Some(c) if crate::alife_manager::hand_grenade(c) => {
+                    return slot == EquipmentSlot::NativeSlot(4);
+                }
+                Some("WP_BINOC") => return self.configured_base_slot(&item.section) == Some(5) && slot == EquipmentSlot::NativeSlot(5),
+                Some("II_BOLT") => return slot == EquipmentSlot::NativeSlot(6),
+                Some("WP_KNIFE") => {
+                    return Some(slot)
+                        == self
+                            .configured_base_slot(&item.section)
+                            .and_then(EquipmentSlot::from_native_index);
+                }
+                _ if matches!(slot, EquipmentSlot::NativeSlot(1 | 4 | 5 | 6))
+                    && item.category == ItemCategory::Weapon =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+        }
         if self.native_inventory.is_some()
-            && let (Some(base), Some(target)) = (self.configured_base_slot(&item.section), slot.native_index())
+            && let (Some(base), Some(target)) = (
+                self.configured_base_slot(&item.section),
+                slot.native_index(),
+            )
         {
             // UIInventory.slot_cell permits weapon swaps between these native slots.
             return base != 0 && (target == base || matches!((base, target), (2, 1 | 3) | (3, 2)));
@@ -2279,14 +2803,22 @@ impl InventoryManager {
             return false;
         }
         let section = item.section.clone();
-        if let EquipmentSlot::QuickSlot(index) = slot && let Some(native) = &mut self.native_inventory {
+        if let EquipmentSlot::QuickSlot(index) = slot
+            && let Some(native) = &mut self.native_inventory
+        {
             native.quick_slots[index] = section;
             return true;
         }
 
         // Place the old occupant in the backpack without counting the item leaving it.
-        if let Some(previous) = self.item_in_slot(slot).filter(|item| item.uid != uid).cloned() {
-            let Some(free_cell) = self.place_in_bag_ignoring(&previous, Some(uid)) else { return false };
+        if let Some(previous) = self
+            .item_in_slot(slot)
+            .filter(|item| item.uid != uid)
+            .cloned()
+        {
+            let Some(free_cell) = self.place_in_bag_ignoring(&previous, Some(uid)) else {
+                return false;
+            };
             if let Some(prev) = self.item_mut(previous.uid) {
                 prev.equipped_slot = None;
                 prev.grid_pos = Some(free_cell);
@@ -2301,7 +2833,7 @@ impl InventoryManager {
         if let Some(hw) = hud_weapon {
             self.sync_hud_weapon(hw);
             if let Some(hud_slot) = slot.hud_slot_number() {
-                hw.active_slot = hud_slot;
+                hw.select_inventory_slot(hud_slot);
             }
             self.hud_sync_dirty = false;
         }
@@ -2335,7 +2867,7 @@ impl InventoryManager {
                 && hw.active_slot == hud_slot
             {
                 // Fall back to melee knife slot when unequipping currently held firearm
-                hw.active_slot = 1;
+                hw.select_inventory_slot(1);
             }
             self.hud_sync_dirty = false;
         }
@@ -2348,20 +2880,36 @@ impl InventoryManager {
     /// Push equipped `PrimaryWeapon` (slot 3), `SecondaryWeapon` (slot 4), and `Pistol` (slot 2)
     /// into [`HudWeaponController`], updating OGF paths, ammo counts, and weapon stats.
     pub fn sync_hud_weapon(&mut self, hw: &mut HudWeaponController) {
-        hw.set_outfit_section(self.item_in_slot(EquipmentSlot::Armor).map(|item| item.section.as_str()));
+        hw.set_outfit_section(
+            self.item_in_slot(EquipmentSlot::Armor)
+                .map(|item| item.section.as_str()),
+        );
         let slot_mappings = [
             (EquipmentSlot::Pistol, 2usize, "wpn_pm"),
             (EquipmentSlot::PrimaryWeapon, 3usize, "wpn_ak74"),
             (EquipmentSlot::SecondaryWeapon, 4usize, "wpn_mp5"),
         ];
-        if let Some(knife) = self.item_in_slot(EquipmentSlot::NativeSlot(1)) {
-            hw.slots[0] = build_weapon_spec_for_section(1, &knife.section, knife.ammo_elapsed);
+        for (n, hud_slot) in [(1u8, 1u8), (5, 5), (4, 7), (6,6)] {
+            let slot = &mut hw.slots[usize::from(hud_slot - 1)];
+            if let Some(item) = self.item_in_slot(EquipmentSlot::NativeSlot(n)) {
+                let mut spec =
+                    build_weapon_spec_for_section(hud_slot, &item.section, item.ammo_elapsed);
+                self.configure_magazine(item, &mut spec);
+                *slot = spec;
+            } else if hw.inventory_bound || slot.operation.is_some() {
+                slot.section.clear();
+                slot.operation = None;
+                slot.clip_capacity = 0;
+                slot.ammo_in_clip = 0;
+                slot.reserve_ammo = 0;
+            }
         }
         for (eq_slot, hud_idx, default_sec) in slot_mappings {
             let slot_arr_idx = hud_idx - 1;
             if let Some(item) = self.item_in_slot(eq_slot).cloned() {
-                let mut spec = build_weapon_spec_for_section(hud_idx as u8, &item.section, item.ammo_elapsed);
-                spec.bullet_material = self.configured_bullet_material(&item);
+                let mut spec =
+                    build_weapon_spec_for_section(hud_idx as u8, &item.section, item.ammo_elapsed);
+                self.configure_magazine(&item, &mut spec);
                 hw.slots[slot_arr_idx] = spec;
             } else {
                 // Slot unequipped: mark section empty / cleared clip so HUD knows slot is vacant
@@ -2379,31 +2927,22 @@ impl InventoryManager {
         self.hud_sync_dirty = false;
     }
 
-    fn configured_bullet_material(&self, weapon: &InventoryItem) -> Option<String> {
-        let settings = self.item_settings.as_ref()?;
-        let ammo = match weapon.ammo_section.as_deref() {
-            Some(section) if settings.sections.contains_key(section) => section,
-            _ => {
-                let ammo_type = usize::try_from(weapon.ammo_type.unwrap_or_default()).ok()?;
-                settings.read_str(&weapon.section, "ammo_class")?.split(',').nth(ammo_type)?.trim()
-            }
-        };
-        settings.read_str(ammo, "bullet_material").filter(|name| !name.is_empty()).map(str::to_owned)
-    }
-
     /// Use / consume an item (medkit, bandage, energy drink, antirad) or equip if gear/weapon.
     pub fn use_item(
         &mut self,
         uid: u64,
         hud_weapon: Option<&mut HudWeaponController>,
-        alife: Option<&mut AlifeManager>,
+        mut alife: Option<&mut AlifeManager>,
         audio: Option<&mut AudioManager>,
     ) -> Option<ItemUseEffect> {
         let item = self.item(uid)?.clone();
-        if !matches!(item.category, ItemCategory::Medical | ItemCategory::Consumable) {
+        if !matches!(
+            item.category,
+            ItemCategory::Medical | ItemCategory::Consumable
+        ) {
             // Double-clicking / using weapon or suit equips it into its preferred slot
             let preferred = if let Some(base) = self.configured_base_slot(&item.section)
-                && self.native_inventory.is_some()
+                && (self.native_inventory.is_some() || item.category==ItemCategory::Weapon)
             {
                 EquipmentSlot::from_native_index(base)
             } else {
@@ -2447,12 +2986,14 @@ impl InventoryManager {
         }
 
         self.actor_stats.health = (self.actor_stats.health + effect.health_delta).clamp(0.0, 1.0);
-        self.actor_stats.stamina = (self.actor_stats.stamina + effect.stamina_delta).clamp(0.0, 1.0);
-        self.actor_stats.bleeding = (self.actor_stats.bleeding + effect.bleeding_delta).clamp(0.0, 1.0);
+        self.actor_stats.stamina =
+            (self.actor_stats.stamina + effect.stamina_delta).clamp(0.0, 1.0);
+        self.actor_stats.bleeding =
+            (self.actor_stats.bleeding + effect.bleeding_delta).clamp(0.0, 1.0);
         self.actor_stats.radiation =
             (self.actor_stats.radiation + effect.radiation_delta).clamp(0.0, 1.0);
 
-        if let Some(mgr) = alife {
+        if let Some(mgr) = alife.as_deref_mut() {
             mgr.actor_stats.health = self.actor_stats.health;
             mgr.actor_stats.stamina = self.actor_stats.stamina;
             mgr.actor_stats.bleeding = self.actor_stats.bleeding;
@@ -2488,14 +3029,19 @@ impl InventoryManager {
             }
         }
         if remove_item {
-            self.items.retain(|it| it.uid != uid);
-            if self.selected_uid == Some(uid) {
-                self.selected_uid = None;
+            if let Some(mgr) = alife.as_deref_mut()
+                && let Some(id) = item.source_id.and_then(|id| u16::try_from(id).ok())
+                && mgr.server_item(id).is_some_and(|s| s.attached && s.section == item.section)
+            {
+                mgr.unregister_server_item(id, mgr.tick).ok()?;
             }
+            self.remove_item_entry(uid);
         } else if let Some(item) = self.item(uid)
             && let Some(cell) = item.grid_pos
             && self.items.iter().any(|other| {
-                other.uid != uid && other.grid_pos == Some(cell) && !self.compatible_stack(item, other)
+                other.uid != uid
+                    && other.grid_pos == Some(cell)
+                    && !self.compatible_stack(item, other)
             })
         {
             let size = item.grid_size;
@@ -2506,6 +3052,9 @@ impl InventoryManager {
             }
         }
 
+        if let (Some(mgr), Some(entry)) = (alife, self.item(uid)) {
+            mgr.sync_owned(entry);
+        }
         Some(effect)
     }
 
@@ -2533,6 +3082,7 @@ impl InventoryManager {
         cam_forward: [f32; 3],
         alife: Option<&AlifeManager>,
     ) -> Option<UseTarget> {
+        self.hover_target = None;
         let mgr = alife?;
         let max_range = 3.2f32;
         let min_dot = 0.80f32;
@@ -2540,6 +3090,9 @@ impl InventoryManager {
 
         for ent in mgr.entities.values() {
             if !ent.online || ent.role == EntityRole::LocalHostActor {
+                continue;
+            }
+            if mgr.server_item(ent.id).is_some_and(|s| s.thrown.is_some()) {
                 continue;
             }
             // Skip items already inside somebody's inventory
@@ -2599,8 +3152,11 @@ impl InventoryManager {
                 _ => continue,
             };
 
-            if best.as_ref().is_none_or(|(bd, _)| dist < *bd) {
-                best = Some((dist, cand));
+            // Aim first, then distance. Otherwise a closer item can make its
+            // neighbour impossible to select on a crowded shelf.
+            let score = (1.0 - dot) + 0.001 * dist;
+            if best.as_ref().is_none_or(|(bd, _)| score < *bd) {
+                best = Some((score, cand));
             }
         }
 
@@ -2636,7 +3192,9 @@ impl InventoryManager {
                 let greeting = if is_trader {
                     format!("{name}: Good hunting, stalker. Got artifacts or spare gear to trade?")
                 } else {
-                    format!("{name}: Keep your head down out here. Anomalies shifted since sunrise.")
+                    format!(
+                        "{name}: Keep your head down out here. Anomalies shifted since sunrise."
+                    )
                 };
                 let options = if is_trader {
                     vec![
@@ -2665,22 +3223,12 @@ impl InventoryManager {
                 true
             }
             UseTarget::Pickup {
-                entity_id,
-                section,
-                ..
+                entity_id, section, ..
             } => {
-                if let Some(mgr) = alife
-                    && let Some(ent) = mgr.entities.get_mut(&entity_id)
-                {
-                    ent.online = false;
-                    ent.parent_id = mgr.host_actor_id.unwrap_or(0);
-                    ent.dirty_net_sync = true;
+                let Some(mgr) = alife else { return false };
+                if !self.take_world_item(mgr, entity_id, &section) {
+                    return false;
                 }
-                let uid = self.add_item(section);
-                if let Some(it) = self.item_mut(uid) {
-                    it.source_id = Some(i64::from(entity_id));
-                }
-                self.hover_target = None;
                 if let Some(aud) = audio {
                     aud.play_item_pickup();
                 }
@@ -2749,11 +3297,19 @@ impl InventoryManager {
                 if wheel != 0.0 {
                     let max_scroll = picker.max_scroll;
                     if let Some((_, scroll)) = &mut self.stack_picker {
-                        *scroll = if wheel > 0.0 { scroll.saturating_sub(1) } else { (*scroll + 1).min(max_scroll) };
+                        *scroll = if wheel > 0.0 {
+                            scroll.saturating_sub(1)
+                        } else {
+                            (*scroll + 1).min(max_scroll)
+                        };
                     }
                     return;
                 }
-                if let Some((_, item)) = picker.cells.iter().find(|(rect, _)| point_in_rect(mx, my, *rect)) {
+                if let Some((_, item)) = picker
+                    .cells
+                    .iter()
+                    .find(|(rect, _)| point_in_rect(mx, my, *rect))
+                {
                     let uid = item.uid;
                     if input.is_mouse_just_pressed(MouseButton::Right) {
                         self.selected_uid = Some(uid);
@@ -2764,19 +3320,27 @@ impl InventoryManager {
                         let origin_cell = item.grid_pos;
                         self.selected_uid = Some(uid);
                         self.drag = Some(DragState {
-                            item_uid: uid, start_pointer: [mx, my], current_pointer: [mx, my],
-                            origin_cell, origin_slot: None,
+                            item_uid: uid,
+                            start_pointer: [mx, my],
+                            current_pointer: [mx, my],
+                            origin_cell,
+                            origin_slot: None,
                         });
                         return;
                     }
                 }
-            } else if input.is_mouse_just_pressed(MouseButton::Left) && !point_in_rect(mx, my, layout.use_button_rect) {
+            } else if input.is_mouse_just_pressed(MouseButton::Left)
+                && !point_in_rect(mx, my, layout.use_button_rect)
+            {
                 self.stack_picker = None;
             }
         }
 
         if input.is_mouse_just_pressed(MouseButton::Left)
-            && let Some(&(index, _, _)) = layout.filter_buttons.iter().find(|(_, rect, _)| point_in_rect(mx, my, *rect))
+            && let Some(&(index, _, _)) = layout
+                .filter_buttons
+                .iter()
+                .find(|(_, rect, _)| point_in_rect(mx, my, *rect))
         {
             self.bag_filter = index;
             self.grid_scroll_row = 0;
@@ -2794,12 +3358,17 @@ impl InventoryManager {
                 return;
             }
             let wheel = input.wheel_delta();
-            if wheel != 0.0 && (point_in_rect(mx, my, layout.grid_rect()) || point_in_rect(mx, my, track)) {
+            if wheel != 0.0
+                && (point_in_rect(mx, my, layout.grid_rect()) || point_in_rect(mx, my, track))
+            {
                 let rows = (wheel.abs().ceil() as u8).max(1);
                 self.grid_scroll_row = if wheel > 0.0 {
                     layout.grid_scroll_row.saturating_sub(rows)
                 } else {
-                    layout.grid_scroll_row.saturating_add(rows).min(scroll_limit)
+                    layout
+                        .grid_scroll_row
+                        .saturating_add(rows)
+                        .min(scroll_limit)
                 };
                 layout.grid_scroll_row = self.grid_scroll_row;
             }
@@ -2816,7 +3385,10 @@ impl InventoryManager {
                 && let Some(it_uid) = self.item_in_slot(slot).map(|i| i.uid)
             {
                 let item_cat = self.item(it_uid).map(|i| i.category);
-                if matches!(item_cat, Some(ItemCategory::Medical | ItemCategory::Consumable)) {
+                if matches!(
+                    item_cat,
+                    Some(ItemCategory::Medical | ItemCategory::Consumable)
+                ) {
                     let _ = self.use_item(it_uid, hud_weapon, alife, audio);
                 } else {
                     let _ = self.unequip_slot(slot, hud_weapon, audio);
@@ -2833,8 +3405,11 @@ impl InventoryManager {
 
         // Left press -> Close button, Use Selected button, or begin Drag
         if input.is_mouse_just_pressed(MouseButton::Left) {
-            if layout.close_button_rect[2] > 0.0 && point_in_rect(mx, my, layout.close_button_rect) {
-                let animated = hud_weapon.as_deref_mut().zip(audio.as_deref_mut())
+            if layout.close_button_rect[2] > 0.0 && point_in_rect(mx, my, layout.close_button_rect)
+            {
+                let animated = hud_weapon
+                    .as_deref_mut()
+                    .zip(audio.as_deref_mut())
                     .is_some_and(|(hud, audio)| hud.close_backpack(audio));
                 self.set_open(false, if animated { None } else { audio });
                 return;
@@ -2883,9 +3458,12 @@ impl InventoryManager {
             let dy = my - drag.start_pointer[1];
             let moved_dist = (dx * dx + dy * dy).sqrt();
 
-            if moved_dist < 5.0 && self.stack_all_sections
+            if moved_dist < 5.0
+                && self.stack_all_sections
                 && let Some(cell) = drag.origin_cell
-                && self.stack_picker.is_none_or(|(selected, _)| selected != cell)
+                && self
+                    .stack_picker
+                    .is_none_or(|(selected, _)| selected != cell)
                 && let Some(item) = self.item(drag.item_uid)
                 && (self.item_uses_condition(item) || self.counts_rounds(item))
                 && self.stack_members(cell).nth(1).is_some()
@@ -2909,7 +3487,10 @@ impl InventoryManager {
                         return;
                     }
                     let ok = self.move_item_to_grid(drag.item_uid, col, row);
-                    if ok && let Some(hw) = hud_weapon && self.hud_sync_dirty {
+                    if ok
+                        && let Some(hw) = hud_weapon
+                        && self.hud_sync_dirty
+                    {
                         self.sync_hud_weapon(hw);
                     }
                     if ok && let Some(aud) = audio {
@@ -2942,44 +3523,106 @@ impl InventoryManager {
         let fh = (height.max(64)) as f32;
 
         // The first-person overlay yields to the actor menu and backpack transitions.
-        if self.hud_visible && !self.open && !hud_weapon.is_some_and(HudWeaponController::backpack_blocks_input) {
+        if self.hud_visible
+            && !self.open
+            && !hud_weapon.is_some_and(HudWeaponController::backpack_blocks_input)
+        {
             if show_crosshair && !self.is_modal_open() {
                 renderer.ui_fill_rect([fw * 0.5 - 1.0, fh * 0.5 - 1.0, 2.0, 2.0], [0.95; 4]);
                 drawn += 1;
             }
             let scale = (fh / 768.0).max(0.5);
             let y = fh - 36.0 * scale;
-            let meter = |row: f32| [16.0 * scale, y + row * 8.0 * scale, 184.0 * scale, 3.0 * scale];
-            drawn += draw_segments(renderer, meter(0.0), 32, self.actor_stats.health, [0.83, 0.70, 0.44, 0.96]);
+            let meter = |row: f32| {
+                [
+                    16.0 * scale,
+                    y + row * 8.0 * scale,
+                    184.0 * scale,
+                    3.0 * scale,
+                ]
+            };
+            drawn += draw_segments(
+                renderer,
+                meter(0.0),
+                32,
+                self.actor_stats.health,
+                [0.83, 0.70, 0.44, 0.96],
+            );
             drawn += draw_segments(renderer, meter(1.0), 32, stamina, [0.46, 0.76, 0.88, 0.96]);
             if self.actor_stats.bleeding > 0.02 {
-                drawn += draw_segments(renderer, meter(2.0), 32, self.actor_stats.bleeding, [0.94, 0.22, 0.13, 0.95]);
+                drawn += draw_segments(
+                    renderer,
+                    meter(2.0),
+                    32,
+                    self.actor_stats.bleeding,
+                    [0.94, 0.22, 0.13, 0.95],
+                );
             }
             if self.actor_stats.radiation > 0.02 {
-                drawn += draw_segments(renderer, meter(3.0), 32, self.actor_stats.radiation, [0.91, 0.82, 0.23, 0.95]);
+                drawn += draw_segments(
+                    renderer,
+                    meter(3.0),
+                    32,
+                    self.actor_stats.radiation,
+                    [0.91, 0.82, 0.23, 0.95],
+                );
             }
 
-            if let Some(hw) = hud_weapon && let Some(f) = font {
+            if let Some(hw) = hud_weapon
+                && let Some(f) = font
+            {
                 let spec = hw.active_weapon();
-                if spec.clip_capacity > 0 && !spec.section.starts_with("unequipped_") && !spec.section.is_empty() {
+                if spec.clip_capacity > 0 && hw.mounted.is_none()
+                    && self.item_settings.as_ref().is_none_or(|cfg| cfg.read_bool(&spec.section, "show_ammo", true))
+                    && !spec.section.starts_with("unequipped_")
+                    && !spec.section.is_empty()
+                {
                     let mode = match spec.fire_mode {
+                        _ if spec.operation.as_ref().is_some_and(|op| op.jammed) => "JAM",
+                        WeaponFireMode::Burst(2) => "2",
+                        WeaponFireMode::Burst(_) => "3",
                         WeaponFireMode::FullAuto => "A",
                         WeaponFireMode::SemiAuto | WeaponFireMode::BoltAction => "1",
                         WeaponFireMode::Melee => "",
                     };
-                    let x = fw - 68.0 * scale;
+                    let x = fw - 92.0 * scale;
                     let color = [0.94, 0.77, 0.36, 1.0];
-                    drawn += f.draw_text(renderer, &spec.ammo_in_clip.to_string(), [x, fh - 52.0 * scale], 14.0 * scale, color);
-                    drawn += f.draw_text(renderer, mode, [x - 36.0 * scale, y], 12.0 * scale, color);
+                    drawn += f.draw_text(
+                        renderer,
+                        &format!("{}/{}", spec.ammo_in_clip, spec.clip_capacity),
+                        [x, fh - 52.0 * scale],
+                        14.0 * scale,
+                        color,
+                    );
+                    drawn +=
+                        f.draw_text(renderer, mode, [x - 36.0 * scale, y], 12.0 * scale, color);
                     let fallback_ammo = self.item_settings.as_ref().and_then(|settings| {
-                        let ammo = settings.read_str(&spec.section, "ammo_class")?;
-                        ammo.split(',').next().map(str::trim)
+                        let item = spec.operation.as_ref().and_then(|op| self.item(op.uid));
+                        let ammo = settings.read_str(
+                            &spec.section,
+                            item.map_or("ammo_class", InventoryItem::feed_key),
+                        )?;
+                        ammo.split(',')
+                            .nth(item.map_or(0, InventoryItem::feed_index))
+                            .map(str::trim)
                     });
                     if let (Some(texture), Some(section)) = (equipment_tex, fallback_ammo)
-                        && self.grid_index.as_ref().is_some_and(|index| index.get(section).is_some())
+                        && self
+                            .grid_index
+                            .as_ref()
+                            .is_some_and(|index| index.get(section).is_some())
                     {
-                        let uv = item_icon_uv_indexed(section, ItemCategory::Ammo, self.grid_index.as_deref());
-                        renderer.ui_draw_textured_rect([x, y - 2.0 * scale, 43.0 * scale, 22.0 * scale], uv, texture, [1.0; 4]);
+                        let uv = item_icon_uv_indexed(
+                            section,
+                            ItemCategory::Ammo,
+                            self.grid_index.as_deref(),
+                        );
+                        renderer.ui_draw_textured_rect(
+                            [x, y - 2.0 * scale, 43.0 * scale, 22.0 * scale],
+                            uv,
+                            texture,
+                            [1.0; 4],
+                        );
                         drawn += 1;
                     }
                 }
@@ -2999,7 +3642,13 @@ impl InventoryManager {
             renderer.ui_fill_rect([px, py, 4.0, ph], [0.90, 0.72, 0.22, 0.95]);
             drawn += 2;
             if let Some(f) = font {
-                drawn += f.draw_text(renderer, &target.prompt_text(), [px + 12.0, py + 6.0], 15.0, [0.96, 0.95, 0.90, 1.0]);
+                drawn += f.draw_text(
+                    renderer,
+                    &target.prompt_text(),
+                    [px + 12.0, py + 6.0],
+                    15.0,
+                    [0.96, 0.95, 0.90, 1.0],
+                );
             }
         }
 
@@ -3023,7 +3672,13 @@ impl InventoryManager {
                 drawn += u32::from(draw_atlas_region(renderer, vfs, atlas, icon, rect));
             }
             if let Some(name) = &layout.name {
-                drawn += name.draw(renderer, font, inventory_fonts, &self.actor_stats.actor_name, [0.94, 0.88, 0.74, 1.0]);
+                drawn += name.draw(
+                    renderer,
+                    font,
+                    inventory_fonts,
+                    &self.actor_stats.actor_name,
+                    [0.94, 0.88, 0.74, 1.0],
+                );
             }
             if let (Some(id), Some(field)) = (community, &layout.faction) {
                 let faction = id.strip_prefix("actor_").unwrap_or(id);
@@ -3035,25 +3690,47 @@ impl InventoryManager {
                     "killer" => "Mercenary".to_owned(),
                     id => prettify_section(id),
                 };
-                drawn += field.draw(renderer, font, inventory_fonts, &label, [0.72, 0.72, 0.68, 1.0]);
+                drawn += field.draw(
+                    renderer,
+                    font,
+                    inventory_fonts,
+                    &label,
+                    [0.72, 0.72, 0.68, 1.0],
+                );
             }
             if let Some(rect) = layout.health_rect {
-                drawn += draw_segments(renderer, rect, 50, self.actor_stats.health, [0.52, 0.52, 0.49, 0.92]);
+                drawn += draw_segments(
+                    renderer,
+                    rect,
+                    50,
+                    self.actor_stats.health,
+                    [0.52, 0.52, 0.49, 0.92],
+                );
             }
-            let filter_labels = ["All", "Arms", "Gear", "Ammo", "Arts", "Tools", "Use", "Misc"];
+            let filter_labels = [
+                "All", "Arms", "Gear", "Ammo", "Arts", "Tools", "Use", "Misc",
+            ];
             for (index, rect, texture) in &layout.filter_buttons {
                 if !draw_atlas_region(renderer, vfs, atlas, texture, *rect)
                     && !draw_atlas_region(renderer, vfs, atlas, &format!("{texture}_e"), *rect)
                 {
                     renderer.ui_fill_rect(*rect, [0.11, 0.12, 0.12, 0.9]);
                     if let Some(f) = font {
-                        drawn += f.draw_text(renderer, filter_labels[*index], [rect[0] + 2.0, rect[1] + 5.0],
-                            9.0, [0.82, 0.82, 0.77, 1.0]);
+                        drawn += f.draw_text(
+                            renderer,
+                            filter_labels[*index],
+                            [rect[0] + 2.0, rect[1] + 5.0],
+                            9.0,
+                            [0.82, 0.82, 0.77, 1.0],
+                        );
                     }
                 }
                 drawn += 1;
                 if *index == self.bag_filter {
-                    renderer.ui_fill_rect([rect[0], rect[1] + rect[3] - 2.0, rect[2], 2.0], [0.67, 0.64, 0.46, 1.0]);
+                    renderer.ui_fill_rect(
+                        [rect[0], rect[1] + rect[3] - 2.0, rect[2], 2.0],
+                        [0.67, 0.64, 0.46, 1.0],
+                    );
                     drawn += 1;
                 }
             }
@@ -3062,25 +3739,45 @@ impl InventoryManager {
                 drawn += 1;
                 if let Some(f) = font {
                     let [x, y, _, _] = layout.close_button_rect;
-                    drawn += f.draw_text(renderer, "X", [x + 8.0, y + 4.0], 14.0, [0.92, 0.90, 0.84, 1.0]);
+                    drawn += f.draw_text(
+                        renderer,
+                        "X",
+                        [x + 8.0, y + 4.0],
+                        14.0,
+                        [0.92, 0.90, 0.84, 1.0],
+                    );
                 }
             }
 
             // Equipment Slots
             let native_icon_size = layout.bag_viewport.map(|_| NATIVE_ICON_SIZE * fh / 768.0);
             for (slot, rect) in &layout.slot_rects {
-                if let EquipmentSlot::QuickSlot(index) = slot && let Some(native) = &self.native_inventory {
+                if let EquipmentSlot::QuickSlot(index) = slot
+                    && let Some(native) = &self.native_inventory
+                {
                     let section = &native.quick_slots[*index];
                     if let Some(tex) = equipment_tex
-                        && let Some((_, _, w, h)) = self.grid_index.as_ref().and_then(|icons| icons.get(section))
-                        && w > 0 && h > 0
+                        && let Some((_, _, w, h)) = self
+                            .grid_index
+                            .as_ref()
+                            .and_then(|icons| icons.get(section))
+                        && w > 0
+                        && h > 0
                     {
-                        let uv = item_icon_uv_indexed(section, ItemCategory::Consumable, self.grid_index.as_deref());
+                        let uv = item_icon_uv_indexed(
+                            section,
+                            ItemCategory::Consumable,
+                            self.grid_index.as_deref(),
+                        );
                         let icon = native_icon_size.map_or_else(
                             || fit_inventory_icon(*rect, f32::from(w) / f32::from(h)),
                             |size| native_equipment_icon(*rect, size, w, h),
                         );
-                        let opacity = if self.items.iter().any(|item| item.section == *section) { 1.0 } else { 0.35 };
+                        let opacity = if self.items.iter().any(|item| item.section == *section) {
+                            1.0
+                        } else {
+                            0.35
+                        };
                         renderer.ui_draw_textured_rect(icon, uv, tex, [1.0, 1.0, 1.0, opacity]);
                         drawn += 1;
                     }
@@ -3089,7 +3786,8 @@ impl InventoryManager {
                 if occ.is_none()
                     && let Some((default_slot, section)) = self.default_equipment
                     && default_slot == *slot
-                    && let (Some(size), Some(tex), Some(icons)) = (native_icon_size, equipment_tex, self.grid_index.as_deref())
+                    && let (Some(size), Some(tex), Some(icons)) =
+                        (native_icon_size, equipment_tex, self.grid_index.as_deref())
                     && let Some((_, _, w, h)) = icons.get(section)
                 {
                     let icon = native_equipment_icon(*rect, size, w, h);
@@ -3111,14 +3809,26 @@ impl InventoryManager {
                 if let Some(item) = occ
                     && self.drag.as_ref().is_none_or(|d| d.item_uid != item.uid)
                 {
-                    let inner = [rect[0] + 4.0, rect[1] + 4.0, (rect[2] - 8.0).max(4.0), (rect[3] - 12.0).max(4.0)];
+                    let inner = [
+                        rect[0] + 4.0,
+                        rect[1] + 4.0,
+                        (rect[2] - 8.0).max(4.0),
+                        (rect[3] - 12.0).max(4.0),
+                    ];
                     if let Some(tex) = equipment_tex {
-                        let uv = item_icon_uv_indexed(&item.section, item.category, self.grid_index.as_deref());
+                        let uv = item_icon_uv_indexed(
+                            &item.section,
+                            item.category,
+                            self.grid_index.as_deref(),
+                        );
                         let rotated = layout.rotated_slots.contains(slot);
                         let (w, h) = item.grid_size;
                         let (icon_w, icon_h) = if rotated { (h, w) } else { (w, h) };
-                        let aspect = if rotated { f32::from(h) / f32::from(w.max(1)) }
-                            else { f32::from(w) / f32::from(h.max(1)) };
+                        let aspect = if rotated {
+                            f32::from(h) / f32::from(w.max(1))
+                        } else {
+                            f32::from(w) / f32::from(h.max(1))
+                        };
                         let icon = native_icon_size.map_or_else(
                             || fit_inventory_icon(inner, aspect),
                             |size| native_equipment_icon(*rect, size, icon_w, icon_h),
@@ -3133,16 +3843,31 @@ impl InventoryManager {
                     }
                     drawn += 1;
                     if self.item_uses_condition(item) {
-                        let bar = layout.condition_rects.get(slot).copied()
-                            .unwrap_or([rect[0] + 4.0, rect[1] + rect[3] - 5.0, (rect[2] - 8.0).max(4.0), 3.0]);
+                        let bar = layout.condition_rects.get(slot).copied().unwrap_or([
+                            rect[0] + 4.0,
+                            rect[1] + rect[3] - 5.0,
+                            (rect[2] - 8.0).max(4.0),
+                            3.0,
+                        ]);
                         let power_bar = matches!(slot, EquipmentSlot::NativeSlot(8..=10));
-                        let color = if power_bar { [0.34, 0.77, 0.82, 1.0] } else { condition_bar_color(item.condition) };
+                        let color = if power_bar {
+                            [0.34, 0.77, 0.82, 1.0]
+                        } else {
+                            condition_bar_color(item.condition)
+                        };
                         drawn += draw_segments(renderer, bar, 18, item.condition, color);
                     }
                 }
-                if let EquipmentSlot::QuickSlot(index) = slot && let Some(f) = font {
-                    drawn += f.draw_text(renderer, &format!("F{}", index + 1),
-                        [rect[0], rect[1] + rect[3] - 11.0], 10.0, [0.91, 0.90, 0.85, 1.0]);
+                if let EquipmentSlot::QuickSlot(index) = slot
+                    && let Some(f) = font
+                {
+                    drawn += f.draw_text(
+                        renderer,
+                        &format!("F{}", index + 1),
+                        [rect[0], rect[1] + rect[3] - 11.0],
+                        10.0,
+                        [0.91, 0.90, 0.85, 1.0],
+                    );
                 }
             }
 
@@ -3160,7 +3885,12 @@ impl InventoryManager {
                         );
                     } else {
                         renderer.ui_fill_rect(
-                            [cx + 1.0, cy + 1.0, layout.cell_size - 2.0, layout.cell_size - 2.0],
+                            [
+                                cx + 1.0,
+                                cy + 1.0,
+                                layout.cell_size - 2.0,
+                                layout.cell_size - 2.0,
+                            ],
                             [0.11, 0.12, 0.13, 0.43],
                         );
                     }
@@ -3173,7 +3903,9 @@ impl InventoryManager {
             let bottom = top + grid_height;
             for ((col, row), (item, count)) in self.visible_bag_stacks() {
                 let ix = layout.grid_origin[0] + f32::from(col) * layout.cell_size + 2.0;
-                let iy = top + (f32::from(row) - f32::from(layout.grid_scroll_row)) * layout.cell_size + 2.0;
+                let iy = top
+                    + (f32::from(row) - f32::from(layout.grid_scroll_row)) * layout.cell_size
+                    + 2.0;
                 let iw = f32::from(item.grid_size.0) * layout.cell_size - 4.0;
                 let ih = f32::from(item.grid_size.1) * layout.cell_size - 4.0;
                 let clipped_top = iy.max(top);
@@ -3182,17 +3914,25 @@ impl InventoryManager {
                     continue;
                 }
                 let rect = [ix, clipped_top, iw, clipped_bottom - clipped_top];
-                let is_sel = self.selected_uid.and_then(|uid| self.item(uid))
+                let is_sel = self
+                    .selected_uid
+                    .and_then(|uid| self.item(uid))
                     .is_some_and(|selected| selected.grid_pos == Some((col, row)));
                 if is_sel {
                     renderer.ui_fill_rect(rect, [0.52, 0.45, 0.22, 0.8]);
                     drawn += 1;
                 }
                 if let Some(tex) = equipment_tex {
-                    let [u0, v0, u1, v1] = item_icon_uv_indexed(&item.section, item.category, self.grid_index.as_deref());
+                    let [u0, v0, u1, v1] = item_icon_uv_indexed(
+                        &item.section,
+                        item.category,
+                        self.grid_index.as_deref(),
+                    );
                     let uv = [
-                        u0, v0 + (v1 - v0) * (clipped_top - iy) / ih,
-                        u1, v0 + (v1 - v0) * (clipped_bottom - iy) / ih,
+                        u0,
+                        v0 + (v1 - v0) * (clipped_top - iy) / ih,
+                        u1,
+                        v0 + (v1 - v0) * (clipped_bottom - iy) / ih,
                     ];
                     renderer.ui_draw_textured_rect(rect, uv, tex, [1.0, 1.0, 1.0, 0.98]);
                 } else {
@@ -3200,37 +3940,60 @@ impl InventoryManager {
                 }
                 drawn += 1;
                 let grouped = count > 1 && !self.counts_rounds(item);
-                if self.item_uses_condition(item) && !(self.stack_all_sections && grouped)
-                    && iy + ih - 4.0 >= top && iy + ih <= bottom
+                if self.item_uses_condition(item)
+                    && !(self.stack_all_sections && grouped)
+                    && iy + ih - 4.0 >= top
+                    && iy + ih <= bottom
                 {
                     drawn += draw_segments(
                         renderer,
                         [ix + 2.0, iy + ih - 4.0, (iw - 4.0).max(2.0), 2.5],
-                        18, item.condition, condition_bar_color(item.condition),
+                        18,
+                        item.condition,
+                        condition_bar_color(item.condition),
                     );
                 }
                 if (count > 1 || (self.counts_rounds(item) && item.ammo_elapsed.is_some()))
-                    && iy >= top && iy + 12.0 <= bottom && let Some(f) = font
+                    && iy >= top
+                    && iy + 12.0 <= bottom
+                    && let Some(f) = font
                 {
                     let text = format!("x{count}");
-                    renderer.ui_fill_rect([ix, iy, 7.0 * text.len() as f32 + 3.0, 12.0], [0.10, 0.14, 0.09, 0.94]);
-                    drawn += 1 + f.draw_text(renderer, &text, [ix + 2.0, iy], 11.0, [0.88, 0.91, 0.73, 1.0]);
+                    renderer.ui_fill_rect(
+                        [ix, iy, 7.0 * text.len() as f32 + 3.0, 12.0],
+                        [0.10, 0.14, 0.09, 0.94],
+                    );
+                    drawn += 1 + f.draw_text(
+                        renderer,
+                        &text,
+                        [ix + 2.0, iy],
+                        11.0,
+                        [0.88, 0.91, 0.73, 1.0],
+                    );
                 }
             }
             let scroll_limit = self.max_grid_scroll(layout.grid_rows);
             if scroll_limit > 0 {
                 let [x, y, w, h] = layout.scrollbar_rect();
                 let visible = f32::from(layout.grid_rows);
-                let thumb = (h * visible / (visible + f32::from(scroll_limit))).max(12.0).min(h);
+                let thumb = (h * visible / (visible + f32::from(scroll_limit)))
+                    .max(12.0)
+                    .min(h);
                 let fraction = f32::from(layout.grid_scroll_row) / f32::from(scroll_limit);
                 renderer.ui_fill_rect([x, y, w, h], [0.08, 0.09, 0.09, 0.92]);
-                renderer.ui_fill_rect([x, y + fraction * (h - thumb), w, thumb], [0.46, 0.44, 0.36, 0.90]);
+                renderer.ui_fill_rect(
+                    [x, y + fraction * (h - thumb), w, thumb],
+                    [0.46, 0.44, 0.36, 0.90],
+                );
                 drawn += 2;
             }
 
             // Selected Item Info & Use/Equip action button
             if let Some(sel) = self.selected_uid.and_then(|id| self.item(id)) {
-                let btn_col = if matches!(sel.category, ItemCategory::Medical | ItemCategory::Consumable) {
+                let btn_col = if matches!(
+                    sel.category,
+                    ItemCategory::Medical | ItemCategory::Consumable
+                ) {
                     [0.24, 0.56, 0.30, 0.96]
                 } else {
                     [0.52, 0.44, 0.22, 0.96]
@@ -3238,11 +4001,22 @@ impl InventoryManager {
                 renderer.ui_fill_rect(layout.use_button_rect, btn_col);
                 drawn += 1;
                 if let Some(f) = font {
-                    let action = if matches!(sel.category, ItemCategory::Medical | ItemCategory::Consumable) {
+                    let action = if matches!(
+                        sel.category,
+                        ItemCategory::Medical | ItemCategory::Consumable
+                    ) {
                         "Use"
-                    } else { "Equip" };
+                    } else {
+                        "Equip"
+                    };
                     let [x, y, _, _] = layout.use_button_rect;
-                    drawn += f.draw_text(renderer, action, [x + 8.0, y + 5.0], 14.0, [0.98, 0.96, 0.89, 1.0]);
+                    drawn += f.draw_text(
+                        renderer,
+                        action,
+                        [x + 8.0, y + 5.0],
+                        14.0,
+                        [0.98, 0.96, 0.89, 1.0],
+                    );
                     let info = format!("{:.1} kg  •  {:.0}%", sel.weight_kg, sel.condition * 100.0);
                     drawn += f.draw_text(
                         renderer,
@@ -3251,7 +4025,13 @@ impl InventoryManager {
                         17.0,
                         [0.96, 0.94, 0.87, 1.0],
                     );
-                    drawn += f.draw_text(renderer, &info, [x + 3.0, y - 24.0], 13.0, [0.78, 0.78, 0.73, 1.0]);
+                    drawn += f.draw_text(
+                        renderer,
+                        &info,
+                        [x + 3.0, y - 24.0],
+                        13.0,
+                        [0.78, 0.78, 0.73, 1.0],
+                    );
                 }
             }
 
@@ -3267,13 +4047,25 @@ impl InventoryManager {
                 [0.87, 0.85, 0.80, 0.95]
             };
             if let Some(field) = &layout.weight {
-                drawn += field.draw(renderer, font, inventory_fonts, &format!("{weight:.1} kg"), weight_color);
+                drawn += field.draw(
+                    renderer,
+                    font,
+                    inventory_fonts,
+                    &format!("{weight:.1} kg"),
+                    weight_color,
+                );
                 let muted = [0.72, 0.72, 0.68, 1.0];
                 if let Some(caption) = &layout.weight_caption {
                     drawn += caption.draw(renderer, font, inventory_fonts, "Weight:", muted);
                 }
                 if let Some(max) = &layout.weight_max {
-                    drawn += max.draw(renderer, font, inventory_fonts, &format!("(max {capacity:.0} kg)"), muted);
+                    drawn += max.draw(
+                        renderer,
+                        font,
+                        inventory_fonts,
+                        &format!("(max {capacity:.0} kg)"),
+                        muted,
+                    );
                 }
             } else {
                 renderer.ui_draw_meter_bar(
@@ -3283,7 +4075,9 @@ impl InventoryManager {
                         f32::from(self.grid_cols) * layout.cell_size,
                         10.0,
                     ],
-                    weight_frac, [0.06, 0.06, 0.06, 0.9], weight_color,
+                    weight_frac,
+                    [0.06, 0.06, 0.06, 0.9],
+                    weight_color,
                 );
                 drawn += 2;
             }
@@ -3296,21 +4090,52 @@ impl InventoryManager {
                 renderer.ui_fill_rect(picker.rect, [0.06, 0.06, 0.06, 0.96]);
                 drawn += 1;
                 for ([x, y, w, h], item) in picker.cells {
-                    let tint = if self.selected_uid == Some(item.uid) { [0.29, 0.32, 0.20, 0.95] }
-                        else { [0.13, 0.13, 0.12, 0.9] };
+                    let tint = if self.selected_uid == Some(item.uid) {
+                        [0.29, 0.32, 0.20, 0.95]
+                    } else {
+                        [0.13, 0.13, 0.12, 0.9]
+                    };
                     renderer.ui_fill_rect([x, y, w - 1.0, h - 1.0], tint);
                     drawn += 1;
                     if let Some(tex) = equipment_tex {
-                        let uv = item_icon_uv_indexed(&item.section, item.category, self.grid_index.as_deref());
-                        renderer.ui_draw_textured_rect([x + 2.0, y + 2.0, w - 4.0, h - 4.0], uv, tex, [1.0; 4]);
+                        let uv = item_icon_uv_indexed(
+                            &item.section,
+                            item.category,
+                            self.grid_index.as_deref(),
+                        );
+                        renderer.ui_draw_textured_rect(
+                            [x + 2.0, y + 2.0, w - 4.0, h - 4.0],
+                            uv,
+                            tex,
+                            [1.0; 4],
+                        );
                         drawn += 1;
                     }
                     if let Some(font) = font {
-                        let number = if self.counts_rounds(item) { item.ammo_elapsed } else { item.remaining_uses };
+                        if self.repair_support==Some(item.uid) {
+                            drawn+=font.draw_text(renderer,"+B",[x+2.,y+h-14.],12.,[0.6,1.,0.55,1.]);
+                        }
+                        let number = if self.counts_rounds(item) {
+                            item.ammo_elapsed
+                        } else {
+                            item.remaining_uses
+                        };
                         if let Some(number) = number {
-                            drawn += font.draw_text(renderer, &number.to_string(), [x + 2.0, y], 12.0, [0.88, 0.91, 0.73, 1.0]);
+                            drawn += font.draw_text(
+                                renderer,
+                                &number.to_string(),
+                                [x + 2.0, y],
+                                12.0,
+                                [0.88, 0.91, 0.73, 1.0],
+                            );
                         } else if self.item_uses_condition(item) {
-                            drawn += draw_segments(renderer, [x + 2.0, y + h - 4.0, w - 4.0, 2.5], 18, item.condition, condition_bar_color(item.condition));
+                            drawn += draw_segments(
+                                renderer,
+                                [x + 2.0, y + h - 4.0, w - 4.0, 2.5],
+                                18,
+                                item.condition,
+                                condition_bar_color(item.condition),
+                            );
                         }
                     }
                 }
@@ -3322,9 +4147,18 @@ impl InventoryManager {
             {
                 let gw = f32::from(item.grid_size.0) * layout.cell_size;
                 let gh = f32::from(item.grid_size.1) * layout.cell_size;
-                let drag_rect = [drag.current_pointer[0] - gw * 0.5, drag.current_pointer[1] - gh * 0.5, gw, gh];
+                let drag_rect = [
+                    drag.current_pointer[0] - gw * 0.5,
+                    drag.current_pointer[1] - gh * 0.5,
+                    gw,
+                    gh,
+                ];
                 if let Some(tex) = equipment_tex {
-                    let uv = item_icon_uv_indexed(&item.section, item.category, self.grid_index.as_deref());
+                    let uv = item_icon_uv_indexed(
+                        &item.section,
+                        item.category,
+                        self.grid_index.as_deref(),
+                    );
                     renderer.ui_draw_textured_rect(drag_rect, uv, tex, [1.0, 1.0, 1.0, 0.85]);
                 } else {
                     let mut ghost_col = item.category.accent_color();
@@ -3339,7 +4173,12 @@ impl InventoryManager {
         if let Some(dlg) = &self.dialogue {
             renderer.ui_fill_rect(layout.dialogue_rect, [0.06, 0.07, 0.09, 0.94]);
             renderer.ui_fill_rect(
-                [layout.dialogue_rect[0], layout.dialogue_rect[1], layout.dialogue_rect[2], 32.0],
+                [
+                    layout.dialogue_rect[0],
+                    layout.dialogue_rect[1],
+                    layout.dialogue_rect[2],
+                    32.0,
+                ],
                 [0.16, 0.18, 0.20, 0.98],
             );
             drawn += 2;
@@ -3356,14 +4195,23 @@ impl InventoryManager {
                 renderer.ui_fill_rect(*rect, col);
                 drawn += 1;
                 if let Some(f) = font {
-                    drawn += f.draw_text(renderer, &dlg.options[idx], [rect[0] + 10.0, rect[1] + 6.0], 14.0, [0.95, 0.94, 0.88, 1.0]);
+                    drawn += f.draw_text(
+                        renderer,
+                        &dlg.options[idx],
+                        [rect[0] + 10.0, rect[1] + 6.0],
+                        14.0,
+                        [0.95, 0.94, 0.88, 1.0],
+                    );
                 }
             }
             if let Some(f) = font {
                 drawn += f.draw_text(
                     renderer,
                     &dlg.greeting,
-                    [layout.dialogue_rect[0] + 18.0, layout.dialogue_rect[1] + 40.0],
+                    [
+                        layout.dialogue_rect[0] + 18.0,
+                        layout.dialogue_rect[1] + 40.0,
+                    ],
                     14.0,
                     [0.92, 0.88, 0.76, 0.98],
                 );
@@ -3375,7 +4223,7 @@ impl InventoryManager {
 }
 
 /// Build a matching `WeaponSpec` when equipping a firearm section into slot 2/3/4.
-fn build_weapon_spec_for_section(slot: u8, section: &str, saved_ammo: Option<i64>) -> WeaponSpec {
+pub(crate) fn build_weapon_spec_for_section(slot: u8, section: &str, saved_ammo: Option<i64>) -> WeaponSpec {
     let lower = section.to_ascii_lowercase();
     let defaults = WeaponSpec::default_loadout();
     let template = if lower.contains("ump45") {
@@ -3384,9 +4232,19 @@ fn build_weapon_spec_for_section(slot: u8, section: &str, saved_ammo: Option<i64
         &defaults[4]
     } else if lower.contains("mp5") || lower.contains("klin") || lower.contains("kiparis") {
         &defaults[3]
-    } else if lower.contains("ak") || lower.contains("abakan") || lower.contains("lr300") || lower.contains("val") || lower.contains("m4") || lower.contains("fn2000") {
+    } else if lower.contains("ak")
+        || lower.contains("abakan")
+        || lower.contains("lr300")
+        || lower.contains("val")
+        || lower.contains("m4")
+        || lower.contains("fn2000")
+    {
         &defaults[2]
-    } else if lower.contains("pm") || lower.contains("pb") || lower.contains("usp") || lower.contains("fort") {
+    } else if lower.contains("pm")
+        || lower.contains("pb")
+        || lower.contains("usp")
+        || lower.contains("fort")
+    {
         &defaults[1]
     } else if lower.contains("knife") {
         &defaults[0]
@@ -3429,11 +4287,16 @@ fn draw_atlas_region(
     id: &str,
     rect: [f32; 4],
 ) -> bool {
-    let Some(region) = atlas.and_then(|atlas| atlas.get(id)) else { return false };
-    let Ok(index) = crate::render_bridge::load_vfs_texture(renderer, vfs, &region.dds_vpath()) else {
+    let Some(region) = atlas.and_then(|atlas| atlas.get(id)) else {
         return false;
     };
-    let Some(texture) = renderer.get_texture_by_index(index) else { return false };
+    let Ok(index) = crate::render_bridge::load_vfs_texture(renderer, vfs, &region.dds_vpath())
+    else {
+        return false;
+    };
+    let Some(texture) = renderer.get_texture_by_index(index) else {
+        return false;
+    };
     let uv = region.uv_rect(texture.width as f32, texture.height as f32);
     renderer.ui_draw_textured_rect(rect, uv, index, [1.0; 4]);
     true
@@ -3455,19 +4318,53 @@ fn draw_segments(
 }
 
 fn show_item_condition(category: ItemCategory) -> bool {
-    matches!(category, ItemCategory::Weapon | ItemCategory::Outfit | ItemCategory::Helmet)
+    matches!(
+        category,
+        ItemCategory::Weapon | ItemCategory::Outfit | ItemCategory::Helmet
+    )
 }
 
 // Class IDs registered by the C++ factory for the IsWeapon, IsOutfit and IsHeadgear checks.
 fn condition_gear_class(class: &str) -> bool {
-    matches!(class,
-        "E_STLK" | "EQU_STLK" | "E_HLMET" | "EQ_HLMET"
-        | "WP_VINT" | "WP_AK74" | "WP_LR300" | "WP_HPSA" | "WP_PM" | "WP_SHOTG" | "WP_ASHTG"
-        | "WP_BM16" | "WP_SVD" | "WP_SVU" | "WP_RG6" | "WP_RPG7" | "WP_VAL" | "WP_WALTH"
-        | "WP_USP45" | "WP_GROZA" | "WP_KNIFE"
-        | "W_VINT" | "W_AK74" | "W_LR300" | "W_HPSA" | "W_PM" | "W_SHOTGN" | "W_BM16"
-        | "W_SVD" | "W_SVU" | "W_RG6" | "W_RPG7" | "W_VAL" | "W_WALTHR" | "W_USP45"
-        | "W_GROZA" | "W_KNIFE"
+    matches!(
+        class,
+        "E_STLK"
+            | "EQU_STLK"
+            | "E_HLMET"
+            | "EQ_HLMET"
+            | "WP_VINT"
+            | "WP_AK74"
+            | "WP_LR300"
+            | "WP_HPSA"
+            | "WP_PM"
+            | "WP_SHOTG"
+            | "WP_ASHTG"
+            | "WP_BM16"
+            | "WP_SVD"
+            | "WP_SVU"
+            | "WP_RG6"
+            | "WP_RPG7"
+            | "WP_VAL"
+            | "WP_WALTH"
+            | "WP_USP45"
+            | "WP_GROZA"
+            | "WP_KNIFE"
+            | "W_VINT"
+            | "W_AK74"
+            | "W_LR300"
+            | "W_HPSA"
+            | "W_PM"
+            | "W_SHOTGN"
+            | "W_BM16"
+            | "W_SVD"
+            | "W_SVU"
+            | "W_RG6"
+            | "W_RPG7"
+            | "W_VAL"
+            | "W_WALTHR"
+            | "W_USP45"
+            | "W_GROZA"
+            | "W_KNIFE"
     )
 }
 
@@ -3478,8 +4375,13 @@ fn fit_inventory_icon([x, y, w, h]: [f32; 4], aspect: f32) -> [f32; 4] {
 }
 
 fn native_equipment_icon([x, y, w, h]: [f32; 4], tile_size: f32, cols: u8, rows: u8) -> [f32; 4] {
-    let [width, height] = [f32::from(cols.max(1)) * tile_size, f32::from(rows.max(1)) * tile_size];
-    let scale = (w.max(tile_size) / width).min(h.max(tile_size) / height).min(1.0);
+    let [width, height] = [
+        f32::from(cols.max(1)) * tile_size,
+        f32::from(rows.max(1)) * tile_size,
+    ];
+    let scale = (w.max(tile_size) / width)
+        .min(h.max(tile_size) / height)
+        .min(1.0);
     let [width, height] = [width * scale, height * scale];
     [x + (w - width) * 0.5, y + (h - height) * 0.5, width, height]
 }
@@ -3504,6 +4406,33 @@ mod tests {
     use xray_formats::scoc::{ScocTable, ScocValue};
 
     #[test]
+    fn hydration_replaces_stale_items_and_ignores_non_inventory_children() {
+        use crate::alife_manager::{EntityRole, LiveAlifeEntity};
+        let entity = |id, parent_id, role, kind, section: &str| LiveAlifeEntity {
+            id, parent_id, story_id: u32::MAX, name: String::new(), section: section.into(),
+            role, kind, position: [0.0; 3], angle: [0.0; 3], velocity: [0.0; 3],
+            health: 1.0, online: false, game_vertex_id: 0, level_vertex_id: 0,
+            anim_state: 0, weapon_state: 0, visual_name: None, dirty_net_sync: false, source_scop: None,
+        };
+        let mut world = AlifeManager::default();
+        world.insert_entity(entity(0, u16::MAX, EntityRole::LocalHostActor, ScopAlifeKind::Actor, "actor"));
+        world.insert_entity(entity(2, 0, EntityRole::SpaceRestrictor, ScopAlifeKind::SpaceRestrictor, "non_item"));
+        world.insert_entity(entity(3, 0, EntityRole::Weapon, ScopAlifeKind::Weapon, "wpn_pm"));
+        let mut inventory = InventoryManager::new();
+        inventory.add_item("stale");
+        inventory.hydrate_from_alife(&world, None);
+        assert_eq!(inventory.items.len(), 1);
+        assert_eq!(inventory.items[0].section, "wpn_pm");
+        assert_eq!(inventory.items[0].source_id, Some(3));
+        world.remove_entity(3);
+        inventory.hydrate_from_alife(&world, None);
+        assert!(inventory.items.is_empty());
+        world.insert_entity(entity(4, 0, EntityRole::DynamicObject, ScopAlifeKind::DynamicObject, "mod_custom_item"));
+        inventory.hydrate_from_alife(&world, None);
+        assert_eq!(inventory.items[0].section, "mod_custom_item");
+    }
+
+    #[test]
     fn test_inventory_grid_placement_drag_and_equip_sync() {
         let mut inv = InventoryManager::new();
         let ak_uid = inv.add_item("wpn_ak74");
@@ -3517,19 +4446,33 @@ mod tests {
         // Equip AK-74 into PrimaryWeapon and sync with HudWeaponController
         let mut hw = HudWeaponController::default();
         let mut audio = AudioManager::new_headless();
-        assert!(inv.equip_item(ak_uid, EquipmentSlot::PrimaryWeapon, Some(&mut hw), Some(&mut audio)));
+        assert!(inv.equip_item(
+            ak_uid,
+            EquipmentSlot::PrimaryWeapon,
+            Some(&mut hw),
+            Some(&mut audio)
+        ));
         assert_eq!(hw.active_slot, 3);
         assert_eq!(hw.slots[2].section, "wpn_ak74");
         assert_eq!(audio.stats().item_sounds_triggered, 1);
 
         // Equipping SVD into PrimaryWeapon swaps AK-74 back into the 2D backpack grid
-        assert!(inv.equip_item(svd_uid, EquipmentSlot::PrimaryWeapon, Some(&mut hw), Some(&mut audio)));
+        assert!(inv.equip_item(
+            svd_uid,
+            EquipmentSlot::PrimaryWeapon,
+            Some(&mut hw),
+            Some(&mut audio)
+        ));
         assert!(inv.item(ak_uid).unwrap().grid_pos.is_some());
         assert_eq!(inv.item(ak_uid).unwrap().equipped_slot, None);
         assert_eq!(hw.slots[2].section, "wpn_svd");
 
         // Unequipping PrimaryWeapon returns SVD to grid and falls back active HUD slot to knife
-        assert!(inv.unequip_slot(EquipmentSlot::PrimaryWeapon, Some(&mut hw), Some(&mut audio)));
+        assert!(inv.unequip_slot(
+            EquipmentSlot::PrimaryWeapon,
+            Some(&mut hw),
+            Some(&mut audio)
+        ));
         assert!(inv.item(svd_uid).unwrap().grid_pos.is_some());
         assert_eq!(hw.active_slot, 1);
     }

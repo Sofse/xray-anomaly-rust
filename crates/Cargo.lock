@@ -275,6 +275,7 @@ dependencies = [
  "xray-formats",
  "xray-net",
  "xray-render-dx12",
+ "xray-script",
  "xray-vfs",
 ]
 
@@ -298,6 +299,15 @@ name = "xray-render-dx12"
 version = "0.1.0"
 dependencies = [
  "windows",
+ "xray-core",
+ "xray-formats",
+ "xray-vfs",
+]
+
+[[package]]
+name = "xray-script"
+version = "0.1.0"
+dependencies = [
  "xray-core",
  "xray-formats",
  "xray-vfs",

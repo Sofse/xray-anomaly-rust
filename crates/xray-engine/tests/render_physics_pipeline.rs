@@ -645,6 +645,7 @@ fn test_full_dx12_7stage_render_graph_and_capsule_physics_loop() {
 
     // Ensure host ALifeManager entity was kept synced with capsule position
     let actor = runtime.alife.as_ref().unwrap().host_actor().unwrap();
-    assert!((actor.position[1] - 1.65).abs() < 0.05);
+    assert!((actor.position[1] - runtime.physics.feet_position[1]).abs() < 0.001);
+    assert!((actor.position[1] - 0.0).abs() < 0.05);
     assert!(AlifeManager::default().online_entity_count() == 0);
 }

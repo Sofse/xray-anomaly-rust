@@ -526,7 +526,7 @@ fn test_phase_c_inventory_pda_dialogue_and_audio_end_to_end() {
         section: "actor".to_string(),
         role: EntityRole::LocalHostActor,
         kind: ScopAlifeKind::Actor,
-        position: [0.0, 1.8, 0.0],
+        position: [0.0, 0.0, 0.0],
         angle: [0.0, 0.0, 0.0],
         velocity: [0.0; 3],
         health: 0.40,

@@ -981,7 +981,24 @@ pub fn classify_alife_section(object_id: u16, section: &str) -> ScopAlifeKind {
     {
         return ScopAlifeKind::SpaceRestrictor;
     }
-    if s.starts_with("wpn_") && !s.starts_with("wpn_addon_") {
+    // Anomaly item_weapon.script uses native CFoodItem entries for script optics.
+    if s.starts_with("wpn_sil_")
+        || matches!(
+            s.as_str(),
+            "1p29"
+                | "kobra"
+                | "ps01"
+                | "pso1m21"
+                | "acog"
+                | "eot"
+                | "ac10632"
+                | "ac11090"
+                | "c-more"
+        )
+    {
+        return ScopAlifeKind::InventoryItem;
+    }
+    if s == "pri_a17_gauss_rifle" || (s.starts_with("wpn_") && !s.starts_with("wpn_addon_")) {
         return ScopAlifeKind::Weapon;
     }
     if is_inventory_item_section(&s) {

@@ -1,0 +1,10 @@
+[package]
+name = "xray-script"
+version = "0.1.0"
+edition = "2024"
+build = "build.rs"
+
+[dependencies]
+xray-core = { path = "../xray-core" }
+xray-formats = { path = "../xray-formats" }
+xray-vfs = { path = "../xray-vfs" }

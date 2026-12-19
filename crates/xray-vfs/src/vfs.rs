@@ -118,8 +118,14 @@ pub fn normalize_virtual_prefix(raw: &str) -> Result<String, VfsError> {
     }
 }
 
+mod write;
+
 /// Thread-safe, priority-layered X-Ray Virtual File System.
 pub struct VirtualFileSystem {
+    // The logical destination exists even on installations with only archives.
+    game_root: Option<PathBuf>,
+    game_data: Option<PathBuf>,
+    app_data: Option<PathBuf>,
     /// Loose `gamedata/` directories searched in reverse order (last mounted wins).
     loose_dirs: Vec<PathBuf>,
     /// Mounted `.db`/`.xdb` archives searched in reverse order (last mounted wins).
@@ -135,6 +141,9 @@ impl Default for VirtualFileSystem {
 impl VirtualFileSystem {
     pub fn new() -> Self {
         Self {
+            game_root: None,
+            game_data: None,
+            app_data: None,
             loose_dirs: Vec::new(),
             archives: Vec::new(),
         }
@@ -146,6 +155,9 @@ impl VirtualFileSystem {
         let root = root_dir.as_ref();
         let mut vfs = Self::new();
 
+        vfs.game_root = Some(root.to_path_buf());
+        vfs.game_data = Some(root.join("gamedata"));
+        vfs.app_data = Some(root.join("appdata"));
         let mut db_paths = Vec::new();
         collect_archives_with_ext(root, "db", false, &mut db_paths)?;
         collect_archives_with_ext(&root.join("db"), "db", true, &mut db_paths)?;
@@ -177,9 +189,32 @@ impl VirtualFileSystem {
         Ok(vfs)
     }
 
+    /// Expand stock aliases without requiring the destination to exist on disk.
+    pub fn update_path(&self, alias: &str, suffix: &str) -> Option<String> {
+        let (root, prefix) = if alias.eq_ignore_ascii_case("$fs_root$") {
+            (self.game_root.as_ref()?, "")
+        } else if alias.eq_ignore_ascii_case("$app_data_root$") {
+            (self.app_data.as_ref()?, "")
+        } else {
+            let &(_, prefix) = ALIAS_MAP
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(alias))?;
+            (self.game_data.as_ref()?, prefix)
+        };
+        let base = root.to_str()?.trim_end_matches(['\\', '/']);
+        Some(format!("{base}\\{prefix}{suffix}").replace('/', "\\"))
+    }
+
     /// Mount a loose `gamedata/` directory. Loose mounts always override archives,
     /// and later loose mounts override earlier ones.
     pub fn mount_loose_dir(&mut self, dir: impl AsRef<Path>) {
+        self.game_data = Some(dir.as_ref().to_path_buf());
+        self.loose_dirs.push(dir.as_ref().to_path_buf());
+    }
+
+    /// Keep save/profile lookup priority without redirecting the game aliases.
+    pub fn mount_app_data_dir(&mut self, dir: impl AsRef<Path>) {
+        self.app_data = Some(dir.as_ref().to_path_buf());
         self.loose_dirs.push(dir.as_ref().to_path_buf());
     }
 
@@ -505,6 +540,21 @@ mod tests {
         let p = std::env::temp_dir().join(format!("xray_vfs_test_{}_{}_{}", std::process::id(), nanos, tag));
         std::fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    #[test]
+    fn stock_config_destination_does_not_require_a_loose_file() {
+        let root = temp_dir("alias");
+        let vfs = VirtualFileSystem::mount_game_root(&root).unwrap();
+        let base = vfs.update_path("$game_config$", "").unwrap();
+        assert!(base.ends_with("gamedata\\configs\\"));
+        assert_eq!(
+            vfs.update_path("$GAME_CONFIG$", "file.ltx").unwrap(),
+            format!("{base}file.ltx")
+        );
+        assert!(!root.join("gamedata").exists());
+        assert!(vfs.update_path("$unknown$", "").is_none());
+        std::fs::remove_dir(root).unwrap();
     }
 
     #[test]

@@ -1,6 +1,10 @@
-# X-Ray Monolith — Pure-Rust Standalone Engine
+# X-Ray Monolith — Rust engine for Anomaly
 
-A clean-room, pure-Rust reimplementation of the **X-Ray 1.6 / S.T.A.L.K.E.R. Anomaly (Monolith)** engine runtime (`crates/`), featuring a bindless **DirectX 12 (Shader Model 6.6)** 7-stage render graph, **pure-Rust Ogg Vorbis I / WASAPI 3D spatial audio**, native **3-tier P2P co-op multiplayer** (no third-party VPN drivers required), native VFS streaming of `.db*`/`.xdb*`/gamedata assets, first-person ballistic combat, interactive Inventory/PDA UI, and synchronized co-op level transitions.
+[Version française](README.fr.md) · [Changelog](CHANGELOG.md)
+
+A Rust port of the **X-Ray 1.6 / S.T.A.L.K.E.R. Anomaly (Monolith)** engine runtime (`crates/`), featuring a bindless **DirectX 12 (Shader Model 6.6)** 7-stage render graph, **pure-Rust Ogg Vorbis I / WASAPI 3D spatial audio**, native **3-tier P2P co-op multiplayer** (no third-party VPN drivers required), native VFS streaming of `.db*`/`.xdb*`/gamedata assets, first-person ballistic combat, interactive Inventory/PDA UI, and synchronized co-op level transitions.
+
+This development update targets a local Anomaly 1.5.2 installation. It adds an experimental Lua menu and New Game path, actor and item lifecycle support, paired quicksaves and cold restart, and data-driven weapon and HUD behavior. The [porting status](docs/PORTING_STATUS.md) records the scenarios exercised with installed game data.
 
 > For a deep dive into crate boundaries, the render graph pass order, and state machines, see the **[Architecture Guide](docs/ARCHITECTURE.md)**.
 
@@ -10,18 +14,19 @@ A clean-room, pure-Rust reimplementation of the **X-Ray 1.6 / S.T.A.L.K.E.R. Ano
 
 - [Workspace Architecture](#workspace-architecture)
 - [Prerequisites](#prerequisites)
-- [Single-Command Build & Verification](#single-command-build--verification)
+- [Build and verification](#build-and-verification)
 - [CLI Usage Guide](#cli-usage-guide)
 - [Controls](#controls)
 - [Native P2P Co-Op Multiplayer](#native-p2p-co-op-multiplayer)
 - [Visual & Audio Subsystems](#visual--audio-subsystems)
-- [Clean-Room Verification & Legacy Provenance](#clean-room-verification--legacy-provenance)
+- [Compatibility limits](#compatibility-limits)
+- [License and credits](#license-and-credits)
 
 ---
 
 ## Workspace Architecture
 
-All engine code resides in the Cargo workspace under [`crates/Cargo.toml`](crates/Cargo.toml):
+The Rust engine is organized as a Cargo workspace under [`crates/Cargo.toml`](crates/Cargo.toml):
 
 | Crate | Role |
 | --- | --- |
@@ -32,6 +37,7 @@ All engine code resides in the Cargo workspace under [`crates/Cargo.toml`](crate
 | [`xray-render-dx12`](crates/xray-render-dx12/Cargo.toml) | DirectX 12 SM 6.6 bindless renderer, DAG Render Graph barrier compiler, transient heap aliasing, 3-split CSM shadows, deferred MRT + SSFX volumetric lighting, filmic postprocessing, weather/particles/wallmarks, and `UiCanvas`. |
 | [`xray-net`](crates/xray-net/Cargo.toml) | Reliable UDP co-op protocol (`HostSession` / `ClientSession`), 32-bit ACK bitmask reliability, RFC 5389 STUN hole punching, XRRL fallback relay, and synchronous `LevelChangeNotice` handshakes. |
 | [`xray-audio`](crates/xray-audio/Cargo.toml) | Pure-Rust OggS + Vorbis I stream decoder, `xr_sound` metadata parser, `level.som` occlusion + 3D spatial attenuation/panning, 48 kHz software mixer, and Windows WASAPI backend with headless fallback. |
+| [`xray-script`](crates/xray-script/Cargo.toml) | LuaJIT and Luabind, VFS-backed Lua namespaces, native compatibility bindings, Lua UI, and writable INI views. |
 | [`xray-engine`](crates/xray-engine/Cargo.toml) | Standalone runtime & binary (`xray-engine.exe`) combining Win32 windowing, input, 60 Hz capsule/BVH physics, ALife & co-op sync, HUD weapons & ballistics, Inventory/PDA/Dialogue UI, dynamic level transitions, audio, and DX12 rendering. |
 
 ---
@@ -39,13 +45,13 @@ All engine code resides in the Cargo workspace under [`crates/Cargo.toml`](crate
 ## Prerequisites
 
 - **OS:** Windows 10 (1903+) / Windows 11 (x86_64) with DirectX 12 (Feature Level 12_0 / Shader Model 6.6 capable GPU) and WASAPI audio.
-- **Toolchain:** Rust stable with Edition 2024 support (Rust 1.85+; verified here with 1.98.0), the MSVC x64 linker and Windows SDK from Visual Studio Build Tools.
+- **Toolchain:** Rust stable for `x86_64-pc-windows-msvc`, Visual Studio Build Tools with the C++ x64 toolchain, and the Windows SDK. Verified with Cargo 1.100.0.
 - **Runtime shaders:** DirectX Shader Compiler (`dxc.exe` and its companion DLLs) from the Windows SDK, discoverable via `DXC_PATH` (full executable path), SDK locations, or `PATH`. Required for rendered execution; headless mode skips DX12.
-- **Game Assets (for live Zone play):** Standard S.T.A.L.K.E.R. Anomaly 1.5.x / Call of Pripyat `fsgame.ltx`, `db/` archives, and/or `gamedata/` directory. *(All workspace unit & integration tests synthesize self-contained in-memory/temp assets and require no external files to pass.)*
+- **Game data:** Use an existing Anomaly 1.5.2 installation for the original Lua menu, level play and stock-data tests. Point the engine at its `fsgame.ltx` to mount local archives and loose files.
 
 ---
 
-## Single-Command Build & Verification
+## Build and verification
 
 Build the optimized release executable (`crates/target/release/xray-engine.exe`, thin LTO, `opt-level = 3`):
 
@@ -61,12 +67,11 @@ Verify headless execution (60 frames):
 crates/target/release/xray-engine.exe --headless --max-frames 60
 ```
 
-Run the full workspace test suite & strict Clippy verification:
+Run the workspace checks from the repository root. Asset-dependent probes require `XRAY_ANOMALY_ROOT`, and some also require explicit selection of ignored tests.
 
 ```powershell
-cargo clippy --offline --locked --manifest-path crates/Cargo.toml -p xray-audio -p xray-engine -p xray-core -p xray-vfs -p xray-formats -p xray-net --all-targets --no-deps -- -D warnings
-cargo clippy --offline --locked --manifest-path crates/Cargo.toml -p xray-render-dx12 --lib --no-deps -- -D warnings
-cargo test --offline --locked --manifest-path crates/Cargo.toml
+cargo check --locked --manifest-path crates/Cargo.toml --workspace --all-targets
+cargo test --locked --manifest-path crates/Cargo.toml --workspace --no-fail-fast
 ```
 
 ---
@@ -89,6 +94,7 @@ OPTIONS:
   --height <px>         Window height (default: 720)
   --no-vsync            Disable VSync swapchain present
   --headless            Create hidden window without DX12 initialization
+  --original-menu       Run the experimental original Lua menu
   --max-frames <n>      Exit cleanly after rendering <n> frames
   -h, --help            Print help message
 ```
@@ -96,6 +102,9 @@ OPTIONS:
 ### Common Launch Examples
 
 ```powershell
+# Open the original Lua menu
+crates\target\release\xray-engine.exe -fsltx D:\Anomaly\fsgame.ltx --original-menu
+
 # Launch Cordon from an existing Anomaly installation
 crates\target\release\xray-engine.exe -fsltx D:\Anomaly\fsgame.ltx -level l01_escape
 
@@ -103,10 +112,10 @@ crates\target\release\xray-engine.exe -fsltx D:\Anomaly\fsgame.ltx -level l01_es
 crates\target\release\xray-engine.exe -fsltx D:\Anomaly\fsgame.ltx -level l01_escape -save quicksave --width 1920 --height 1080 --no-vsync
 
 # Host a 2+ player co-op session in Zaton on UDP port 5445
-crates\target\release\xray-engine.exe -fsltx D:\Anomaly\fsgame.ltx -level zaton --host 5445 --nickname Falcon
+crates\target\release\xray-engine.exe -fsltx D:\Anomaly\fsgame.ltx -level zaton --host 5445 --nickname Host
 
 # Join the current CLI host over IPv4
-crates\target\release\xray-engine.exe -fsltx D:\Anomaly\fsgame.ltx -level zaton -connect 192.168.1.42:5445 --nickname Honey
+crates\target\release\xray-engine.exe -fsltx D:\Anomaly\fsgame.ltx -level zaton -connect 192.168.1.42:5445 --nickname Guest
 ```
 
 ---
@@ -122,6 +131,8 @@ crates\target\release\xray-engine.exe -fsltx D:\Anomaly\fsgame.ltx -level zaton 
 | `Tab` or `I` | Toggle Inventory & Equipment Grid (drag-and-drop equip, right-click consumables) |
 | `P` | Toggle PDA (level minimap, co-op peer radar, active story quests) |
 | `E` | Interact (NPC/Trader dialogue, item pickup, confirm Level Transition) |
+| `Delete` | Drop the selected inventory item |
+| `F5` | Write the current world to `savedgames/quicksave.scop` under the configured appdata root, with the player inventory in the paired `.scoc` file |
 | `Esc` | Dismiss active modal / menu |
 
 ---
@@ -158,8 +169,13 @@ Co-op gameplay synchronization includes:
 
 ---
 
-## Clean-Room Verification & Legacy Provenance
+## Compatibility limits
 
-- The standalone dependency graph uses Rust workspace crates and Microsoft's `windows` crate family; `xray-core-ffi` is not an engine dependency. No `build.rs`, `.c`, or `.cpp` files were found under `crates/`. The repository still contains legacy C++ source outside that workspace.
-- These checks establish build/link separation, not clean-room provenance. Establishing independent authorship requires an auditable specification/source-access history; it cannot be inferred from Rust syntax or a successful build. Existing code and documentation reference canonical C++ behavior.
-- Runtime independence still includes Windows system DLLs and DXC for shader compilation; game assets are separate and are not bundled. See the [Phase E verification record](docs/PHASE_E_VERIFICATION.md) for the measured checks and packaging limits.
+- The original Lua menu and New Game path are experimental. Lua exports, menu screens, NPC simulation, and quest progression remain incomplete.
+- Weapon families, save/reload and level transitions have targeted coverage. Visual and audio parity, special weapon classes, and a complete solo playthrough remain open.
+
+## License and credits
+
+- The runtime uses Rust workspace crates and Microsoft's `windows` crate family. The `xray-script` crate builds the vendored LuaJIT, Luabind and selected Lua extensions together with a C/C++ compatibility layer. The Windows build requires Visual Studio C++ Build Tools. See [License.txt](License.txt) for GSC Game World's non-commercial redistribution terms and the [Lua runtime guide](docs/LUA_RUNTIME.md#source-provenance-and-notices) for native dependency credits.
+- The compatibility layer incorporates the calendar arithmetic from `src/xrGame/date_time.cpp` by Dmitriy Iassenev. Existing code and documentation reference canonical C++ behavior.
+- The runtime requires Windows system DLLs and uses DXC for shader compilation. The original Anomaly scripts and assets used by the port are loaded from a local installation. See the [Phase E verification record](docs/PHASE_E_VERIFICATION.md) for the earlier standalone build.

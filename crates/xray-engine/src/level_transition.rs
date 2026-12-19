@@ -24,6 +24,7 @@ use crate::ui_pause::layout::MenuArt;
 use crate::world_loader::{LevelLoadConfig, LoadedWorld, WorldLoader};
 use xray_audio::AudioManager;
 use xray_formats::scoc::ScocFile;
+use xray_formats::ai_graph::{INVALID_AI_VERTEX, INVALID_GAME_VERTEX};
 use xray_formats::scop::{ScopActorStats, ScopGraphAndQuests, ScopWeatherState};
 use xray_formats::spawns::{AlifeLevelChangerState, ServerShapeDef};
 use xray_formats::vfs_bridge::{
@@ -153,7 +154,10 @@ pub fn lookup_level_metadata(
 
     let mut title = default_title.to_string();
     if let Some(cfg) = game_levels
-        && let Some(entry) = cfg.levels.iter().find(|e| canonical_level_name(&e.name) == id)
+        && let Some(entry) = cfg
+            .levels
+            .iter()
+            .find(|e| canonical_level_name(&e.name) == id)
         && !entry.caption.trim().is_empty()
     {
         let clean = entry.caption.trim();
@@ -269,8 +273,8 @@ impl LevelChangerVolume {
             fallback_radius: radius.max(0.25),
             spawn_pos,
             spawn_angles,
-            next_graph_vertex: 0,
-            next_level_vertex: 0,
+            next_graph_vertex: INVALID_GAME_VERTEX,
+            next_level_vertex: INVALID_AI_VERTEX,
             silent_mode,
         }
     }
@@ -356,14 +360,11 @@ pub fn point_in_server_shape(point: [f32; 3], origin: [f32; 3], shape: &ServerSh
             }
             let inv_det = 1.0 / det;
 
-            let det_x = p[0] * (a11 * a22 - a12 * a21)
-                - a01 * (p[1] * a22 - a12 * p[2])
+            let det_x = p[0] * (a11 * a22 - a12 * a21) - a01 * (p[1] * a22 - a12 * p[2])
                 + a02 * (p[1] * a21 - a11 * p[2]);
-            let det_y = a00 * (p[1] * a22 - a12 * p[2])
-                - p[0] * (a10 * a22 - a12 * a20)
+            let det_y = a00 * (p[1] * a22 - a12 * p[2]) - p[0] * (a10 * a22 - a12 * a20)
                 + a02 * (a10 * p[2] - p[1] * a20);
-            let det_z = a00 * (a11 * p[2] - p[1] * a21)
-                - a01 * (a10 * p[2] - p[1] * a20)
+            let det_z = a00 * (a11 * p[2] - p[1] * a21) - a01 * (a10 * p[2] - p[1] * a20)
                 + p[0] * (a10 * a21 - a11 * a20);
 
             let u = det_x * inv_det;
@@ -391,14 +392,22 @@ pub struct TravelPrompt {
 }
 
 impl TravelPrompt {
-    fn read_dialog(&self, vfs: &VirtualFileSystem, size: [u32; 2], language: &str) -> Option<MessageBox> {
+    fn read_dialog(
+        &self,
+        vfs: &VirtualFileSystem,
+        size: [u32; 2],
+        language: &str,
+    ) -> Option<MessageBox> {
         let vp = UiViewport::new(size[0] as f32, size[1] as f32);
         let xml = load_ui_xml_for_viewport_from_vfs(vfs, "message_box.xml", &vp).ok()?;
         let table = load_localization_table_from_vfs(vfs, language).ok();
         let text = |key: &str, fallback: &str| {
-            table.as_ref().map(|table| table.translate(key))
+            table
+                .as_ref()
+                .map(|table| table.translate(key))
                 .filter(|value| *value != key && !value.is_empty())
-                .unwrap_or(fallback).to_owned()
+                .unwrap_or(fallback)
+                .to_owned()
         };
         let template = match (self.invitation.enabled, self.invitation.scripted) {
             (false, _) => "message_box_change_level_disabled",
@@ -409,7 +418,11 @@ impl TravelPrompt {
             let target = text(&self.invitation.hint, &format!("to {}", self.target_title));
             text("st_level_changer_descr", "Move %s?").replace("%s", &target)
         } else {
-            let fallback = if self.invitation.enabled { "Move to the next area?" } else { "This route is closed." };
+            let fallback = if self.invitation.enabled {
+                "Move to the next area?"
+            } else {
+                "This route is closed."
+            };
             text(&self.invitation.hint, fallback)
         };
         MessageBox::read(xml.navigate(template, 0)?, text, Some(message), "")
@@ -428,6 +441,7 @@ impl TravelPrompt {
 /// Persisted cross-level state snapshot held across `UnloadLevel -> LoadAssets`.
 #[derive(Debug, Clone)]
 struct CarriedWorldSnapshot {
+    alife: Option<AlifeManager>,
     scoc: ScocFile,
     actor_stats: ScopActorStats,
     quests: ScopGraphAndQuests,
@@ -462,8 +476,12 @@ pub struct ActiveTransition {
     pub peer_ready_received: bool,
     pub commit_sent: bool,
     pub commit_received: bool,
+    pub abort_requested: bool,
     pub elapsed_sec: f32,
     carried: Option<CarriedWorldSnapshot>,
+    source_world: Option<LoadedWorld>,
+    source_alife_backup: Option<AlifeManager>,
+    source_actor_transform: Option<([f32; 3], [f32; 3], f32, f32)>,
     staged_world: Option<LoadedWorld>,
     staged_alife: Option<AlifeManager>,
 }
@@ -494,13 +512,14 @@ impl TransitionUiLayout {
         let prompt_confirm_rect = [px + 16.0, py + ph - 44.0, btn_w, 30.0];
         let prompt_cancel_rect = [px + pw - 16.0 - btn_w, py + ph - 44.0, btn_w, 30.0];
 
-        let cw = (fw * 0.78).clamp(280.0, fw - 48.0);
-        let ch = (fh * 0.78).clamp(200.0, fh - 48.0);
+        // Small clients can leave less room than the preferred minimum.
+        let cw = (fw * 0.78).max(280.0).min(fw - 48.0);
+        let ch = (fh * 0.78).max(200.0).min(fh - 48.0);
         let cx = (fw - cw) * 0.5;
         let cy = (fh - ch) * 0.5;
         let loading_card_rect = [cx, cy, cw, ch];
 
-        let splash_h = (ch * 0.48).clamp(80.0, ch - 135.0);
+        let splash_h = (ch * 0.48).max(80.0).min(ch - 135.0);
         let loading_splash_rect = [cx + 20.0, cy + 56.0, cw - 40.0, splash_h];
 
         let bar_y = cy + ch - 46.0;
@@ -666,7 +685,12 @@ impl LevelTransitionManager {
         self.rejected_position = None;
         self.discover_authored_changers(world, alife, vfs);
         for manual in &self.manual_changers {
-            if manual.source_level == lvl && !self.changers.iter().any(|changer| changer.entity_id == manual.entity_id) {
+            if manual.source_level == lvl
+                && !self
+                    .changers
+                    .iter()
+                    .any(|changer| changer.entity_id == manual.entity_id)
+            {
                 self.changers.push(manual.clone());
             }
         }
@@ -742,7 +766,11 @@ impl LevelTransitionManager {
             spawn_angles: changer.spawn_angles,
             next_graph_vertex: changer.next_graph_vertex,
             next_level_vertex: changer.next_level_vertex,
-            invitation: self.invitations.get(&changer.entity_id).cloned().unwrap_or_default(),
+            invitation: self
+                .invitations
+                .get(&changer.entity_id)
+                .cloned()
+                .unwrap_or_default(),
         });
         None
     }
@@ -754,7 +782,11 @@ impl LevelTransitionManager {
         networked: bool,
         audio: Option<&mut AudioManager>,
     ) -> Option<LevelChangeNotice> {
-        if self.active_prompt.as_ref().is_some_and(|prompt| !prompt.invitation.enabled) {
+        if self
+            .active_prompt
+            .as_ref()
+            .is_some_and(|prompt| !prompt.invitation.enabled)
+        {
             return None;
         }
         let prompt = self.active_prompt.take()?;
@@ -797,7 +829,9 @@ impl LevelTransitionManager {
     }
 
     pub(crate) fn take_reject_position(&mut self) -> Option<([f32; 3], Option<[f32; 2]>)> {
-        self.rejected_position.take().map(|reject| (reject.feet, reject.pitch_yaw))
+        self.rejected_position
+            .take()
+            .map(|reject| (reject.feet, reject.pitch_yaw))
     }
 
     pub(crate) fn prepare_travel_dialog(
@@ -807,9 +841,13 @@ impl LevelTransitionManager {
         language: &str,
     ) {
         if let Some(prompt) = &self.active_prompt
-            && self.travel_dialog.as_ref().is_none_or(|(dialog_size, _)| *dialog_size != size)
+            && self
+                .travel_dialog
+                .as_ref()
+                .is_none_or(|(dialog_size, _)| *dialog_size != size)
         {
-            let dialog = vfs.and_then(|vfs| prompt.read_dialog(vfs, size, language))
+            let dialog = vfs
+                .and_then(|vfs| prompt.read_dialog(vfs, size, language))
                 .unwrap_or_else(|| prompt.fallback_dialog());
             self.travel_dialog = Some((size, dialog));
         }
@@ -853,8 +891,8 @@ impl LevelTransitionManager {
             &format!("{tgt}_start_actor"),
             spawn_pos,
             spawn_angles,
-            0,
-            0,
+            INVALID_GAME_VERTEX,
+            INVALID_AI_VERTEX,
             networked,
             true,
         )
@@ -909,8 +947,12 @@ impl LevelTransitionManager {
             peer_ready_received: false,
             commit_sent: false,
             commit_received: false,
+            abort_requested: false,
             elapsed_sec: 0.0,
             carried: None,
+            source_world: None,
+            source_alife_backup: None,
+            source_actor_transform: None,
             staged_world: None,
             staged_alife: None,
         };
@@ -956,7 +998,10 @@ impl LevelTransitionManager {
         }
         self.prepare_travel_dialog(None, [viewport_w, viewport_h], "eng");
         let vp = UiViewport::new(viewport_w as f32, viewport_h as f32);
-        let choice = self.travel_dialog.as_ref().and_then(|(_, dialog)| dialog.choice_at(vp, input.mouse_position()));
+        let choice = self
+            .travel_dialog
+            .as_ref()
+            .and_then(|(_, dialog)| dialog.choice_at(vp, input.mouse_position()));
         if input.is_mouse_just_pressed(MouseButton::Left) {
             self.pressed_travel_choice = choice;
         }
@@ -1006,11 +1051,12 @@ impl LevelTransitionManager {
                 }
             }
             LevelChangePhase::Abort => {
-                if let Some(active) = &self.active_transition
+                if let Some(active) = &mut self.active_transition
                     && active.transition_id == notice.transition_id
                 {
-                    self.active_transition = None;
-                    self.state = TransitionState::Idle;
+                    // Defer actual teardown to `step_transition` so source world, ALife,
+                    // actor transform, audio occlusion, and GPU state are rolled back cleanly.
+                    active.abort_requested = true;
                 }
             }
         }
@@ -1043,6 +1089,28 @@ impl LevelTransitionManager {
             self.state = TransitionState::Idle;
             return out;
         };
+        if active.abort_requested {
+            let msg = format!(
+                "level transition '{}' -> '{}' aborted by remote peer",
+                active.source_level, active.target_level
+            );
+            self.rollback_transition(
+                active,
+                msg,
+                vfs,
+                world,
+                alife,
+                renderer,
+                render_bridge,
+                camera,
+                physics,
+                audio,
+                false,
+                local_slot,
+                &mut out,
+            );
+            return out;
+        }
         active.elapsed_sec += dt.max(0.0);
 
         match self.state {
@@ -1056,40 +1124,47 @@ impl LevelTransitionManager {
                 actor_stats.position = active.spawn_pos;
                 actor_stats.angles = active.spawn_angles;
 
-                let (quests, weather_snapshot, game_time_ms, time_factor, normal_time_factor, peers) =
-                    if let Some(mgr) = alife.as_ref() {
-                        let mut q = mgr.graph_and_quests.clone();
-                        q.sync_registries();
-                        let weather_snap = world
-                            .as_ref()
-                            .map(|w| w.weather.to_scop_weather())
-                            .unwrap_or_else(|| mgr.weather_snapshot.clone());
-                        let peer_list: Vec<RemotePeerAvatar> =
-                            mgr.remote_peers.values().cloned().collect();
-                        (
-                            q,
-                            weather_snap,
-                            mgr.game_time_ms,
-                            mgr.time_factor,
-                            mgr.normal_time_factor,
-                            peer_list,
-                        )
-                    } else {
-                        let weather_snap = world
-                            .as_ref()
-                            .map(|w| w.weather.to_scop_weather())
-                            .unwrap_or_default();
-                        (
-                            ScopGraphAndQuests::default(),
-                            weather_snap,
-                            0,
-                            10.0,
-                            10.0,
-                            Vec::new(),
-                        )
-                    };
+                let (
+                    quests,
+                    weather_snapshot,
+                    game_time_ms,
+                    time_factor,
+                    normal_time_factor,
+                    peers,
+                ) = if let Some(mgr) = alife.as_ref() {
+                    let mut q = mgr.graph_and_quests.clone();
+                    q.sync_registries();
+                    let weather_snap = world
+                        .as_ref()
+                        .map(|w| w.weather.to_scop_weather())
+                        .unwrap_or_else(|| mgr.weather_snapshot.clone());
+                    let peer_list: Vec<RemotePeerAvatar> =
+                        mgr.remote_peers.values().cloned().collect();
+                    (
+                        q,
+                        weather_snap,
+                        mgr.game_time_ms,
+                        mgr.time_factor,
+                        mgr.normal_time_factor,
+                        peer_list,
+                    )
+                } else {
+                    let weather_snap = world
+                        .as_ref()
+                        .map(|w| w.weather.to_scop_weather())
+                        .unwrap_or_default();
+                    (
+                        ScopGraphAndQuests::default(),
+                        weather_snap,
+                        0,
+                        10.0,
+                        10.0,
+                        Vec::new(),
+                    )
+                };
 
                 active.carried = Some(CarriedWorldSnapshot {
+                    alife: None,
                     scoc: scoc_saved,
                     actor_stats,
                     quests,
@@ -1106,12 +1181,22 @@ impl LevelTransitionManager {
                 self.active_transition = Some(active);
             }
             TransitionState::UnloadLevel => {
-                *world = None;
-                *alife = None;
-                self.changers.clear();
-                if let Some(rb) = render_bridge.as_mut() {
-                    rb.invalidate_world();
+                if let Some(carried) = active.carried.as_mut() {
+                    if let Some(manager) = alife.as_ref() {
+                        carried.quests = manager.graph_and_quests.clone();
+                        carried.quests.sync_registries();
+                        carried.weather_snapshot = world.as_ref()
+                            .map(|w| w.weather.to_scop_weather())
+                            .unwrap_or_else(|| manager.weather_snapshot.clone());
+                        carried.game_time_ms = manager.game_time_ms;
+                        carried.time_factor = manager.time_factor;
+                        carried.normal_time_factor = manager.normal_time_factor;
+                        carried.remote_peers = manager.remote_peers.values().cloned().collect();
+                    }
+                    carried.alife = alife.take();
                 }
+                active.source_world = world.take();
+                self.changers.clear();
                 audio.set_occlusion_mesh(None);
                 audio.retain_alife_emitters(&BTreeSet::new());
 
@@ -1146,15 +1231,19 @@ impl LevelTransitionManager {
                                             transition_id: active.transition_id,
                                             sender_slot: local_slot,
                                             phase: LevelChangePhase::Abort,
-                                            source_level: active.source_level,
-                                            target_level: active.target_level,
-                                            target_point: active.target_point,
+                                            source_level: active.source_level.clone(),
+                                            target_level: active.target_level.clone(),
+                                            target_point: active.target_point.clone(),
                                             spawn_pos: active.spawn_pos,
                                             spawn_angles: active.spawn_angles,
                                             game_vertex_id: active.next_graph_vertex,
                                             level_vertex_id: active.next_level_vertex,
                                         });
                                     }
+                                    *world = active.source_world.take();
+                                    *alife = active.carried.as_mut().and_then(|carried| carried.alife.take());
+                                    audio.set_occlusion_mesh(world.as_ref().and_then(|w| w.sound_occlusion.clone()).map(Arc::new));
+                                    self.discover_changers_with_vfs(&active.source_level, world.as_ref(), alife.as_ref(), vfs);
                                     self.state = TransitionState::Idle;
                                     self.active_transition = None;
                                     return out;
@@ -1167,6 +1256,10 @@ impl LevelTransitionManager {
                             );
                             self.last_error = Some(msg.clone());
                             out.error = Some(msg);
+                            *world = active.source_world.take();
+                            *alife = active.carried.as_mut().and_then(|carried| carried.alife.take());
+                            audio.set_occlusion_mesh(world.as_ref().and_then(|w| w.sound_occlusion.clone()).map(Arc::new));
+                            self.discover_changers_with_vfs(&active.source_level, world.as_ref(), alife.as_ref(), vfs);
                             self.state = TransitionState::Idle;
                             self.active_transition = None;
                             return out;
@@ -1179,12 +1272,30 @@ impl LevelTransitionManager {
                     }
                     1 => {
                         let mut staged_world = active.staged_world.take();
-                        let mut new_mgr = AlifeManager::default();
+                        let source_alife = active
+                            .carried
+                            .as_mut()
+                            .and_then(|carried| carried.alife.take());
+                        if active.source_alife_backup.is_none() {
+                            active.source_alife_backup = source_alife.clone();
+                        }
+                        if active.source_actor_transform.is_none() {
+                            active.source_actor_transform = Some((
+                                physics.feet_position,
+                                physics.velocity,
+                                camera.pitch,
+                                camera.yaw,
+                            ));
+                        }
+                        let mut new_mgr = source_alife.unwrap_or_default();
                         new_mgr.level_name = active.target_level.clone();
                         if let Some(w) = staged_world.as_ref()
                             && let Some(spawn) = &w.level_spawn
                         {
                             new_mgr.seed_from_level_spawn(&active.target_level, spawn);
+                        }
+                        if let Some(world) = &staged_world {
+                            new_mgr.set_spatial_level(&world.level_dir, world.level_ai.is_some());
                         }
                         if let Some(carried) = active.carried.as_ref() {
                             new_mgr.graph_and_quests = carried.quests.clone();
@@ -1230,29 +1341,84 @@ impl LevelTransitionManager {
                         }
 
                         // Position host/local actor, camera, and capsule controller at target spawn
-                        camera.position = active.spawn_pos;
+                        physics.feet_position = active.spawn_pos;
+                        physics.velocity = [0.0; 3];
+                        camera.position = physics.eye_position();
                         camera.pitch = active.spawn_angles[0];
                         camera.yaw = active.spawn_angles[1];
-                        physics.sync_from_eye(camera.position);
                         new_mgr.set_host_camera_transform(
-                            camera.position,
+                            physics.feet_position,
                             camera.yaw,
                             camera.pitch,
                             [0.0; 3],
                         );
+                        // Direct travel has no changer vertices. Resolve both from
+                        // the destination graph, never from the previous level.
+                        let destination = if active.next_graph_vertex != INVALID_GAME_VERTEX
+                            && active.next_level_vertex != INVALID_AI_VERTEX
+                        {
+                            Some((active.next_graph_vertex, active.next_level_vertex))
+                        } else {
+                            staged_world.as_ref().and_then(|world| {
+                                let ai = world.level_ai.as_ref()?;
+                                let graph = new_mgr.game_graph()?;
+                                let level = graph.header.levels.iter()
+                                    .find(|level| level.name == active.target_level)?.id;
+                                let pos = physics.feet_position;
+                                let local = ai.find_vertex_by_position(pos).or_else(|| ai.nearest_vertex(pos))?;
+                                let (game, _) = graph.resolve_game_vertex_from_level(level, local)
+                                    .or_else(|| graph.nearest_vertex_on_level(level, pos))?;
+                                Some((game, local))
+                            })
+                        };
+                        if let Some((game, local)) = destination {
+                            new_mgr.move_actor_graph_vertex(game, local);
+                            new_mgr.level_name = active.target_level.clone();
+                        }
+                        if let Some(actor) = new_mgr.host_actor_id {
+                            new_mgr.reposition_server_items_for_parent(actor, physics.feet_position);
+                        }
+                        new_mgr.update_item_levels();
 
                         if let Some(w) = staged_world.as_ref() {
                             audio.set_occlusion_mesh(w.sound_occlusion.clone().map(Arc::new));
                         }
 
                         *world = staged_world;
-                        if let (Some(r), Some(rb), Some(w)) =
+                        let upload_ok = if let (Some(r), Some(rb), Some(w)) =
                             (renderer.as_mut(), render_bridge.as_mut(), world.as_mut())
                         {
+                            // Keep source GPU resources until the destination has loaded.
+                            // Preserve the configured model-cache cleanup on successful travel.
+                            rb.invalidate_world();
                             // Failed uploads must keep CPU geometry available for retry.
-                            if rb.sync_world(r, w, vfs).is_ok() {
-                                w.drop_cpu_geometry_after_gpu_upload();
+                            match rb.sync_world(r, w, vfs) {
+                                Ok(()) => {
+                                    w.drop_cpu_geometry_after_gpu_upload();
+                                    Ok(())
+                                }
+                                Err(err) => Err(format!("GPU upload failed for '{}': {err}", active.target_level)),
                             }
+                        } else {
+                            Ok(())
+                        };
+                        if let Err(msg) = upload_ok {
+                            self.rollback_transition(
+                                active,
+                                msg,
+                                vfs,
+                                world,
+                                alife,
+                                renderer,
+                                render_bridge,
+                                camera,
+                                physics,
+                                audio,
+                                has_connected_peer,
+                                local_slot,
+                                &mut out,
+                            );
+                            return out;
                         }
                         active.staged_alife = Some(new_mgr);
                         active.load_substep = 2;
@@ -1302,7 +1468,8 @@ impl LevelTransitionManager {
                 let synced = if !has_connected_peer {
                     true
                 } else if is_network_host {
-                    if active.peer_ready_received || active.elapsed_sec >= self.coop_sync_timeout_sec
+                    if active.peer_ready_received
+                        || active.elapsed_sec >= self.coop_sync_timeout_sec
                     {
                         if !active.commit_sent {
                             active.commit_sent = true;
@@ -1352,6 +1519,73 @@ impl LevelTransitionManager {
         out
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn rollback_transition(
+        &mut self,
+        mut active: ActiveTransition,
+        reason: String,
+        vfs: Option<&VirtualFileSystem>,
+        world: &mut Option<LoadedWorld>,
+        alife: &mut Option<AlifeManager>,
+        renderer: &mut Option<Dx12Renderer>,
+        render_bridge: &mut Option<RenderBridge>,
+        camera: &mut FirstPersonCamera,
+        physics: &mut StalkerController,
+        audio: &mut AudioManager,
+        emit_abort_notice: bool,
+        local_slot: u8,
+        out: &mut TransitionStepOutput,
+    ) {
+        self.last_error = Some(reason.clone());
+        out.error = Some(reason);
+        if emit_abort_notice {
+            out.outgoing_notices.push(LevelChangeNotice {
+                transition_id: active.transition_id,
+                sender_slot: local_slot,
+                phase: LevelChangePhase::Abort,
+                source_level: active.source_level.clone(),
+                target_level: active.target_level.clone(),
+                target_point: active.target_point.clone(),
+                spawn_pos: active.spawn_pos,
+                spawn_angles: active.spawn_angles,
+                game_vertex_id: active.next_graph_vertex,
+                level_vertex_id: active.next_level_vertex,
+            });
+        }
+        if let Some(source_world) = active.source_world.take() {
+            *world = Some(source_world);
+        }
+        if let Some(restored_alife) = active
+            .source_alife_backup
+            .take()
+            .or_else(|| active.carried.as_mut().and_then(|c| c.alife.take()))
+        {
+            *alife = Some(restored_alife);
+        }
+        if let Some((feet, vel, pitch, yaw)) = active.source_actor_transform.take() {
+            physics.feet_position = feet;
+            physics.velocity = vel;
+            camera.position = physics.eye_position();
+            camera.pitch = pitch;
+            camera.yaw = yaw;
+        }
+        if let (Some(r), Some(rb), Some(w)) =
+            (renderer.as_mut(), render_bridge.as_mut(), world.as_mut())
+        {
+            rb.invalidate_world();
+            let _ = rb.sync_world(r, w, vfs);
+        }
+        audio.set_occlusion_mesh(
+            world
+                .as_ref()
+                .and_then(|w| w.sound_occlusion.clone())
+                .map(Arc::new),
+        );
+        self.discover_changers_with_vfs(&active.source_level, world.as_ref(), alife.as_ref(), vfs);
+        self.state = TransitionState::Idle;
+        self.active_transition = None;
+    }
+
     /// Render the travel confirmation modal or multi-stage loading screen onto `UiCanvas`.
     pub fn render_ui(
         &self,
@@ -1397,10 +1631,7 @@ impl LevelTransitionManager {
             renderer.ui_fill_rect(layout.loading_splash_rect, [0.06, 0.08, 0.08, 0.96]);
             drawn += 1;
             let splash_tex = vfs.and_then(|vfs_ref| {
-                for cand in [
-                    active.intro_dds_vpath.as_str(),
-                    "textures\\ui\\ui_load.dds",
-                ] {
+                for cand in [active.intro_dds_vpath.as_str(), "textures\\ui\\ui_load.dds"] {
                     if let Some(existing) = renderer.get_texture(cand) {
                         return Some(existing.descriptor_index);
                     }
@@ -1428,7 +1659,12 @@ impl LevelTransitionManager {
                     [0.14, 0.21, 0.18, 0.85],
                 );
                 renderer.ui_fill_rect(
-                    [sr[0] + 6.0, sr[1] + sr[3] * 0.62, sr[2] - 12.0, sr[3] * 0.30],
+                    [
+                        sr[0] + 6.0,
+                        sr[1] + sr[3] * 0.62,
+                        sr[2] - 12.0,
+                        sr[3] * 0.30,
+                    ],
                     [0.24, 0.19, 0.12, 0.85],
                 );
                 drawn += 2;
@@ -1467,7 +1703,10 @@ impl LevelTransitionManager {
                 drawn += f.draw_text(
                     renderer,
                     &header,
-                    [layout.loading_card_rect[0] + 20.0, layout.loading_card_rect[1] + 12.0],
+                    [
+                        layout.loading_card_rect[0] + 20.0,
+                        layout.loading_card_rect[1] + 12.0,
+                    ],
                     18.0,
                     [0.95, 0.92, 0.80, 1.0],
                 );
@@ -1500,9 +1739,17 @@ impl LevelTransitionManager {
                 fallback = prompt.fallback_dialog();
                 &fallback
             };
-            drawn += dialog.draw(&mut MenuArt {
-                renderer, vfs, atlas, vp: UiViewport::new(fw, fh),
-            }, font, None, None);
+            drawn += dialog.draw(
+                &mut MenuArt {
+                    renderer,
+                    vfs,
+                    atlas,
+                    vp: UiViewport::new(fw, fh),
+                },
+                font,
+                None,
+                None,
+            );
         }
 
         drawn
@@ -1547,11 +1794,17 @@ mod tests {
         });
 
         // Outside all volumes
-        assert!(mgr.scan_player_triggers([0.0, 0.0, 0.0], 0, false).is_none());
+        assert!(
+            mgr.scan_player_triggers([0.0, 0.0, 0.0], 0, false)
+                .is_none()
+        );
         assert!(mgr.active_prompt.is_none());
 
         // Inside sphere volume -> prompts travel to Garbage
-        assert!(mgr.scan_player_triggers([13.0, 1.0, 241.0], 0, false).is_none());
+        assert!(
+            mgr.scan_player_triggers([13.0, 1.0, 241.0], 0, false)
+                .is_none()
+        );
         let prompt = mgr.active_prompt.as_ref().expect("expected travel prompt");
         assert_eq!(prompt.target_level, "l02_garbage");
         assert_eq!(prompt.target_title, "Garbage");
@@ -1563,13 +1816,25 @@ mod tests {
         mgr.scan_player_triggers([13.0, 1.0, 241.0], 0, false);
         assert!(mgr.active_prompt.is_some());
         mgr.cancel_prompt(None);
-        assert!(mgr.scan_player_triggers([13.0, 1.0, 241.0], 0, false).is_none());
+        assert!(
+            mgr.scan_player_triggers([13.0, 1.0, 241.0], 0, false)
+                .is_none()
+        );
         assert!(mgr.active_prompt.is_none());
 
         // Step outside then into box trigger -> prompts travel to Zaton
-        assert!(mgr.scan_player_triggers([0.0, 0.0, 0.0], 0, false).is_none());
-        assert!(mgr.scan_player_triggers([54.5, 2.5, -15.5], 0, false).is_none());
-        let zaton_prompt = mgr.active_prompt.as_ref().expect("expected Zaton box prompt");
+        assert!(
+            mgr.scan_player_triggers([0.0, 0.0, 0.0], 0, false)
+                .is_none()
+        );
+        assert!(
+            mgr.scan_player_triggers([54.5, 2.5, -15.5], 0, false)
+                .is_none()
+        );
+        let zaton_prompt = mgr
+            .active_prompt
+            .as_ref()
+            .expect("expected Zaton box prompt");
         assert_eq!(zaton_prompt.target_level, "zaton");
         assert_eq!(zaton_prompt.target_title, "Zaton");
 
@@ -1587,20 +1852,36 @@ mod tests {
         let mut mgr = LevelTransitionManager::new("l02_garbage");
         let spawn = [10.0, 2.0, 20.0];
         mgr.register_changer(LevelChangerVolume::spherical(
-            1, "Garbage route", "l02_garbage", "l01_escape", [0.0; 3],
-            2.0, spawn, [0.0; 3], false,
+            1,
+            "Garbage route",
+            "l02_garbage",
+            "l01_escape",
+            [0.0; 3],
+            2.0,
+            spawn,
+            [0.0; 3],
+            false,
         ));
-        mgr.invitations.insert(1, Invitation {
-            scripted: true,
-            reject: Some(RejectPosition { feet: [3.0, 0.0, 0.0], pitch_yaw: None }),
-            ..Invitation::default()
-        });
+        mgr.invitations.insert(
+            1,
+            Invitation {
+                scripted: true,
+                reject: Some(RejectPosition {
+                    feet: [3.0, 0.0, 0.0],
+                    pitch_yaw: None,
+                }),
+                ..Invitation::default()
+            },
+        );
 
         mgr.scan_player_triggers([0.0; 3], 0, false);
         assert_eq!(mgr.state, TransitionState::Idle);
         assert!(mgr.active_prompt.is_some());
         mgr.scan_player_triggers([5.0; 3], 0, false);
-        assert!(mgr.active_prompt.is_some(), "open dialog survives trigger scans");
+        assert!(
+            mgr.active_prompt.is_some(),
+            "open dialog survives trigger scans"
+        );
         mgr.cancel_prompt(None);
         assert_eq!(mgr.take_reject_position(), Some(([3.0, 0.0, 0.0], None)));
         mgr.advance_invitation_clock(6.0);
