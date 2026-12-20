@@ -2,6 +2,8 @@
 
 [Version française](README.fr.md) · [Changelog](CHANGELOG.md)
 
+The Rust ALife API can register a squad, bind living members and accept a destination through `order_squad_travel`. Online groups follow their commander. Offline groups move between vertices on one level of `game.graph`. A save retains the current position, destination and speed. Run `cargo test --manifest-path crates/Cargo.toml -p xray-engine --test world_alife_integration squad_lifecycle` for the synthetic two-member scenario. Automatic task selection by Anomaly scripts remains pending.
+
 A Rust port of the **X-Ray 1.6 / S.T.A.L.K.E.R. Anomaly (Monolith)** engine runtime (`crates/`), featuring a bindless **DirectX 12 (Shader Model 6.6)** 7-stage render graph, **pure-Rust Ogg Vorbis I / WASAPI 3D spatial audio**, native **3-tier P2P co-op multiplayer** (no third-party VPN drivers required), native VFS streaming of `.db*`/`.xdb*`/gamedata assets, first-person ballistic combat, interactive Inventory/PDA UI, and synchronized co-op level transitions.
 
 This development update targets a local Anomaly 1.5.2 installation. It adds an experimental Lua menu and New Game path, actor and item lifecycle support, paired quicksaves and cold restart, and data-driven weapon and HUD behavior. The [porting status](docs/PORTING_STATUS.md) records the scenarios exercised with installed game data.

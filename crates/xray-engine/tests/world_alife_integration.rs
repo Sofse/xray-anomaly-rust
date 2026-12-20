@@ -1006,3 +1006,133 @@ fn stock_new_game_creates_real_actor_and_pm_and_enters_cordon() {
     assert!(runtime.client_actor().is_none());
     assert!(runtime.alife.as_ref().unwrap().server_actor().is_none());
 }
+
+#[test]
+fn squad_lifecycle_travels_offline_and_resumes_after_restart() {
+    use xray_formats::ai_graph::{GameEdge, GameGraph, GameGraphHeader, GameLevelInfo, GameVertex};
+    let temp = make_temp_gamedata("squad");
+    fs::create_dir_all(temp.0.join("configs")).unwrap();
+    fs::write(
+        temp.0.join("configs/alife.ltx"),
+        "[alife]\nswitch_distance = 10\nswitch_factor = 0.2\n",
+    )
+    .unwrap();
+    let mut vfs = VirtualFileSystem::new();
+    vfs.mount_loose_dir(&temp.0);
+    let graph = GameGraph {
+        header: GameGraphHeader {
+            version: 8,
+            vertex_count: 3,
+            edge_count: 2,
+            death_point_count: 0,
+            guid: [0; 2],
+            levels: vec![GameLevelInfo {
+                name: "l01_escape".into(),
+                offset: [0.; 3],
+                id: 0,
+                section: "escape".into(),
+                guid: [0; 2],
+            }],
+        },
+        vertices: (0..3)
+            .map(|i| {
+                let point = [[0., 0., 0.], [4., 0., 0.], [4., 0., 6.]][i];
+                GameVertex {
+                    local_point: point,
+                    global_point: point,
+                    level_id: 0,
+                    level_vertex_id: 100 + i as u32,
+                    vertex_types: [0; 4],
+                    edge_offset: 126 + 6 * i as u32,
+                    point_offset: 0,
+                    neighbour_count: u8::from(i < 2),
+                    death_point_count: 0,
+                }
+            })
+            .collect(),
+        edges: vec![
+            GameEdge {
+                target_vertex_id: 1,
+                distance: 4.,
+            },
+            GameEdge {
+                target_vertex_id: 2,
+                distance: 6.,
+            },
+        ],
+        death_points: vec![],
+        cross_tables: vec![],
+    };
+    let (mut save, _) = build_sample_scop_and_scoc();
+    let mut second = save.entities[1].clone();
+    second.spawn.id = 2;
+    if let ScopAlifePayload::Stalker(s) = &mut second.payload {
+        s.human.monster.creature.base.alife.story_id = 99;
+    }
+    second.sync_state_payload();
+    save.entities.push(second);
+    let mut sim = AlifeManager::from_scop(&save);
+    sim.attach_game_graph(graph.clone());
+    sim.set_spatial_level("l01_escape", true);
+    sim.load_alife_time_config(&vfs);
+    for id in 0..=2 {
+        let entity = sim.entities.get_mut(&id).unwrap();
+        entity.position = [0.; 3];
+        entity.game_vertex_id = 0;
+        entity.level_vertex_id = 100;
+    }
+    let squad = sim
+        .register_scripted_squad("monolith_sim_squad_novice", [0.; 3], 100, 0)
+        .unwrap();
+    for id in [2, 1] {
+        sim.register_online_squad_member(squad, id).unwrap();
+    }
+    assert!(sim.register_online_squad_member(squad, 1).is_err());
+    sim.entities.get_mut(&2).unwrap().position = [20., 0., 0.];
+    sim.entities.get_mut(&0).unwrap().position = [32., 0., 0.];
+    sim.step(1.);
+    assert!(sim.entities[&squad].online);
+    assert_eq!(sim.entities[&squad].position, [0.; 3]);
+    assert!(sim.order_squad_travel(squad, 2, 2.));
+    assert!(!sim.order_squad_travel(squad, 8, 2.));
+    sim.entities.get_mut(&0).unwrap().position = [40., 0., 0.];
+    sim.step(3.);
+    assert!(sim.scheduled_objects().contains(&squad));
+    assert!(sim.graph_objects_on_level(0).unwrap().contains(&squad));
+    let snapshot = sim.export_to_scop(None);
+    let native = snapshot.to_anomaly_scop_bytes().unwrap();
+    let restored = AlifeManager::from_scop_bytes(&native).unwrap();
+    assert_eq!(restored.squad_destination(squad), Some(2));
+    assert!(!restored.entities[&squad].online);
+    assert_eq!(restored.entities[&1].position, [4., 0., 2.]);
+    let bytes = snapshot.to_bytes().unwrap();
+    let mut sim = AlifeManager::from_scop_bytes(&bytes).unwrap();
+    assert_eq!(sim.squad_destination(squad), Some(2));
+    for id in [squad, 1, 2] {
+        let entity = &sim.entities[&id];
+        assert!(!entity.online);
+        assert_eq!(entity.position, [4., 0., 2.]);
+        assert_eq!((entity.game_vertex_id, entity.level_vertex_id), (1, 101));
+    }
+    sim.attach_game_graph(graph);
+    sim.load_alife_time_config(&vfs);
+    sim.set_spatial_level("l01_escape", true);
+    sim.entities.get_mut(&0).unwrap().position = [14., 0., 6.];
+    sim.step(2.);
+    assert!(!sim.entities[&squad].online);
+    assert_eq!(sim.squad_destination(squad), None);
+    assert_eq!(sim.entities[&2].position, [4., 0., 6.]);
+    sim.entities.get_mut(&0).unwrap().position = [12., 0., 6.];
+    sim.step(1.);
+    assert!(!sim.scheduled_objects().contains(&squad));
+    for id in [squad, 1, 2] {
+        assert!(sim.entities[&id].online);
+    }
+    sim.remove_entity(1).unwrap();
+    sim.entities.get_mut(&2).unwrap().velocity = [1., 0., 0.];
+    sim.step(1.);
+    assert_eq!(sim.entities[&squad].position, [5., 0., 6.]);
+    sim.remove_entity(squad).unwrap();
+    assert!(sim.scheduled_objects().contains(&2));
+    assert!(sim.graph_objects_on_level(0).unwrap().contains(&2));
+}

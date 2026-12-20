@@ -1,0 +1,522 @@
+use super::*;
+use xray_formats::spawns::AlifeOnlineOfflineGroupState;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SquadRegistrationError {
+    InvalidGroup(u16),
+    InvalidMember(u16),
+    MemberAlreadyRegistered { member: u16, group: u16 },
+    DifferentLevel,
+}
+
+impl AlifeManager {
+    pub(crate) fn squad_state(entity: &LiveAlifeEntity) -> Option<&AlifeOnlineOfflineGroupState> {
+        match &entity.source_scop.as_ref()?.payload {
+            ScopAlifePayload::OnlineOfflineGroup(group) => Some(group),
+            _ => None,
+        }
+    }
+
+    pub fn register_scripted_squad(
+        &mut self,
+        section: &str,
+        position: [f32; 3],
+        level_vertex_id: u32,
+        game_vertex_id: u16,
+    ) -> Result<u16, ServerRegistrationError> {
+        let alife = AlifeObjectState {
+            game_vertex_id,
+            level_vertex_id,
+            distance: 0.,
+            direct_control: true,
+            flags: !(alife_object_flags::OFFLINE_NO_MOVE | alife_object_flags::USED_AI_LOCATIONS),
+            custom_data: String::new(),
+            story_id: INVALID_STORY_ID,
+            spawn_story_id: INVALID_STORY_ID,
+            subclass_payload: Vec::new(),
+        };
+        let payload = ScopAlifePayload::OnlineOfflineGroup(AlifeOnlineOfflineGroupState {
+            alife,
+            member_ids: Vec::new(),
+            trailing: Vec::new(),
+        });
+        let mut packet = ScopAlifeEntity::new(
+            INVALID_OBJECT_ID,
+            section,
+            section,
+            position,
+            [0.; 3],
+            payload,
+        );
+        packet.spawn.rp = u8::MAX;
+        let mut entity = LiveAlifeEntity::from_scop_entity(&packet);
+        entity.online = false;
+        // A decoded save can receive orders before the item registry is rebuilt.
+        if self.new_game_server_ids.is_none() && self.host_actor_id == Some(0) {
+            let mut ids = crate::server_ids::ServerIds::new();
+            for &id in self.entities.keys() {
+                ids.reserve(id)
+                    .map_err(ServerRegistrationError::IdAllocation)?;
+            }
+            self.new_game_server_ids = Some(ids);
+        }
+        let id = self.register_constructed_server_entity(entity)?;
+        let entity = self.entities.get_mut(&id).expect("new squad registered");
+        entity.name = format!("{section}{id:04}");
+        let packet = entity
+            .source_scop
+            .as_mut()
+            .expect("group packet constructed");
+        packet.spawn.id = id;
+        packet.spawn.name_replace.clone_from(&entity.name);
+        Ok(id)
+    }
+
+    /// Register a constructed creature in a constructed squad on the active level.
+    pub fn register_online_squad_member(
+        &mut self,
+        group_id: u16,
+        member_id: u16,
+    ) -> Result<(), SquadRegistrationError> {
+        let group = self
+            .entities
+            .get(&group_id)
+            .and_then(Self::squad_state)
+            .ok_or(SquadRegistrationError::InvalidGroup(group_id))?;
+        let member = self
+            .entities
+            .get(&member_id)
+            .filter(|entity| {
+                entity.online
+                    && entity.health > 0.
+                    && entity.parent_id == INVALID_OBJECT_ID
+                    && matches!(entity.role, EntityRole::Stalker | EntityRole::Mutant)
+            })
+            .ok_or(SquadRegistrationError::InvalidMember(member_id))?;
+        if let Some(owner) = self.entities.values().find(|entity| {
+            Self::squad_state(entity).is_some_and(|group| group.member_ids.contains(&member_id))
+        }) {
+            return Err(SquadRegistrationError::MemberAlreadyRegistered {
+                member: member_id,
+                group: owner.id,
+            });
+        }
+        let first = group.member_ids.is_empty();
+        if !self.entity_on_active_level(member)
+            || (!first
+                && (!self.entities[&group_id].online
+                    || !self.entity_on_active_level(&self.entities[&group_id])))
+        {
+            return Err(SquadRegistrationError::DifferentLevel);
+        }
+
+        let (position, gvid, lvid) = (
+            member.position,
+            member.game_vertex_id,
+            member.level_vertex_id,
+        );
+        let level = self
+            .active_level
+            .clone()
+            .expect("active member level checked");
+        let group = self.entities.get_mut(&group_id).unwrap();
+        let source = group.source_scop.as_mut().unwrap();
+        let ScopAlifePayload::OnlineOfflineGroup(state) = &mut source.payload else {
+            unreachable!()
+        };
+        state.member_ids.push(member_id);
+        if first {
+            group.online = true;
+            group.position = position;
+            group.game_vertex_id = gvid;
+            group.level_vertex_id = lvid;
+            state.alife.game_vertex_id = gvid;
+            state.alife.level_vertex_id = lvid;
+            state.alife.flags |= alife_object_flags::USED_AI_LOCATIONS;
+            source.spawn.position = position;
+            group.dirty_net_sync = true;
+            self.level_spawn_origins.insert(group_id, level);
+            self.scheduled_objects.remove(&group_id);
+            for entries in self.graph_objects.values_mut() {
+                entries.remove(&group_id);
+            }
+        }
+        source.sync_state_payload();
+        for level in self.graph_objects.values_mut() {
+            level.remove(&member_id);
+        }
+        self.scheduled_objects.remove(&member_id);
+        Ok(())
+    }
+
+    pub fn unregister_online_squad_member(
+        &mut self,
+        group_id: u16,
+        member_id: u16,
+    ) -> Result<(), SquadRegistrationError> {
+        let group = self
+            .entities
+            .get(&group_id)
+            .and_then(Self::squad_state)
+            .ok_or(SquadRegistrationError::InvalidGroup(group_id))?;
+        if !group.member_ids.contains(&member_id) {
+            return Err(SquadRegistrationError::InvalidMember(member_id));
+        }
+        self.unregister_squad_member(member_id);
+        Ok(())
+    }
+
+    pub(super) fn unregister_squad_member(&mut self, id: u16) {
+        if self.squad_sim.groups.is_empty() {
+            return;
+        }
+        let mut removed = false;
+        for group_id in self.squad_sim.groups.keys().copied().collect::<Vec<_>>() {
+            let Some(entity) = self.entities.get_mut(&group_id) else {
+                continue;
+            };
+            let Some(source) = entity.source_scop.as_mut() else {
+                continue;
+            };
+            let ScopAlifePayload::OnlineOfflineGroup(group) = &mut source.payload else {
+                continue;
+            };
+            let before = group.member_ids.len();
+            group.member_ids.retain(|member| *member != id);
+            if group.member_ids.len() == before {
+                continue;
+            }
+            removed = true;
+            if group.member_ids.is_empty() {
+                group.alife.flags &= !alife_object_flags::USED_AI_LOCATIONS;
+                entity.online = false;
+                self.squad_sim.groups.insert(entity.id, None);
+                self.scheduled_objects.remove(&entity.id);
+                for entries in self.graph_objects.values_mut() {
+                    entries.remove(&entity.id);
+                }
+            }
+            source.sync_state_payload();
+        }
+        if removed {
+            self.restore_independent_squad_member(id);
+        }
+    }
+
+    pub(super) fn restore_independent_squad_member(&mut self, id: u16) {
+        let Some(member) = self.entities.get(&id) else {
+            return;
+        };
+        if let Some((level, _)) = self.resolve_level_for_game_vertex(member.game_vertex_id) {
+            self.graph_objects.entry(level).or_default().insert(id);
+        }
+        self.scheduled_objects.insert(id);
+    }
+}
+
+// SWITCH_ONLINE is permission, not runtime state. Keep the latter and the
+// optional movement order in an extension, leaving native spawn flags intact.
+const SQUAD_CHUNK: u32 = u32::from_le_bytes(*b"SQD1");
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct SquadSimulation {
+    pub(super) groups: BTreeMap<u16, Option<Travel>>,
+    distances: Option<(f32, f32)>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct Travel {
+    goal: u16,
+    speed: f32,
+    // Reversed A* path. The current vertex is excluded.
+    remaining: Vec<u16>,
+}
+
+impl SquadSimulation {
+    pub(super) fn configure(&mut self, distance: Option<&str>, factor: Option<&str>) {
+        if let (Some(d), Some(f)) = (
+            distance.and_then(|s| s.parse::<f32>().ok()),
+            factor.and_then(|s| s.parse::<f32>().ok()),
+        ) && d.is_finite()
+            && d > 0.
+            && (0.0..1.0).contains(&f)
+        {
+            self.distances = Some((d * (1. - f), d * (1. + f)));
+        }
+    }
+}
+
+fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2])
+}
+
+impl AlifeManager {
+    pub(super) fn track_squad(&mut self, entity: &LiveAlifeEntity) {
+        if Self::squad_state(entity).is_some() {
+            self.squad_sim.groups.insert(entity.id, None);
+        } else {
+            self.squad_sim.groups.remove(&entity.id);
+        }
+    }
+
+    /// Assign a same-level game.graph destination in metres per simulation second.
+    /// A failed order leaves any existing route intact.
+    pub fn order_squad_travel(&mut self, id: u16, goal: u16, speed: f32) -> bool {
+        let Some(graph) = &self.game_graph else {
+            return false;
+        };
+        let Some(entity) = self.entities.get(&id) else {
+            return false;
+        };
+        if !speed.is_finite()
+            || speed <= 0.
+            || Self::squad_state(entity).is_none_or(|s| s.member_ids.is_empty())
+        {
+            return false;
+        }
+        let start = entity.game_vertex_id;
+        let Some((mut path, _)) = graph.find_game_path(start, goal) else {
+            return false;
+        };
+        let level = graph.vertices[start as usize].level_id;
+        if path.iter().any(|&v| {
+            let vertex = &graph.vertices[v as usize];
+            vertex.level_id != level || !vertex.local_point.iter().all(|n| n.is_finite())
+        }) {
+            return false;
+        }
+        path.reverse();
+        if path.len() > 1 {
+            path.pop();
+        }
+        self.squad_sim.groups.insert(
+            id,
+            Some(Travel {
+                goal,
+                speed,
+                remaining: path,
+            }),
+        );
+        true
+    }
+
+    pub fn squad_destination(&self, id: u16) -> Option<u16> {
+        Some(self.squad_sim.groups.get(&id)?.as_ref()?.goal)
+    }
+
+    pub(super) fn rebuild_squad_routes(&mut self) {
+        for id in self.squad_sim.groups.keys().copied().collect::<Vec<_>>() {
+            self.index_squad(id);
+            if let Some(order) = self.squad_sim.groups.get_mut(&id).unwrap().take() {
+                self.order_squad_travel(id, order.goal, order.speed);
+            }
+        }
+    }
+
+    fn index_squad(&mut self, id: u16) {
+        for entries in self.graph_objects.values_mut() {
+            entries.remove(&id);
+        }
+        self.scheduled_objects.remove(&id);
+        let group = &self.entities[&id];
+        if !group.online && Self::squad_state(group).is_some_and(|s| !s.member_ids.is_empty()) {
+            self.scheduled_objects.insert(id);
+            if let Some((level, _)) = self.resolve_level_for_game_vertex(group.game_vertex_id) {
+                self.graph_objects.entry(level).or_default().insert(id);
+            }
+        }
+    }
+
+    fn advance_squad(&mut self, id: u16, dt: f32) {
+        let Some(graph) = &self.game_graph else {
+            return;
+        };
+        let slot = self.squad_sim.groups.get_mut(&id).unwrap();
+        let Some(order) = slot else { return };
+        let mut budget = dt * order.speed;
+        let group = self.entities.get_mut(&id).unwrap();
+        while let Some(&next) = order.remaining.last() {
+            let vertex = &graph.vertices[next as usize];
+            let length = distance(group.position, vertex.local_point);
+            if length > budget {
+                for (p, target) in group.position.iter_mut().zip(vertex.local_point) {
+                    *p += (target - *p) * (budget / length);
+                }
+                break;
+            }
+            group.position = vertex.local_point;
+            group.game_vertex_id = next;
+            group.level_vertex_id = vertex.level_vertex_id;
+            budget -= length;
+            order.remaining.pop();
+        }
+        if order.remaining.is_empty() {
+            *slot = None;
+        }
+        group.dirty_net_sync = true;
+    }
+
+    pub(super) fn step_squads(&mut self, dt: f32) {
+        if self.squad_sim.groups.is_empty() {
+            return;
+        }
+        let actor = self.host_actor().map(|a| a.position);
+        for id in self.squad_sim.groups.keys().copied().collect::<Vec<_>>() {
+            let Some(state) = self.entities.get(&id).and_then(Self::squad_state) else {
+                continue;
+            };
+            let flags = state.alife.flags;
+            let mut members = state.member_ids.clone();
+            members.retain(|mid| {
+                if self.entities.get(mid).is_some_and(|m| {
+                    matches!(m.role, EntityRole::Stalker | EntityRole::Mutant)
+                        && m.health > 0.
+                        && m.parent_id == INVALID_OBJECT_ID
+                }) {
+                    true
+                } else {
+                    self.unregister_squad_member(*mid);
+                    false
+                }
+            });
+            let Some(&leader) = members.iter().min() else {
+                continue;
+            };
+            let was_online = self.entities[&id].online;
+            let mut online = was_online;
+            if let (Some(actor), Some((near, far))) = (actor, self.squad_sim.distances) {
+                let can_enter = flags & alife_object_flags::SWITCH_ONLINE != 0;
+                let can_leave = flags & alife_object_flags::SWITCH_OFFLINE != 0;
+                let close = members.iter().any(|mid| {
+                    let m = &self.entities[mid];
+                    self.entity_on_active_level(m)
+                        && distance(actor, m.position) <= if was_online { far } else { near }
+                });
+                online = if was_online {
+                    !can_leave || (can_enter && close)
+                } else {
+                    can_enter
+                        && (close
+                            || (!can_leave && self.entity_on_active_level(&self.entities[&leader])))
+                };
+            }
+            if was_online {
+                let m = &self.entities[&leader];
+                let location = (m.position, m.game_vertex_id, m.level_vertex_id);
+                let group = self.entities.get_mut(&id).unwrap();
+                group.dirty_net_sync |= group.position != location.0;
+                (group.position, group.game_vertex_id, group.level_vertex_id) = location;
+                if !online && let Some(order) = self.squad_sim.groups.get_mut(&id).unwrap().take() {
+                    self.order_squad_travel(id, order.goal, order.speed);
+                }
+            }
+            if online != was_online {
+                let group = self.entities.get_mut(&id).unwrap();
+                group.online = online;
+                group.dirty_net_sync = true;
+                self.index_squad(id);
+            }
+            if !online && flags & alife_object_flags::OFFLINE_NO_MOVE == 0 {
+                self.advance_squad(id, dt);
+            }
+            let g = &self.entities[&id];
+            let location = (g.position, g.game_vertex_id, g.level_vertex_id);
+            for mid in members {
+                let member = self.entities.get_mut(&mid).unwrap();
+                member.dirty_net_sync |= member.online != online;
+                member.online = online;
+                if !online {
+                    member.velocity = [0.; 3];
+                    let moved = member.position != location.0;
+                    member.dirty_net_sync |= moved;
+                    (
+                        member.position,
+                        member.game_vertex_id,
+                        member.level_vertex_id,
+                    ) = location;
+                    if moved && member.role == EntityRole::Stalker {
+                        self.reposition_server_items_for_parent(mid, location.0);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn squad_save_chunks(&self) -> Vec<(u32, Vec<u8>)> {
+        let mut chunks = self.extra_chunks.clone();
+        let mut bytes = Vec::new();
+        for (&id, order) in &self.squad_sim.groups {
+            bytes.extend(id.to_le_bytes());
+            bytes.push(self.entities[&id].online as u8);
+            bytes.extend(
+                order
+                    .as_ref()
+                    .map_or(INVALID_OBJECT_ID, |o| o.goal)
+                    .to_le_bytes(),
+            );
+            bytes.extend(order.as_ref().map_or(0., |o| o.speed).to_le_bytes());
+        }
+        if !bytes.is_empty() {
+            chunks.push((SQUAD_CHUNK, bytes));
+        }
+        chunks
+    }
+
+    pub(super) fn restore_squads(&mut self) {
+        self.extra_chunks.retain(|(tag, data)| {
+            if *tag != SQUAD_CHUNK {
+                return true;
+            }
+            for record in data.chunks_exact(9) {
+                let id = u16::from_le_bytes([record[0], record[1]]);
+                let Some(slot) = self.squad_sim.groups.get_mut(&id) else {
+                    continue;
+                };
+                self.entities.get_mut(&id).unwrap().online = record[2] == 1;
+                let goal = u16::from_le_bytes([record[3], record[4]]);
+                let speed = f32::from_le_bytes(record[5..9].try_into().unwrap());
+                if goal != INVALID_OBJECT_ID && speed.is_finite() && speed > 0. {
+                    *slot = Some(Travel {
+                        goal,
+                        speed,
+                        remaining: Vec::new(),
+                    });
+                }
+            }
+            false
+        });
+        let mut claimed = BTreeSet::new();
+        for id in self.squad_sim.groups.keys().copied().collect::<Vec<_>>() {
+            let group = &self.entities[&id];
+            let online = group.online;
+            let mut members = Self::squad_state(group).unwrap().member_ids.clone();
+            members.retain(|mid| {
+                let Some(m) = self.entities.get_mut(mid) else {
+                    return false;
+                };
+                if !matches!(m.role, EntityRole::Stalker | EntityRole::Mutant)
+                    || m.parent_id != INVALID_OBJECT_ID
+                    || !(m.health > 0.)
+                    || !claimed.insert(*mid)
+                {
+                    return false;
+                }
+                m.online = online;
+                true
+            });
+            let group = self.entities.get_mut(&id).unwrap();
+            let source = group.source_scop.as_mut().unwrap();
+            let ScopAlifePayload::OnlineOfflineGroup(state) = &mut source.payload else {
+                unreachable!()
+            };
+            state.member_ids = members;
+            if state.member_ids.is_empty() {
+                state.alife.flags &= !alife_object_flags::USED_AI_LOCATIONS;
+                group.online = false;
+                self.squad_sim.groups.insert(id, None);
+            }
+            source.sync_state_payload();
+            self.index_squad(id);
+        }
+    }
+}

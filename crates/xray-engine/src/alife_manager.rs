@@ -27,6 +27,8 @@ mod items;
 pub(crate) use items::{hand_grenade,throwable};
 mod npc_weapons;
 mod spatial;
+mod squads;
+pub use squads::SquadRegistrationError;
 pub use spatial::{RestrictionKind, SpatialZone};
 
 /// High-level simulation role of a live entity inside [`AlifeManager`].
@@ -197,8 +199,20 @@ impl LiveAlifeEntity {
                 s.creature.base.alife.game_vertex_id = self.game_vertex_id;
                 s.creature.base.alife.level_vertex_id = self.level_vertex_id;
             }
-            ScopAlifePayload::Stalker(s) => s.human.monster.creature.health = self.health,
-            ScopAlifePayload::Mutant(s) => s.monster.creature.health = self.health,
+            ScopAlifePayload::OnlineOfflineGroup(s) => {
+                s.alife.game_vertex_id = self.game_vertex_id;
+                s.alife.level_vertex_id = self.level_vertex_id;
+            }
+            ScopAlifePayload::Stalker(s) => {
+                s.human.monster.creature.health = self.health;
+                s.human.monster.creature.base.alife.game_vertex_id = self.game_vertex_id;
+                s.human.monster.creature.base.alife.level_vertex_id = self.level_vertex_id;
+            }
+            ScopAlifePayload::Mutant(s) => {
+                s.monster.creature.health = self.health;
+                s.monster.creature.base.alife.game_vertex_id = self.game_vertex_id;
+                s.monster.creature.base.alife.level_vertex_id = self.level_vertex_id;
+            }
             _ => {}
         }
         cloned.sync_state_payload();
@@ -254,6 +268,7 @@ pub struct AlifeManager {
     pub host_actor_id: Option<u16>,
     pub actor_stats: ScopActorStats,
     pub graph_and_quests: ScopGraphAndQuests,
+    squad_sim: squads::SquadSimulation,
     pub(crate) game_graph: Option<GameGraph>,
     new_game_spawns: Option<std::sync::Arc<xray_formats::spawns::AlifeSpawnArchive>>,
     new_game_spawn_roots: Vec<u16>,
@@ -291,6 +306,7 @@ impl Default for AlifeManager {
             host_actor_id: None,
             actor_stats: ScopActorStats::default(),
             graph_and_quests: ScopGraphAndQuests::default(),
+            squad_sim: Default::default(),
             game_graph: None,
             new_game_spawns: None,
             new_game_spawn_roots: Vec::new(),
@@ -341,6 +357,10 @@ impl AlifeManager {
         else {
             return;
         };
+        self.squad_sim.configure(
+            doc.read_str("alife", "switch_distance"),
+            doc.read_str("alife", "switch_factor"),
+        );
         if let Some(tf) = doc
             .read_str("alife", "time_factor")
             .and_then(|s| s.parse::<f32>().ok())
@@ -780,7 +800,7 @@ impl AlifeManager {
         self.new_game_server_ids = None;
         self.spawn_name = name.to_owned();
         self.spawn_guid = archive.header.guid;
-        self.game_graph = Some(archive.game_graph.clone());
+        self.attach_game_graph(archive.game_graph.clone());
         Ok(archive)
     }
 
@@ -898,6 +918,7 @@ impl AlifeManager {
             host_actor_id: None,
             actor_stats: scop.header.actor_stats.clone(),
             graph_and_quests: scop.graph_and_quests.clone(),
+            squad_sim: Default::default(),
             game_graph: None,
             new_game_spawns: None,
             new_game_spawn_roots: Vec::new(),
@@ -924,6 +945,7 @@ impl AlifeManager {
             mgr.insert_entity(live);
         }
 
+        mgr.restore_squads();
         mgr
     }
 
@@ -973,7 +995,19 @@ impl AlifeManager {
             self.level_id = Some(info.id);
             self.level_name = info.name.clone();
         }
+        if let Ok(doc) = xray_formats::vfs_bridge::load_ltx_tree_from_vfs(vfs, "configs/alife.ltx", &[]) {
+            self.squad_sim.configure(
+                doc.read_str("alife", "switch_distance"),
+                doc.read_str("alife", "switch_factor"),
+            );
+        }
+        self.attach_game_graph(graph);
+    }
+
+    /// Attach the matching spawn graph after loading a save and rebuild squad routes.
+    pub fn attach_game_graph(&mut self, graph: GameGraph) {
         self.game_graph = Some(graph);
+        self.rebuild_squad_routes();
     }
 
     /// Insert or replace an entity while maintaining `host_actor_id`, `story_id_index`, and `next_dynamic_id`.
@@ -996,6 +1030,7 @@ impl AlifeManager {
             self.next_dynamic_id = entity.id.saturating_add(1);
         }
         self.level_spawn_origins.remove(&entity.id);
+        self.track_squad(&entity);
         self.entities.insert(entity.id, entity);
     }
 
@@ -1013,6 +1048,18 @@ impl AlifeManager {
 
     fn remove_registry_entry(&mut self, id: u16) -> Option<LiveAlifeEntity> {
         let entity = self.entities.remove(&id)?;
+        self.scheduled_objects.remove(&id);
+        for entries in self.graph_objects.values_mut() {
+            entries.remove(&id);
+        }
+        if matches!(entity.role, EntityRole::Stalker | EntityRole::Mutant) {
+            self.unregister_squad_member(id);
+        } else if let Some(group) = Self::squad_state(&entity) {
+            self.squad_sim.groups.remove(&id);
+            for &member in &group.member_ids {
+                self.restore_independent_squad_member(member);
+            }
+        }
         self.npc_weapons
             .retain(|owner, active| *owner != id && active.id != id);
         self.level_spawn_origins.remove(&id);
@@ -1389,6 +1436,7 @@ impl AlifeManager {
                 self.reposition_server_items_for_parent(id, destination);
             }
         }
+        self.step_squads(fixed_dt);
     }
 
     /// Current calendar date/time derived from `game_time_ms`.
@@ -1509,7 +1557,7 @@ impl AlifeManager {
             entities: scop_entities,
             graph_and_quests: quests,
             weather: weather_state,
-            extra_chunks: self.extra_chunks.clone(),
+            extra_chunks: self.squad_save_chunks(),
         }
     }
 

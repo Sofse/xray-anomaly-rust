@@ -4,6 +4,8 @@
 
 ### Added
 
+- ALife squad registration, commander tracking, distance-based switching and same-level offline travel. The optional `SQD1` save chunk retains online state and travel orders across Rust restarts.
+
 - Windows MSVC `xray-script` crate integrating bundled LuaJIT 2.0.4, Luabind and selected Lua extensions with VFS-backed namespaces, UI bindings and INI persistence.
 - Experimental `--original-menu` path and Lua New Game integration with actor creation and an initial equipped weapon.
 - Server entity IDs and item lifecycle for pickup, drop, equipment and consumption. F5 writes paired `.scop` and `.scoc` files for cold restart.
