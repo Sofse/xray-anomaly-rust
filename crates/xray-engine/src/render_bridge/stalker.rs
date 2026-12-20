@@ -6,6 +6,7 @@ use xray_formats::{
     skinning::{BonePalette, SkinnedMeshPart, skin_ogf_hierarchy},
     vfs_bridge::load_omf_from_vfs,
 };
+use xray_script::WeaponPosture;
 
 struct Rig {
     model: OgfModel,
@@ -46,46 +47,62 @@ pub(crate) struct PoseCache {
 #[derive(PartialEq)]
 pub(crate) struct StalkerPose {
     pub surfaces: Vec<SkinnedMeshPart>,
-    pub held: Option<HeldWeapon>,
+    pub weapon: Option<WeaponModel>,
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) struct HeldWeapon {
+pub(crate) struct WeaponModel {
+    pub strapped: bool,
     pub visual: String,
     pub transform: XRayMatrix,
 }
 
 // CAI_Stalker::g_WeaponBones and CWeapon::UpdateXForm / UpdatePosition.
 // Keep the right axis unscaled by normalization, as in the original matrix.
-fn held_weapon(
+fn weapon_model(
+    strapped: bool,
     inventory: &InventoryManager,
     owner: &str,
     section: &str,
     skeleton: &xray_formats::ogf::OgfSkeleton,
     pose: &[XRayMatrix],
-) -> Option<HeldWeapon> {
+) -> Option<WeaponModel> {
     let cfg = inventory.item_settings.as_ref()?;
-    let bone = |key| pose.get(usize::from(skeleton.bone_id(cfg.read_str(owner, key)?)?));
-    let right = bone("weapon_bone0")?;
-    let target = bone(if cfg.read_i32(section, "hand_dependence", 0) == 1 {
-        "weapon_bone2"
+    let (source, origin, aim, orientation, position) = if strapped {
+        // CObjectHandler::weapon_bones uses the same second bone for both grips.
+        (
+            section,
+            "strap_bone0",
+            "strap_bone1",
+            "strap_orientation",
+            "strap_position",
+        )
     } else {
-        "weapon_bone1"
-    })?;
+        let aim = if cfg.read_i32(section, "hand_dependence", 0) == 1 {
+            "weapon_bone2"
+        } else {
+            "weapon_bone1"
+        };
+        (owner, "weapon_bone0", aim, "orientation", "position")
+    };
+    let bone = |key| pose.get(usize::from(skeleton.bone_id(cfg.read_str(source, key)?)?));
+    let right = bone(origin)?;
+    let target = bone(aim)?;
     let vector = |key| {
         let mut parts = cfg.read_str(section, key)?.split(',');
         let mut next = || parts.next()?.trim().parse::<f32>().ok();
         Some([next()?, next()?, next()?])
     };
-    let [h, p, b] = vector("orientation")?.map(f32::to_radians);
+    let [h, p, b] = vector(orientation)?.map(f32::to_radians);
     let mut offset = xray_formats::ogf::matrix_set_hpb(h, p, b);
-    offset[3][..3].copy_from_slice(&vector("position")?);
+    offset[3][..3].copy_from_slice(&vector(position)?);
     let transform = matrix_mul_43(&grip(right, target)?, &offset);
     transform
         .iter()
         .flatten()
         .all(|x| x.is_finite())
-        .then_some(HeldWeapon {
+        .then_some(WeaponModel {
+            strapped,
             visual: inventory.world_visual_for_section(section)?.to_owned(),
             transform,
         })
@@ -105,6 +122,19 @@ fn grip(right: &XRayMatrix, target: &XRayMatrix) -> Option<XRayMatrix> {
     Some([axis(r), axis(n), axis(d), right[3]])
 }
 
+// CObjectHandlerPlanner::set_goal falls back to ordinary idle for a
+// firearm without the four strap fields checked by CWeapon::reload.
+fn can_strap(cfg: &xray_core::ltx_loader::OwnedLtxDocument, section: &str) -> bool {
+    [
+        "strap_bone0",
+        "strap_bone1",
+        "strap_position",
+        "strap_orientation",
+    ]
+    .iter()
+    .all(|key| cfg.read_str(section, key).is_some_and(|s| !s.is_empty()))
+}
+
 impl PoseCache {
     pub(crate) fn pose(
         &mut self,
@@ -114,7 +144,7 @@ impl PoseCache {
         inventory: &InventoryManager,
         now: f32,
     ) -> Option<StalkerPose> {
-        let (walking, ready) = alife.stalker_gait(id)?;
+        let (walking, posture) = alife.stalker_gait(id)?;
         let visual = alife.entity(id)?.visual_name.as_deref()?;
         let rig = self
             .rigs
@@ -126,7 +156,7 @@ impl PoseCache {
             .entry(rig.reference.clone())
             .or_insert_with(|| load_omf_from_vfs(vfs, &rig.reference).ok())
             .as_ref()?;
-        let weapon = if ready {
+        let weapon = if posture != WeaponPosture::Hidden {
             let equipped = alife.npc_weapon(id);
             alife
                 .server_items()
@@ -141,16 +171,16 @@ impl PoseCache {
         } else {
             None
         };
+        let strapped = posture == WeaponPosture::Strapped
+            && weapon
+                .zip(inventory.item_settings.as_ref())
+                .is_some_and(|(item, cfg)| can_strap(cfg, &item.section));
         let slot = weapon
-            .and_then(|item| {
-                Some(
-                    inventory
-                        .item_settings
-                        .as_ref()?
-                        .read_i32(&item.section, "animation_slot", 0),
-                )
-            })
-            .unwrap_or(0);
+            .zip(inventory.item_settings.as_ref())
+            .filter(|_| !strapped)
+            .map_or(0, |(item, cfg)| {
+                cfg.read_i32(&item.section, "animation_slot", 0)
+            });
         let (legs, action) = if walking {
             ("norm_walk_fwd_1", "walk")
         } else {
@@ -166,8 +196,9 @@ impl PoseCache {
             .evaluate_partition_cycles(rig.model.skeleton.as_ref()?, &cycles, now)
             .ok()?;
         let palette = BonePalette::from_model_transforms_with_bind(&rig.bind, &pose).ok()?;
-        let held = weapon.and_then(|item| {
-            held_weapon(
+        let weapon = weapon.and_then(|item| {
+            weapon_model(
+                strapped,
                 inventory,
                 &alife.entity(id)?.section,
                 &item.section,
@@ -177,7 +208,7 @@ impl PoseCache {
         });
         Some(StalkerPose {
             surfaces: skin_ogf_hierarchy(&rig.model, &palette).ok()?,
-            held,
+            weapon,
         })
     }
 }
@@ -185,6 +216,31 @@ impl PoseCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strap_requires_both_bones_and_both_offsets() {
+        use xray_core::ltx_loader::{LoadedLtxSource, OwnedLtxDocument};
+        let keys = [
+            "strap_bone0",
+            "strap_bone1",
+            "strap_position",
+            "strap_orientation",
+        ];
+        for missing in 0..=keys.len() {
+            let mut text = String::from("[test]\n");
+            for (i, key) in keys.iter().enumerate() {
+                if i != missing {
+                    text.push_str(&format!("{key} = value\n"));
+                }
+            }
+            let cfg = OwnedLtxDocument::from_sources(&[LoadedLtxSource {
+                virtual_path: "test.ltx".into(),
+                depth: 0,
+                text,
+            }]);
+            assert_eq!(can_strap(&cfg, "test"), missing == keys.len());
+        }
+    }
 
     #[test]
     fn grip_tracks_hand_and_transforms_the_local_offset() {

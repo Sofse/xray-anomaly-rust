@@ -170,6 +170,7 @@ pub struct FrameRenderStats {
     pub gbuffer_dynamic_draws: u32,
     pub gbuffer_animated_draws: u32,
     pub gbuffer_held_weapon_draws: u32,
+    pub gbuffer_strapped_weapon_draws: u32,
     pub csm_cascade_draws: [u32; 3],
     pub combine_light_count: u32,
     pub combine_csm_active: bool,
@@ -230,7 +231,7 @@ struct GpuOgfSubMesh {
 struct DynamicDrawInstance {
     submeshes: Arc<[GpuOgfSubMesh]>,
     animated: bool,
-    held_weapon: bool,
+    weapon_posture: Option<xray_script::WeaponPosture>,
     transform_index: u32,
     transform: [[f32; 4]; 4],
     visibility: DynamicVisibility,
@@ -1217,11 +1218,11 @@ impl RenderBridge {
                 continue;
             }
             let mut animated = false;
-            let mut held = None;
+            let mut attachment = None;
             let surfaces = if ent.role == EntityRole::Stalker {
                 vfs.and_then(|fs| self.stalkers.pose(fs, alife, ent.id, inventory?, elapsed_sec))
                     .map(|pose| {
-                        held = pose.held;
+                        attachment = pose.weapon;
                         pose.surfaces
                     })
             } else {
@@ -1240,19 +1241,23 @@ impl RenderBridge {
             draws.push(DynamicDrawInstance {
                 submeshes,
                 animated,
-                held_weapon: false,
+                weapon_posture: None,
                 transform_index: tf_idx,
                 transform: xf,
                 visibility,
             });
-            if animated && let Some(weapon) = held {
+            if animated && let Some(weapon) = attachment {
                 let submeshes = self.ensure_dynamic_ogf_cached(renderer, vfs, &weapon.visual, world, false)?;
                 if !submeshes.is_empty() {
                     let transform = matrix_mul_43(&xf, &weapon.transform);
                     draws.push(DynamicDrawInstance {
                         submeshes,
                         animated: false,
-                        held_weapon: true,
+                        weapon_posture: Some(if weapon.strapped {
+                            xray_script::WeaponPosture::Strapped
+                        } else {
+                            xray_script::WeaponPosture::InHand
+                        }),
                         transform_index: matrices.len() as u32,
                         transform,
                         visibility,
@@ -1280,7 +1285,7 @@ impl RenderBridge {
             draws.push(DynamicDrawInstance {
                 submeshes,
                 animated: false,
-                held_weapon: false,
+                weapon_posture: None,
                 transform_index: tf_idx,
                 transform: xf,
                 visibility,
@@ -2236,7 +2241,11 @@ impl RenderBridge {
                 )?;
                 stats.gbuffer_dynamic_draws += 1;
                 stats.gbuffer_animated_draws += u32::from(inst.animated);
-                stats.gbuffer_held_weapon_draws += u32::from(inst.held_weapon);
+                match inst.weapon_posture {
+                    Some(xray_script::WeaponPosture::InHand) => stats.gbuffer_held_weapon_draws += 1,
+                    Some(xray_script::WeaponPosture::Strapped) => stats.gbuffer_strapped_weapon_draws += 1,
+                    _ => {}
+                }
             }
         }
         if self.config.render_details

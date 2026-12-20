@@ -1,6 +1,13 @@
 use super::*;
 use std::fmt::Write;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WeaponPosture {
+    InHand,
+    Strapped,
+    Hidden,
+}
+
 impl ScriptEngine {
     pub fn bind_stalker_profile(
         &mut self,
@@ -102,7 +109,7 @@ impl ScriptEngine {
         smart: u16,
         id: u16,
         saved: Option<usize>,
-    ) -> Result<Option<(String, usize, Option<bool>)>, ScriptError> {
+    ) -> Result<Option<(String, usize, Option<WeaponPosture>)>, ScriptError> {
         let index = saved.map_or_else(|| "nil".into(), |n| n.to_string());
         let row = self.planning_result(&format!(
             "debug.getregistry()['xray.alife.planning'].post_look({smart},{id},{index})"
@@ -119,13 +126,14 @@ impl ScriptEngine {
             .next()
             .and_then(|n| n.parse().ok())
             .ok_or_else(error)?;
-        let ready = match fields.next() {
-            Some("ready") => Some(true),
-            Some("relaxed") => Some(false),
+        let posture = match fields.next() {
+            Some("unstrapped") => Some(WeaponPosture::InHand),
+            Some("strapped") => Some(WeaponPosture::Strapped),
+            Some("none") => Some(WeaponPosture::Hidden),
             _ => None,
         };
         let path = fields.next().ok_or_else(error)?;
-        Ok(Some((path.into(), index, ready)))
+        Ok(Some((path.into(), index, posture)))
     }
 
     pub fn local_job(

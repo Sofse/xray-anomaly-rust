@@ -133,7 +133,9 @@ function bridge.post_look(smart,id,saved)
         local def=state_lib and state_lib.states[state]
         local posture="other"
         if def and def.mental==anim.free and def.bodystate==move.standing and def.movement==move.stand then
-            posture=def.weapon=="unstrapped" and "ready" or "relaxed"
+            if def.weapon=="unstrapped" or def.weapon=="strapped" or def.weapon=="none" then
+                posture=def.weapon
+            end
         end
         registry["xray.alife.result"]=index.." "..posture.." "..name
     end

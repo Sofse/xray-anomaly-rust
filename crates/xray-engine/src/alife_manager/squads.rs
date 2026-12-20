@@ -522,7 +522,7 @@ impl AlifeManager {
                                 section: section.to_string(),
                                 path: path.to_string(),
                                 look,
-                                unstrapped: None,
+                                posture: None,
                             },
                         );
                     }

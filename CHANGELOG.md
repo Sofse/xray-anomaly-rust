@@ -4,6 +4,9 @@
 
 ### Added
 
+- At fixed posts, Lua can also tell the guard to sling a compatible weapon or leave it out of view.
+- À un poste fixe, Lua peut aussi demander au garde de porter une arme compatible en bandoulière ou de garder les mains libres sans afficher d’arme.
+
 - When a stalker carries a weapon in hand, its world model follows the animated hand bones while walking or standing guard.
 - Quand un stalker tient son arme en main, le modèle de l’arme suit les os animés pendant la marche et la garde.
 

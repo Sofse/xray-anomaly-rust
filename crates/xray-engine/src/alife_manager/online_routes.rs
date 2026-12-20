@@ -204,8 +204,8 @@ impl Route {
 }
 
 impl AlifeManager {
-    /// (walking, weapon unstrapped) for free movement outside combat.
-    pub(crate) fn stalker_gait(&self, id: u16) -> Option<(bool, bool)> {
+    /// (walking, weapon posture) for free movement outside combat.
+    pub(crate) fn stalker_gait(&self, id: u16) -> Option<(bool, xray_script::WeaponPosture)> {
         let member = self.entity(id)?;
         if member.role != EntityRole::Stalker
             || !member.online
@@ -218,10 +218,10 @@ impl AlifeManager {
             return None;
         }
         if self.online_routes.walking(id) {
-            return Some((true, true));
+            return Some((true, xray_script::WeaponPosture::InHand));
         }
         let job = self.local_jobs.get(&id)?;
-        Some((false, job.unstrapped?))
+        Some((false, job.posture?))
     }
 
     /// Advance active online orders after ALife has decided online/offline
@@ -706,7 +706,7 @@ mod tests {
                 path: path.into(),
                 point: 0,
                 look: None,
-                unstrapped: None,
+                posture: None,
             },
         );
         for _ in 0..400 {

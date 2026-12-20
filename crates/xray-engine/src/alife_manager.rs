@@ -42,7 +42,7 @@ pub(crate) struct LocalJob {
     pub point: usize,
     pub look: Option<(String, usize)>,
     // Recomputed from the active Lua section and the saved look point.
-    pub unstrapped: Option<bool>,
+    pub posture: Option<xray_script::WeaponPosture>,
 }
 pub use squads::SquadRegistrationError;
 pub use spatial::{RestrictionKind, SpatialZone};

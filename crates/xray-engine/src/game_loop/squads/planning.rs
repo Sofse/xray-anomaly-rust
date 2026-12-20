@@ -188,7 +188,7 @@ impl EngineRuntime {
                     .and_then(|j| j.look.as_ref())
                     .map(|(_, n)| *n);
                 let pose = self.scripts.post_look(smart, id, saved)?;
-                let unstrapped = pose.as_ref().and_then(|p| p.2);
+                let posture = pose.as_ref().and_then(|p| p.2);
                 let look = pose.map(|(name, index, _)| (name, index));
                 sim.local_jobs.insert(
                     id,
@@ -198,7 +198,7 @@ impl EngineRuntime {
                         path,
                         point,
                         look,
-                        unstrapped,
+                        posture,
                     },
                 );
             } else {
@@ -625,27 +625,39 @@ mod tests {
         assert_eq!(unique.len(), members.len());
         let (&guard, job) = jobs.iter().find(|(_, j)| !j.path.is_empty()).unwrap();
         let post = sim.patrol_paths[&job.path].points[job.point].clone();
-        assert_eq!(job.unstrapped, Some(true));
-        assert!(jobs.values().any(|j| j.unstrapped == Some(false)));
+        use xray_script::WeaponPosture::*;
+        assert_eq!(job.posture, Some(InHand));
+        let (&second, second_job) = jobs
+            .iter()
+            .find(|(_, j)| j.posture == Some(Strapped))
+            .unwrap();
+        let other_post = sim.patrol_paths[&second_job.path].points[second_job.point].clone();
         let start = sim.entities[&guard].position;
         let ai = rt.world.as_ref().unwrap().level_ai.as_ref().unwrap();
         let mut poses = crate::render_bridge::stalker::PoseCache::default();
         sim.step_online_squads(0.1, ai);
-        assert_eq!(sim.stalker_gait(guard), Some((true, true)));
+        assert_eq!(sim.stalker_gait(guard), Some((true, InHand)));
         let walk = poses
             .pose(&vfs, sim, guard, &rt.inventory, 0.1)
             .expect("walking pose");
         assert!(walk.surfaces.iter().any(|mesh| !mesh.indices.is_empty()));
+        let carried = poses
+            .pose(&vfs, sim, second, &rt.inventory, 0.1)
+            .unwrap()
+            .weapon
+            .unwrap();
+        assert!(!carried.strapped);
         for _ in 0..1200 {
             sim.step_online_squads(0.1, ai);
             if sim.entities[&guard].level_vertex_id == post.level_vertex_id
                 && sim.entities[&guard].position == post.pos
+                && sim.entities[&second].position == other_post.pos
             {
                 break;
             }
         }
         sim.step_online_squads(0.1, ai);
-        assert_eq!(sim.stalker_gait(guard), Some((false, true)));
+        assert_eq!(sim.stalker_gait(guard), Some((false, InHand)));
         let idle = poses
             .pose(&vfs, sim, guard, &rt.inventory, 0.1)
             .expect("guard pose");
@@ -657,14 +669,29 @@ mod tests {
                 .flat_map(|mesh| &mesh.vertices)
                 .all(|v| v.position.iter().all(|x| x.is_finite()))
         );
-        let held = idle.held.as_ref().expect("ready guard weapon");
+        let held = idle.weapon.as_ref().expect("ready guard weapon");
         eprintln!("Guard weapon {held:?}");
-        assert_ne!(held.transform, later.held.as_ref().unwrap().transform);
+        assert_ne!(held.transform, later.weapon.as_ref().unwrap().transform);
         assert!(
             sim.server_items()
                 .values()
                 .any(|item| item.parent_id == guard
                     && rt.inventory.world_visual_for_section(&item.section) == Some(&held.visual))
+        );
+        assert!(!held.strapped);
+        assert_eq!(sim.entities[&second].position, other_post.pos);
+        assert_eq!(sim.stalker_gait(second), Some((false, Strapped)));
+        let relaxed = poses.pose(&vfs, sim, second, &rt.inventory, 0.1).unwrap();
+        eprintln!("Second guard {:?}", relaxed.weapon);
+        let slung = relaxed.weapon.as_ref().unwrap();
+        assert!(slung.strapped);
+        assert_eq!(slung.visual, carried.visual);
+        assert_ne!(slung.transform, carried.transform);
+        assert!(
+            sim.server_items()
+                .values()
+                .any(|item| item.parent_id == second
+                    && rt.inventory.world_visual_for_section(&item.section) == Some(&slung.visual))
         );
         let resident = &sim.entities[&guard];
         eprintln!(
@@ -689,6 +716,12 @@ mod tests {
             .pose(&vfs, rt.alife.as_ref().unwrap(), guard, &rt.inventory, 0.1)
             .unwrap();
         assert!(restored == idle);
+        assert!(
+            poses
+                .pose(&vfs, rt.alife.as_ref().unwrap(), second, &rt.inventory, 0.1)
+                .unwrap()
+                == relaxed
+        );
         if std::env::var_os("XRAY_GUARD_DX12").is_some() {
             let [x, y, z] = post.pos;
             rt.camera.position = [x, y + 1.1, z - 3.];
@@ -712,6 +745,17 @@ mod tests {
                 .gbuffer_held_weapon_draws;
             eprintln!("Restored held weapon DX12 draws {held}");
             assert!(held > 0);
+            let [x, y, z] = other_post.pos;
+            rt.camera.position = [x, y + 1.1, z - 3.];
+            rt.render_world_frame(0.016).unwrap();
+            let count = rt
+                .render_bridge
+                .as_ref()
+                .unwrap()
+                .last_stats
+                .gbuffer_strapped_weapon_draws;
+            eprintln!("Restored strapped DX12 draws {count}");
+            assert!(count > 0);
         }
         rt.execute_script(format!("assert(alife_object({id}).current_action==1); SIMBOARD.smarts[{target}].smrt.locked=true").as_bytes(),"@change_task.script").unwrap();
         rt.cancel_cordon_task(id).unwrap();
