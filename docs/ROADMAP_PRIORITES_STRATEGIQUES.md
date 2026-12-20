@@ -1,5 +1,9 @@
 # Portage Rust d’Anomaly 1.5.2 — où investir le prochain sprint
 
+## Mise à jour du 20 décembre 2026
+
+Les distances et orientations de vector sont intégrées. La [carte des appels](LUA_API_DEPENDENCIES.md) place maintenant la résolution des objets actifs et leur position en tête des dépendances transversales à vérifier. Suivre un objet réel de object_by_id à position puis à une condition de mission lors du passage hors ligne. Étendre ensuite le [banc différentiel](CPP_RUST_DIFFERENTIAL_TESTS.md) aux changements de tâche et à la restauration. Le bilan du 18 décembre ci-dessous est historique.
+
 **Audit du 18 décembre 2026 · Solo · Décision de développement**
 
 **Priorité unique — rendre une arme du Cordon réellement ramassable et persistante.** Partir de la Nouvelle partie existante, matérialiser le Fort de `all.spawn`, le ramasser, l’équiper, modifier son état et retrouver la même arme après rechargement. Commencer par une passe Release au premier plan sur le parcours actuel. Cette passe fixe le point de départ et révèle les éventuels défauts d’entrée ou de rendu à corriger pour jouer la séquence.

@@ -17,11 +17,6 @@ function level.get_start_time()
     return start
 end
 function level.get_time_hours() return registry["xray.alife.clock"][4] end
-function vector:distance_to_sqr(other)
-    local x,y,z=self.x-other.x,self.y-other.y,self.z-other.z
-    return x*x+y*y+z*z
-end
-function vector:distance_to(other) return math.sqrt(self:distance_to_sqr(other)) end
 local graph = {}
 local vertex = {}
 vertex.__index = vertex

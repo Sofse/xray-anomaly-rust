@@ -447,9 +447,24 @@ int register_object_factory(lua_State *L)
 
 // The stock `_G.script` creates the four shared basis vectors at top level. These operations
 // mirror the corresponding inline Fvector set/add/sub overloads in xrCore/_vector3d.h.
+struct XrVec3 { float x, y, z; };
+extern "C" XrVec3 xr_vec_normalize_safe(XrVec3, XrVec3);
+extern "C" XrVec3 xr_vec_crossproduct(XrVec3, XrVec3, bool, bool);
+#define XR_VECTOR_DECL
+#include "vector_methods.inc"
+#undef XR_VECTOR_DECL
+
 class XrayScriptVector
 {
 public:
+    XrVec3 value() const { return {x, y, z}; }
+    XrayScriptVector &assign(XrVec3 v) { return set(v.x, v.y, v.z); }
+    XrayScriptVector &normalize_safe() { return normalize_safe(*this); }
+    XrayScriptVector &normalize_safe(const XrayScriptVector &v)
+    { return assign(xr_vec_normalize_safe(value(), v.value())); }
+    XrayScriptVector &crossproduct(const XrayScriptVector &a, const XrayScriptVector &b)
+    { return assign(xr_vec_crossproduct(a.value(), b.value(), this == &a, this == &b)); }
+#include "vector_methods.inc"
     XrayScriptVector() : x(0.0f), y(0.0f), z(0.0f) {}
     float x, y, z;
     XrayScriptVector &set(float a, float b, float c) { x = a; y = b; z = c; return *this; }
@@ -2178,6 +2193,7 @@ int register_vector(lua_State *L)
             .def_readwrite("x2",&Rect::x2).def_readwrite("y2",&Rect::y2)
             .def("set",&Rect::set,return_reference_to<1>()),
         class_<XrayScriptVector>("vector")
+#include "vector_exports.inc"
             .def_readwrite("x", &XrayScriptVector::x)
             .def_readwrite("y", &XrayScriptVector::y)
             .def_readwrite("z", &XrayScriptVector::z)

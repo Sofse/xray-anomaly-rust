@@ -309,6 +309,8 @@ fn copy_tree(source: &Path, destination: &Path) -> io::Result<()> {
 fn main() {
     println!("cargo:rerun-if-changed=native/lua_bridge.c");
     println!("cargo:rerun-if-changed=native/lua_compat.cpp");
+    println!("cargo:rerun-if-changed=native/vector_methods.inc");
+    println!("cargo:rerun-if-changed=native/vector_exports.inc");
     println!("cargo:rerun-if-changed=../../src/3rd party/luajit-2");
     println!("cargo:rerun-if-changed=../../src/3rd party/luabind");
     println!("cargo:rerun-if-changed=../../src/3rd party/lua-extensions");

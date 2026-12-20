@@ -1518,7 +1518,25 @@ mod tests {
             sim.entities[&id].position
         );
         eprintln!("Traveling mutant group {id} members {members:?}");
+        // All squads can find a slot even with the same Lua seed. Make a real
+        // target selection fail for a second squad before saving the retry clock.
+        let waiting = ids.iter().copied().find(|&other| other != id && sim.squad_smart(other).is_some()).unwrap();
+        rt.cancel_cordon_task(waiting).unwrap();
+        rt.scripts.execute(br#"
+            local locks = {}
+            for _,entry in pairs(SIMBOARD.smarts) do
+                local smart = entry.smrt
+                locks[#locks+1] = {smart, smart.locked}
+                smart.locked = true
+            end
+            debug.getregistry()["test.restore_locks"] = function()
+                for _,v in ipairs(locks) do v[1].locked = v[2] end
+                debug.getregistry()["test.restore_locks"] = nil
+            end
+        "#, "@close_targets").unwrap();
+        rt.alife.as_mut().unwrap().game_time_ms += 1_000;
         rt.tick_cordon_population();
+        rt.scripts.execute(br#"debug.getregistry()["test.restore_locks"]()"#, "@open_targets").unwrap();
         let sim = rt.alife.as_ref().unwrap();
         let state = |sim: &AlifeManager| {
             sim.extra_chunks
@@ -1529,7 +1547,8 @@ mod tests {
                 .clone()
         };
         let retries = rt.cordon_population.as_ref().unwrap().retry.clone();
-        assert!(!retries.is_empty());
+        assert_eq!(sim.squad_smart(waiting), None);
+        assert_eq!(retries.get(&waiting), Some(&(sim.game_time_ms + 10_000)));
         let before = state(sim);
         let snapshot = String::from_utf8(before).unwrap();
         eprintln!("{snapshot}");

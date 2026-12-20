@@ -4,6 +4,9 @@
 
 ### Added
 
+- Generated Lua vector bindings, installed-script dependency ranking and a paired xrCore/Rust test. ALife planning now shares native distance calculations with the original Lua scripts.
+- Génération des bindings vectoriels Lua, classement des dépendances des scripts installés et comparaison xrCore/Rust. La planification ALife partage les calculs de distance natifs avec les scripts originaux.
+
 - Dogs can slow down to sniff on short walks around their home. Reloading preserves the current gait and the number of short walks left in the sequence. Injured mutants use the walking speed and animation configured for their species.
 - Les chiens peuvent ralentir pour renifler sur les trajets courts autour du repaire. Le rechargement conserve l’allure et le nombre de trajets restants dans la séquence. Les mutants blessés utilisent la vitesse et l’animation de marche prévues pour leur espèce.
 - At Cordon home sites, online mutant packs spread out and walk between individual destinations chosen within the Lua home radii. Saving preserves each member’s destination and rest timer.

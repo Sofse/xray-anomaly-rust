@@ -1,5 +1,13 @@
 # Cartographie de travail du portage — 18 décembre 2026
 
+## Ajout du 20 décembre 2026
+
+| Fonction | Identifiée et extraite | Implémentée et intégrée | Testée | Comparée au C++ | En jeu |
+|---|---|---|---|---|---|
+| Distances, directions et produits vectoriels | Fvector et 14 [signatures générées](CPP_RUST_GENERATORS.md) | Rust et LuaJIT | Scripts installés et traces | [200 valeurs](CPP_RUST_DIFFERENTIAL_TESTS.md) | Non vérifié |
+| angle_diff, angle_left, angle_left_xz, distance_3d | [Scripts installés](LUA_API_DEPENDENCIES.md) | Lua original chargé | Oui | Primitives seulement | Non vérifié |
+| Autres noms de la carte | Candidats lexicaux | À vérifier par classe | Non établi par la carte | Non établi | Non établi |
+
 Cette carte est un index de preuves et de dépendances, pas un inventaire exhaustif des fonctions ni une certification de parité. Les sources C++ du dépôt voisin sont la référence ; les chemins `src/` ci-dessous s'y rapportent. Les chemins `crates/` désignent le fork Rust actif. Les correspondances sont partielles : un fichier portant un nom analogue ne prouve pas l'équivalence. Le manifeste `anomaly_1_5_2_lua_manifest.json` est une observation antérieure. Le manifeste régénéré décrit la sonde de cette reprise et n'établit pas à lui seul l'intégration de toutes les interfaces UI.
 
 ## Systèmes et frontières

@@ -1894,6 +1894,7 @@ unsafe extern "C" fn xray_rust_time_global_async(userdata: *mut c_void) -> u32 {
     .unwrap_or(0)
 }
 
+mod vector;
 mod console;
 pub mod item;
 pub mod relations;

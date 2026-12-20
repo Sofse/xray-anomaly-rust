@@ -1,5 +1,11 @@
 # Reprise du portage Lua pour Anomaly 1.5.2 solo
 
+## Vector bindings · 20 December 2026
+
+The stock Lua functions for 3D distance, angle and turn direction now call Rust through the existing luabind bridge. ALife planning uses the same native distances. The isolated test tree passed 31 script unit tests and the installed Lua test. Ten paired xrCore and LuaJIT cases matched within explicit tolerances. Cordon planning, pack stays and autonomous squads passed with installed data. The autonomous test now creates a real unavailable-target case and checks the ten-second deadline after reload. No interactive validation for this change.
+
+La [carte des API Lua](LUA_API_DEPENDENCIES.md) relie les scripts installés aux exports natifs possibles. Les [bindings générés](CPP_RUST_GENERATORS.md) exposent les calculs vectoriels Rust à LuaJIT. Le [test différentiel](CPP_RUST_DIFFERENTIAL_TESTS.md) compare dix cas avec l’en-tête xrCore original.
+
 ## Smart Terrain jobs
 
 When a Cordon squad arrives, Anomaly’s Lua scripts assign individual jobs to its stalkers. Online guards follow the level navigation graph to their posts. Saves retain the job and patrol waypoint. At a fixed guard post, the stalker faces the look point chosen by Anomaly’s Lua movement manager. Online stalkers now use installed skeletal animation cycles for forward walking and relaxed standing at fixed guard posts. When a stalker carries a weapon in hand, its world model follows the animated hand bones while walking or standing guard. At fixed posts, Lua can also tell the guard to sling a compatible weapon or leave it out of view. Stationary guards now change their gaze on the schedule defined by the patrol points. Saving preserves the remaining wait. At `esc_smart_terrain_5_7` in the Cordon, a squad member can now walk to an assigned camp seat and use its seated animation while another stands guard. Camp residents play the installed entry motion before the idle loop. Saves preserve progress through both phases. When Lua reassigns a seated stalker, the stalker stands up before walking to the new destination. A save made mid-motion preserves the pose and the new order. On multi-point Cordon patrols, stalkers can stop, face a Lua-selected target and resume their route when the wait ends. Reloading preserves the waypoint and remaining wait.
