@@ -205,19 +205,31 @@ impl EngineRuntime {
                     continue;
                 }
                 let saved = prior.and_then(|j| j.look.as_ref()).map(|(_, n)| *n);
-                let pose = self.scripts.post_look(smart, id, saved)?;
+                let multi = sim
+                    .patrol_paths
+                    .get(&path)
+                    .is_some_and(|p| p.points.len() > 1);
+                let pose = if multi && saved.is_none() {
+                    None
+                } else {
+                    self.scripts.post_look_at(smart, id, point, saved)?
+                };
                 let mut posture = pose.as_ref().and_then(|p| p.posture);
-                let look_remaining = pose.as_ref().and_then(|p| {
-                    let wait = p.wait?;
-                    let remaining = prior
-                        .filter(|j| {
-                            j.look
-                                .as_ref()
-                                .is_some_and(|(name, n)| *name == p.path && *n == p.index)
-                        })
-                        .and_then(|j| j.look_remaining);
-                    Some(remaining.unwrap_or(wait).min(wait))
-                });
+                let look_remaining = if multi && saved.is_none() {
+                    prior.and_then(|j| j.look_remaining)
+                } else {
+                    pose.as_ref().and_then(|p| {
+                        let wait = p.wait?;
+                        let remaining = prior
+                            .filter(|j| {
+                                j.look
+                                    .as_ref()
+                                    .is_some_and(|(name, n)| *name == p.path && *n == p.index)
+                            })
+                            .and_then(|j| j.look_remaining);
+                        Some(remaining.unwrap_or(wait).min(wait))
+                    })
+                };
                 let mut animpoint = None;
                 if path.is_empty() {
                     let saved = prior
@@ -248,7 +260,7 @@ impl EngineRuntime {
                         });
                     }
                 }
-                let look = pose.map(|p| (p.path, p.index));
+                let look = pose.and_then(|p| p.into_target());
                 if sim
                     .local_jobs
                     .get(&id)
@@ -281,19 +293,30 @@ impl EngineRuntime {
     pub(super) fn refresh_post_looks(&mut self) {
         let Some(sim) = &mut self.alife else { return };
         for id in sim.take_expired_looks() {
-            let Some(job) = sim.local_jobs.get_mut(&id) else {
+            let Some(job) = sim.local_jobs.get(&id) else {
                 continue;
             };
-            if !job.look_remaining.is_some_and(|d| d.is_zero()) {
+            let expired = job.look_remaining.is_some_and(|d| d.is_zero());
+            if !expired
+                && (job.look.is_some() || job.look_remaining.is_some() || job.path.is_empty())
+            {
                 continue;
             }
-            match self.scripts.post_look(job.smart, id, None) {
+            let (smart, point) = (job.smart, job.point);
+            if expired && sim.advance_patrol(id) {
+                continue;
+            }
+            let job = sim.local_jobs.get_mut(&id).unwrap();
+            match self.scripts.post_look_at(smart, id, point, None) {
                 Ok(Some(p)) => {
-                    job.look = Some((p.path, p.index));
                     job.posture = p.posture;
                     job.look_remaining = p.wait;
+                    job.look = p.into_target();
                 }
-                Ok(None) => job.look_remaining = None,
+                Ok(None) => {
+                    job.look_remaining = None;
+                    sim.advance_patrol(id);
+                }
                 Err(error) => {
                     eprintln!("[alife] guard {id} look selection: {error}");
                     job.look_remaining = Some(std::time::Duration::from_secs(10));
@@ -587,6 +610,105 @@ mod tests {
         rt.spawn_cordon_squad("stalker_sim_squad_novice", origin)
             .unwrap()
     }
+    #[test]
+    #[ignore = "requires original Anomaly archives in XRAY_ANOMALY_ROOT"]
+    fn stock_cordon_patrol_stops() {
+        let (_overlay, vfs) =
+            stock_overlay::StockOverlay::mount(std::env::var_os("XRAY_ANOMALY_ROOT").unwrap())
+                .unwrap();
+        let vfs = Arc::new(vfs);
+        let mut rt = runtime(vfs.clone(), None, false);
+        let smarts = rt.start_cordon_planning(&vfs).unwrap();
+        let origin = smarts
+            .iter()
+            .find(|s| s.name == "esc_smart_terrain_5_12")
+            .unwrap();
+        let locks = format!(
+            "math.randomseed(152); for k,e in pairs(SIMBOARD.smarts) do e.smrt.locked=k~={} end",
+            origin.id
+        );
+        rt.execute_script(locks.as_bytes(), "@test/local_posts")
+            .unwrap();
+        let (group, members) = spawn(&mut rt, origin);
+        let id = members[0];
+        for _ in 0..2 {
+            assert_eq!(rt.plan_cordon_squad(group, 2.).unwrap(), origin.id);
+        }
+        let release = format!("SIMBOARD.smarts[{}].smrt:clear_job({id},true)", origin.id);
+        rt.execute_script(release.as_bytes(), "@test/release_post")
+            .unwrap();
+        // Request an existing guard reservation via the normal restoration
+        // path. The installed job selector checks availability and priority.
+        let prior = "logic@esc_smart_terrain_5_12_guard_1_walk";
+        let selected = rt.scripts.local_job(origin.id, id, prior).unwrap().unwrap();
+        assert_eq!(selected.0, prior);
+        rt.assign_local_jobs(group, origin.id).unwrap();
+        let sim = rt.alife.as_ref().unwrap();
+        assert_eq!(sim.local_jobs[&id].section, prior);
+        let path = sim.patrol_paths[&sim.local_jobs[&id].path].clone();
+        let other = members[1];
+        let patrol = &sim.local_jobs[&other].path;
+        assert!(patrol.contains("_patrol_"));
+        let last = sim.patrol_paths[patrol].points.len() - 1;
+        assert!(
+            rt.scripts
+                .post_look_at(origin.id, other, 0, None)
+                .unwrap()
+                .is_none()
+        );
+        let stop = rt
+            .scripts
+            .post_look_at(origin.id, other, last, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(stop.wait, Some(std::time::Duration::from_secs(10)));
+        assert!(stop.into_target().is_none());
+        assert_eq!(path.points.len(), 2);
+        let tick = |rt: &mut EngineRuntime| {
+            let ai = rt.world.as_ref().unwrap().level_ai.as_ref().unwrap();
+            rt.alife.as_mut().unwrap().step_online_squads(0.1, ai);
+            rt.refresh_post_looks();
+        };
+        for _ in 0..1500 {
+            tick(&mut rt);
+            let job = &rt.alife.as_ref().unwrap().local_jobs[&id];
+            if job.look_remaining.is_some_and(|d| d.as_secs_f32() < 8.) {
+                break;
+            }
+        }
+        let sim = rt.alife.as_ref().unwrap();
+        let job = sim.local_jobs[&id].clone();
+        eprintln!("Stopped {job:?} {:?}", sim.entities[&id].position);
+        assert_eq!(job.point, 1);
+        let (look, index) = job.look.as_ref().unwrap();
+        let target = &sim.patrol_paths[look].points[*index];
+        assert_eq!(target.flags, path.points[1].flags);
+        let pos = sim.entities[&id].position;
+        let yaw = (target.pos[0] - pos[0]).atan2(target.pos[2] - pos[2]);
+        assert!((sim.entities[&id].angle[1] - yaw).abs() < 0.001);
+        let bytes = sim.export_to_scop(None).to_anomaly_scop_bytes().unwrap();
+        drop(rt);
+        let mut rt = runtime(vfs.clone(), Some(&bytes), false);
+        rt.start_cordon_planning(&vfs).unwrap();
+        let restored = &rt.alife.as_ref().unwrap().local_jobs[&id];
+        assert_eq!(restored.point, job.point);
+        assert_eq!(restored.look, job.look);
+        assert_eq!(restored.look_remaining, job.look_remaining);
+        for _ in 0..77 {
+            tick(&mut rt);
+            let sim = rt.alife.as_ref().unwrap();
+            assert_eq!(sim.entities[&id].position, pos);
+            assert_eq!(sim.local_jobs[&id].look, job.look);
+        }
+        for _ in 0..6 {
+            tick(&mut rt);
+        }
+        let sim = rt.alife.as_ref().unwrap();
+        assert_eq!(sim.local_jobs[&id].point, 0);
+        assert!(sim.local_jobs[&id].look.is_none());
+        assert_ne!(sim.entities[&id].position, pos);
+    }
+
     #[test]
     #[ignore = "requires original Anomaly archives in XRAY_ANOMALY_ROOT"]
     fn stock_lua_cordon_planning() {

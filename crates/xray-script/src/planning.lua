@@ -137,22 +137,31 @@ function bridge.animpoint(smart,id,saved)
     registry["xray.alife.result"]=table.concat({cover.id,state,idle,def.weapon,
         type(first)=="string" and first or "-",type(last)=="string" and last or "-"}," ")
 end
--- Static walker posts use the same zero-based look selection as move_mgr.
-function bridge.post_look(smart,id,saved)
+-- Match move_mgr:waypoint_callback. Walk and look indices are zero-based.
+function bridge.post_look(smart,id,point,saved)
     registry["xray.alife.result"]=""
     local zone=assert(bridge.smarts[smart])
     local job=assert(zone:getJob(id))
     local walk=job.alife_task and job.alife_task.path
-    if not walk or patrol(walk):count()~=1 then return end
+    if not walk then return end
+    local route=patrol(walk)
+    if point>=route:count() then return end
+    if not saved and point~=route:count()-1 then
+        local probability=utils_obj.path_parse_waypoints(walk)[point].p
+        if not probability or tonumber(probability)<math.random(1,100) then return end
+    end
     local ini=job.ltx or zone.ltx
     local active=ini:r_string_ex(job.section,"active")
     local suffix=active and ini:r_string_ex(active,"path_look")
-    if not suffix then return end
+    if not suffix then
+        if route:count()>1 then registry["xray.alife.result"]="0 other 10000 -" end
+        return
+    end
     local prefix=gulag_general.get_job_prefix_name(job) or (zone:name().."_")
     local name=(prefix=="nil" and "" or prefix)..suffix
     if not level.patrol_path_exists(name) then return end
     local look=patrol(name)
-    local flag=patrol(walk):flags(0)
+    local flag=route:flags(point)
     local info=utils_obj.path_parse_waypoints(name)
     local index
     if flag:get()==0 then

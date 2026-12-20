@@ -24,6 +24,13 @@ pub struct PostLook {
     pub wait: Option<std::time::Duration>,
 }
 
+impl PostLook {
+    /// A stop without a path_look has a clock but no sight target.
+    pub fn into_target(self) -> Option<(String, usize)> {
+        (self.path != "-").then_some((self.path, self.index))
+    }
+}
+
 impl ScriptEngine {
     pub fn bind_stalker_profile(
         &mut self,
@@ -167,9 +174,19 @@ impl ScriptEngine {
         id: u16,
         saved: Option<usize>,
     ) -> Result<Option<PostLook>, ScriptError> {
+        self.post_look_at(smart, id, 0, saved)
+    }
+
+    pub fn post_look_at(
+        &mut self,
+        smart: u16,
+        id: u16,
+        point: usize,
+        saved: Option<usize>,
+    ) -> Result<Option<PostLook>, ScriptError> {
         let index = saved.map_or_else(|| "nil".into(), |n| n.to_string());
         let row = self.planning_result(&format!(
-            "debug.getregistry()['xray.alife.planning'].post_look({smart},{id},{index})"
+            "debug.getregistry()['xray.alife.planning'].post_look({smart},{id},{point},{index})"
         ))?;
         if row.is_empty() {
             return Ok(None);

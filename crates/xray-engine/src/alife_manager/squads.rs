@@ -475,6 +475,8 @@ impl AlifeManager {
                 if let Some(wait) = job.look_remaining {
                     write!(jobs, "\t{}", wait.as_nanos()).unwrap();
                 }
+            } else if let Some(wait) = job.look_remaining {
+                write!(jobs, "\t\t{}", wait.as_nanos()).unwrap();
             }
             if let Some(a) = &job.animpoint {
                 // A cover job has no patrol look point or remaining wait.

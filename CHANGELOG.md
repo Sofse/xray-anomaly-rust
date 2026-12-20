@@ -4,6 +4,8 @@
 
 ### Added
 
+- On multi-point Cordon patrols, stalkers can stop, face a Lua-selected target and resume their route when the wait ends. Reloading preserves the waypoint and remaining wait.
+- Sur les patrouilles à plusieurs points du Cordon, les stalkers peuvent s’arrêter, regarder une cible choisie par Lua puis reprendre leur trajet. Le rechargement conserve le point de passage et la durée restante.
 - When Lua reassigns a seated stalker, the stalker stands up before walking to the new destination. A save made mid-motion preserves the pose and the new order.
 - Quand Lua réaffecte un stalker assis, il se relève avant de rejoindre sa nouvelle destination. Une sauvegarde en cours de mouvement conserve sa pose et son nouvel ordre.
 - Camp residents play the installed entry motion before the idle loop. Saves preserve progress through both phases.

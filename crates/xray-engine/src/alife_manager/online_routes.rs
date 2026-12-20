@@ -209,6 +209,25 @@ impl AlifeManager {
         std::mem::take(&mut self.online_routes.expired)
     }
 
+    // A completed wait on a through route resumes movement. A terminal
+    // vertex instead invokes the standing callback again.
+    pub(crate) fn advance_patrol(&mut self, id: u16) -> bool {
+        let Some(job) = self.local_jobs.get_mut(&id) else {
+            return false;
+        };
+        let Some(path) = self.patrol_paths.get(&job.path) else {
+            return false;
+        };
+        let Some(point) = next_point(path, job.point, &mut self.online_routes.patrol_seed) else {
+            return false;
+        };
+        job.point = point;
+        job.look = None;
+        job.look_remaining = None;
+        job.posture = None;
+        true
+    }
+
     /// (walking, weapon posture) for free movement outside combat.
     pub(crate) fn stalker_gait(&self, id: u16) -> Option<(bool, xray_script::WeaponPosture)> {
         let member = self.entity(id)?;
@@ -374,7 +393,7 @@ impl AlifeManager {
         }
         // Jobs belong to individual residents. They must never steer the
         // abstract squad or override a travel order, even a blocked one.
-        let mut progress = Vec::new();
+
         let mut facing = Vec::new();
         let mut waiting = Vec::new();
         let mut camp_clocks = Vec::new();
@@ -479,6 +498,9 @@ impl AlifeManager {
             if route.moved || node != m.level_vertex_id || vertex != m.game_vertex_id {
                 moves.push((id, route.position, node, vertex));
             }
+            if done && !route.moved && job.look_remaining.is_some() {
+                waiting.push(id);
+            }
             if done
                 && let Some((name, index)) = &job.look
                 && let Some(target) = self
@@ -486,9 +508,6 @@ impl AlifeManager {
                     .get(name)
                     .and_then(|p| p.points.get(*index))
             {
-                if !route.moved && job.look_remaining.is_some() {
-                    waiting.push(id);
-                }
                 let dx = target.pos[0] - route.position[0];
                 let dz = target.pos[2] - route.position[2];
                 if dx.hypot(dz) > f32::EPSILON {
@@ -502,11 +521,14 @@ impl AlifeManager {
                 // xr_animpoint angle_to_direction uses Fvector::setHP.
                 facing.push((id, -c.angle[1]));
             }
+            // Defer the stop roll until actual arrival. Lua gets one
+            // callback before a directed edge can be selected.
             if done
-                && let Some(patrol) = patrol
-                && let Some(next) = next_point(patrol, job.point, &mut cache.patrol_seed)
+                && job.look.is_none()
+                && job.look_remaining.is_none()
+                && patrol.is_some_and(|p| p.points.len() > 1)
             {
-                progress.push((id, next));
+                cache.expired.insert(id);
             }
             cache.paths.insert(id, route);
         }
@@ -536,9 +558,6 @@ impl AlifeManager {
                     cache.expired.insert(id);
                 }
             }
-        }
-        for (id, point) in progress {
-            self.local_jobs.get_mut(&id).unwrap().point = point;
         }
         self.online_routes = cache;
         for (id, pos, node, vertex) in moves {
