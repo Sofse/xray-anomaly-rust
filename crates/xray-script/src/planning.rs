@@ -13,6 +13,7 @@ pub struct AnimpointAction {
     pub state: String,
     pub idle: String,
     pub entry: Option<String>,
+    pub exit: Option<String>,
     pub weapon: WeaponPosture,
 }
 
@@ -141,7 +142,7 @@ impl ScriptEngine {
             lua_string(saved)
         ))?;
         let fields: Vec<_> = row.split_whitespace().collect();
-        let [cover, state, clip, weapon, entry] = fields.as_slice() else {
+        let [cover, state, clip, weapon, entry, exit] = fields.as_slice() else {
             return Ok(None);
         };
         let posture = match *weapon {
@@ -156,6 +157,7 @@ impl ScriptEngine {
             idle: (*clip).into(),
             weapon: posture,
             entry: (*entry != "-").then(|| (*entry).into()),
+            exit: (*exit != "-").then(|| (*exit).into()),
         }))
     }
 

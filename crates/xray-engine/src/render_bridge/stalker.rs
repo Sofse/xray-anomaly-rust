@@ -266,7 +266,12 @@ impl PoseCache {
             .or_insert_with(|| Rig::load(vfs, visual))
             .as_mut()?;
         let skeleton = rig.model.skeleton.as_ref()?;
-        let camp = if !walking && combat.is_none() {
+        let departure = if combat.is_none() {
+            alife.camp_departure(id)
+        } else {
+            None
+        };
+        let camp = if !walking && combat.is_none() && departure.is_none() {
             alife
                 .local_jobs
                 .get(&id)
@@ -301,20 +306,26 @@ impl PoseCache {
             .map_or(0, |(item, cfg)| {
                 cfg.read_i32(&item.section, "animation_slot", 0)
             });
-        let (pose, torso) = if let Some(camp) = camp {
+        let at_animpoint = camp.is_some() || departure.is_some();
+        let (pose, torso) = if at_animpoint {
             let refs = &skeleton.motion_refs;
             let mut resolve = |name: &str| {
                 *rig.camp_clips
                     .entry(name.to_owned())
                     .or_insert_with(|| CampClip::resolve(vfs, refs, &mut self.libraries, name))
             };
-            let elapsed = camp.elapsed.as_secs_f32();
-            let entry = camp
-                .entry
-                .as_deref()
-                .and_then(|name| resolve(name).map(|clip| (name, clip)));
-            let duration = entry.map_or(0., |(_, clip)| clip.entry_seconds());
-            let (name, clip, time) =
+            let (name, clip, time) = if let Some((name, elapsed)) = departure {
+                let clip = resolve(name)?;
+                (name, clip, elapsed.min(clip.entry_seconds()) * clip.speed)
+            } else {
+                let camp = camp?;
+                let elapsed = camp.elapsed.as_secs_f32();
+                let entry = camp
+                    .entry
+                    .as_deref()
+                    .and_then(|name| resolve(name).map(|clip| (name, clip)));
+                let duration = entry.map_or(0., |(_, clip)| clip.entry_seconds());
+
                 if let Some((name, clip)) = entry.filter(|_| elapsed < duration) {
                     (name, clip, elapsed * clip.speed)
                 } else {
@@ -324,7 +335,8 @@ impl PoseCache {
                         idle,
                         ((elapsed - duration) * idle.speed).rem_euclid(idle.duration),
                     )
-                };
+                }
+            };
             let library = self.libraries.get(&refs[clip.library])?.as_ref()?;
             (
                 library
@@ -382,7 +394,7 @@ impl PoseCache {
         };
         let palette = BonePalette::from_model_transforms_with_bind(&rig.bind, &pose).ok()?;
         let weapon = weapon
-            .filter(|_| camp.is_none() || strapped || posture == WeaponPosture::InHand)
+            .filter(|_| !at_animpoint || strapped || posture == WeaponPosture::InHand)
             .and_then(|item| {
                 weapon_model(
                     strapped,
@@ -395,7 +407,7 @@ impl PoseCache {
                 )
             });
         Some(StalkerPose {
-            at_animpoint: camp.is_some(),
+            at_animpoint,
             #[cfg(test)]
             torso,
             surfaces: skin_ogf_hierarchy(&rig.model, &palette).ok()?,

@@ -172,6 +172,7 @@ impl EngineRuntime {
                 self.assign_local_jobs(id, target)?;
             }
         }
+        self.alife.as_mut().unwrap().restore_departures(vfs);
         Ok(smarts)
     }
 
@@ -206,6 +207,17 @@ impl EngineRuntime {
                 let saved = prior.and_then(|j| j.look.as_ref()).map(|(_, n)| *n);
                 let pose = self.scripts.post_look(smart, id, saved)?;
                 let mut posture = pose.as_ref().and_then(|p| p.posture);
+                let look_remaining = pose.as_ref().and_then(|p| {
+                    let wait = p.wait?;
+                    let remaining = prior
+                        .filter(|j| {
+                            j.look
+                                .as_ref()
+                                .is_some_and(|(name, n)| *name == p.path && *n == p.index)
+                        })
+                        .and_then(|j| j.look_remaining);
+                    Some(remaining.unwrap_or(wait).min(wait))
+                });
                 let mut animpoint = None;
                 if path.is_empty() {
                     let saved = prior
@@ -227,22 +239,23 @@ impl EngineRuntime {
                             state: action.state,
                             clip: action.idle,
                             entry: action.entry,
+                            exit: action.exit.and_then(|clip| {
+                                let duration =
+                                    sim.camp_exit_duration(self.vfs.as_deref()?, id, &clip)?;
+                                Some((clip, duration))
+                            }),
                             elapsed,
                         });
                     }
                 }
-                let look_remaining = pose.as_ref().and_then(|p| {
-                    let wait = p.wait?;
-                    let remaining = prior
-                        .filter(|j| {
-                            j.look
-                                .as_ref()
-                                .is_some_and(|(name, n)| *name == p.path && *n == p.index)
-                        })
-                        .and_then(|j| j.look_remaining);
-                    Some(remaining.unwrap_or(wait).min(wait))
-                });
                 let look = pose.map(|p| (p.path, p.index));
+                if sim
+                    .local_jobs
+                    .get(&id)
+                    .is_some_and(|job| job.section != section)
+                {
+                    sim.release_local_job(id);
+                }
                 sim.local_jobs.insert(
                     id,
                     crate::alife_manager::LocalJob {
@@ -257,7 +270,7 @@ impl EngineRuntime {
                     },
                 );
             } else {
-                sim.local_jobs.remove(&id);
+                sim.release_local_job(id);
             }
         }
         Ok(())
@@ -512,9 +525,7 @@ mod tests {
         let draw_guards =
             !automatic && save.is_some() && std::env::var_os("XRAY_GUARD_DX12").is_some();
         let mut rt = EngineRuntime::new(config, draw_guards).unwrap();
-        if draw_guards {
-            rt.vfs = Some(vfs.clone());
-        }
+        rt.vfs = Some(vfs.clone());
         rt.scripts.attach_vfs(vfs.clone());
         rt.scripts.bootstrap_anomaly("-fsltx stock").unwrap();
         rt.scripts.set_alife_active(true);
@@ -1049,6 +1060,52 @@ mod tests {
         let seated = poses.pose(&vfs, sim, member, &rt.inventory, 0.).unwrap();
         assert_eq!(seated.torso, camp.clip);
         eprintln!("Restored {} progressed to {}", entry.torso, seated.torso);
+        let locks = format!(
+            "SIMBOARD.smarts[{next}].smrt.locked=true; SIMBOARD.smarts[{target}].smrt.locked=false"
+        );
+        rt.execute_script(locks.as_bytes(), "@leave_camp").unwrap();
+        rt.cancel_cordon_task(id).unwrap();
+        let destination = rt.plan_cordon_squad(id, 2.).unwrap();
+        assert_ne!(destination, next);
+        let sim = rt.alife.as_mut().unwrap();
+        let ai = rt.world.as_ref().unwrap().level_ai.as_ref().unwrap();
+        let (clip, duration) = camp.exit.as_ref().expect("installed Lua exit motion");
+        let exit = poses
+            .pose(&vfs, sim, member, &rt.inventory, 0.)
+            .expect("departure pose");
+        assert_eq!(&exit.torso, clip);
+        let half = duration.as_secs_f32() * 0.5;
+        sim.step_online_squads(half, ai);
+        assert_eq!(sim.entities[&member].position, seat);
+        let rising = poses.pose(&vfs, sim, member, &rt.inventory, 0.).unwrap();
+        assert_eq!(rising.torso, exit.torso);
+        assert!(rising.surfaces != exit.surfaces);
+        let bytes = sim.export_to_scop(None).to_anomaly_scop_bytes().unwrap();
+        drop(rt);
+        let mut rt = runtime(vfs.clone(), Some(&bytes), false);
+        rt.start_cordon_planning(&vfs).unwrap();
+        let ai = rt.world.as_ref().unwrap().level_ai.as_ref().unwrap();
+        let sim = rt.alife.as_mut().unwrap();
+        assert_eq!(sim.squad_smart(id), Some(destination));
+        assert_eq!(sim.entities[&member].position, seat);
+        assert!(poses.pose(&vfs, sim, member, &rt.inventory, 0.).unwrap() == rising);
+        sim.step_online_squads(half + 0.02, ai);
+        assert!(sim.camp_departure(member).is_none());
+        let delta = sim.entities[&member].position;
+        let distance = (0..3)
+            .map(|i| (delta[i] - seat[i]).powi(2))
+            .sum::<f32>()
+            .sqrt();
+        assert!(
+            distance <= 0.041,
+            "only 20 ms of walking at 2 m/s, got {distance} m"
+        );
+        for _ in 0..15 {
+            sim.step_online_squads(0.1, ai);
+        }
+        assert_ne!(sim.entities[&member].position, seat);
+        assert_eq!(sim.stalker_gait(member), Some((true, InHand)));
+        eprintln!("Departed via {clip} in {duration:?} to terrain {destination}");
         for (index, mid) in members.iter().enumerate() {
             let sim = rt.alife.as_ref().unwrap();
             assert!(sim.server_items().values().any(|i| i.parent_id == *mid));
@@ -1064,13 +1121,13 @@ mod tests {
             rt.alife.as_mut().unwrap().remove_entity(*mid).unwrap();
             if index + 1 < members.len() {
                 rt.execute_script(
-                    format!("assert(SIMBOARD.smarts[{next}].population==1)").as_bytes(),
+                    format!("assert(SIMBOARD.smarts[{destination}].population==1)").as_bytes(),
                     "@survivors.script",
                 )
                 .unwrap();
             }
         }
-        rt.execute_script(format!("for _,e in pairs(SIMBOARD.smarts) do assert(e.population==0) end; assert(SIMBOARD.smarts[{next}].population==0); assert(alife_object({id}):npc_count()==0)").as_bytes(),"@release.script").unwrap();
+        rt.execute_script(format!("for _,e in pairs(SIMBOARD.smarts) do assert(e.population==0) end; assert(SIMBOARD.smarts[{destination}].population==0); assert(alife_object({id}):npc_count()==0)").as_bytes(),"@release.script").unwrap();
         rt.remove_scripted_squad(id).unwrap();
         rt.retire_script_squads();
         rt.execute_script(

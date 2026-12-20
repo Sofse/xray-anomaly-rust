@@ -132,7 +132,10 @@ function bridge.animpoint(smart,id,saved)
     if type(idle)~="string" then return end
     local into=entry.into and entry.into[0]
     local first=type(into)=="table" and into[1] or nil
-    registry["xray.alife.result"]=cover.id.." "..state.." "..idle.." "..def.weapon.." "..(type(first)=="string" and first or "-")
+    local out=entry.out and entry.out[0]
+    local last=type(out)=="table" and out[1] or nil
+    registry["xray.alife.result"]=table.concat({cover.id,state,idle,def.weapon,
+        type(first)=="string" and first or "-",type(last)=="string" and last or "-"}," ")
 end
 -- Static walker posts use the same zero-based look selection as move_mgr.
 function bridge.post_look(smart,id,saved)

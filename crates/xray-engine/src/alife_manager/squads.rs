@@ -209,6 +209,7 @@ impl AlifeManager {
 
     pub(super) fn restore_independent_squad_member(&mut self, id: u16) {
         self.set_member_smart(id, INVALID_OBJECT_ID, false);
+        self.camp.leaving.remove(&id);
         let Some(member) = self.entities.get(&id) else {
             return;
         };
@@ -459,6 +460,7 @@ impl AlifeManager {
 
     pub(super) fn squad_save_chunks(&self) -> Vec<(u32, Vec<u8>)> {
         let mut chunks = self.extra_chunks.clone();
+        self.save_departures(&mut chunks);
         let mut jobs = String::new();
         for (id, job) in &self.local_jobs {
             use std::fmt::Write;
@@ -525,6 +527,7 @@ impl AlifeManager {
                             clip: fields.next()?.into(),
                             // Resolve the entry clip from the installed Lua state on load.
                             entry: None,
+                            exit: None,
                             elapsed: fields.next().and_then(|n| n.parse().ok())
                                 .map(std::time::Duration::from_nanos).unwrap_or_default(),
                         })
@@ -630,7 +633,7 @@ impl AlifeManager {
                 .get(&member)
                 .is_some_and(|job| job.smart != target)
         {
-            self.local_jobs.remove(&member);
+            self.release_local_job(member);
         }
         if let Some(packet) = self
             .entities

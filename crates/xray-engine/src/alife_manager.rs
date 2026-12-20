@@ -32,6 +32,7 @@ pub(crate) use npc_combat::{CombatFrame, CombatOrder, StalkerWeaponMotion};
 mod spatial;
 mod squads;
 mod online_routes;
+mod camp;
 pub(crate) mod characters;
 pub mod cordon;
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,6 +41,7 @@ pub(crate) struct Animpoint {
     pub state: String,
     pub clip: String,
     pub entry: Option<String>,
+    pub exit: Option<(String, std::time::Duration)>,
     pub elapsed: std::time::Duration,
 }
 
@@ -303,6 +305,7 @@ pub struct AlifeManager {
     pub(crate) character_catalog: Option<std::sync::Arc<characters::CharacterCatalog>>,
     pub(crate) patrol_paths: std::sync::Arc<BTreeMap<String, xray_formats::spawns::PatrolPath>>,
     pub(crate) local_jobs: BTreeMap<u16, LocalJob>,
+    camp: camp::CampState,
     character_seed: u32,
     squad_sim: squads::SquadSimulation,
     online_routes: online_routes::OnlineRoutes,
@@ -347,6 +350,7 @@ impl Default for AlifeManager {
             character_catalog: None,
             patrol_paths: Default::default(),
             local_jobs: Default::default(),
+            camp: Default::default(),
             character_seed: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos(),
             squad_sim: Default::default(),
@@ -973,6 +977,7 @@ impl AlifeManager {
             character_catalog: None,
             patrol_paths: Default::default(),
             local_jobs: Default::default(),
+            camp: Default::default(),
             character_seed: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos(),
             squad_sim: Default::default(),
@@ -1113,6 +1118,7 @@ impl AlifeManager {
             entries.remove(&id);
         }
         self.combat.remove(id);
+        self.camp.leaving.remove(&id);
         if let Some(ScopAlifePayload::Stalker(state)) = entity.source_scop.as_ref().map(|r| &r.payload) {
             let key = &state.human.trader.specific_character;
             if !key.is_empty() && !self.entities.values().any(|other| {

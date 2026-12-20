@@ -4,6 +4,8 @@
 
 ### Added
 
+- When Lua reassigns a seated stalker, the stalker stands up before walking to the new destination. A save made mid-motion preserves the pose and the new order.
+- Quand Lua réaffecte un stalker assis, il se relève avant de rejoindre sa nouvelle destination. Une sauvegarde en cours de mouvement conserve sa pose et son nouvel ordre.
 - Camp residents play the installed entry motion before the idle loop. Saves preserve progress through both phases.
 - Au camp, le PNJ joue le mouvement prévu pour s’asseoir avant de passer à la pose de repos. La sauvegarde conserve la progression des deux phases.
 

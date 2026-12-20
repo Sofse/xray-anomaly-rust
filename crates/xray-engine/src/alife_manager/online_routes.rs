@@ -222,6 +222,9 @@ impl AlifeManager {
         {
             return None;
         }
+        if let Some(d) = self.camp.leaving.get(&id) {
+            return Some((false, d.posture));
+        }
         if self.online_routes.walking(id) {
             return Some((true, xray_script::WeaponPosture::InHand));
         }
@@ -240,6 +243,8 @@ impl AlifeManager {
         if !dt.is_finite() || dt <= 0. {
             return;
         }
+        let remaining = self.step_camp_departures(dt);
+        let available = |id: u16| remaining.get(&id).copied().unwrap_or(dt);
         let mut cache = std::mem::take(&mut self.online_routes);
         let mut old = std::mem::take(&mut cache.paths);
         let mut moves = Vec::new();
@@ -305,6 +310,11 @@ impl AlifeManager {
             let mut shared = BTreeMap::new();
             let mut arrived = true;
             for (rank, id) in ids.into_iter().enumerate() {
+                let dt = available(id);
+                if dt == 0. {
+                    arrived = false;
+                    continue;
+                }
                 let Some(m) = self.entity(id).filter(|m| {
                     m.online
                         && matches!(m.role, EntityRole::Stalker | EntityRole::Mutant)
@@ -370,7 +380,9 @@ impl AlifeManager {
         let mut camp_clocks = Vec::new();
         cache.expired.clear();
         for (&id, job) in &self.local_jobs {
-            if unavailable.contains(&id)
+            let dt = available(id);
+            if dt == 0.
+                || unavailable.contains(&id)
                 || self.npc_combat_state(id).is_some_and(|(action, target)| {
                     action != NpcCombatAction::Idle || target.is_some()
                 })
@@ -498,8 +510,10 @@ impl AlifeManager {
             }
             cache.paths.insert(id, route);
         }
-        let elapsed =
-            std::time::Duration::try_from_secs_f32(dt).unwrap_or(std::time::Duration::MAX);
+        let elapsed = |id| {
+            std::time::Duration::try_from_secs_f32(available(id))
+                .unwrap_or(std::time::Duration::MAX)
+        };
         // This clock also runs for off-camera residents. Approaching the
         // point again after a displacement restarts the entry movement.
         for (id, seated) in camp_clocks {
@@ -509,7 +523,7 @@ impl AlifeManager {
                 .and_then(|job| job.animpoint.as_mut())
             {
                 camp.elapsed = if seated {
-                    camp.elapsed.saturating_add(elapsed)
+                    camp.elapsed.saturating_add(elapsed(id))
                 } else {
                     std::time::Duration::ZERO
                 };
@@ -517,7 +531,7 @@ impl AlifeManager {
         }
         for id in waiting {
             if let Some(left) = &mut self.local_jobs.get_mut(&id).unwrap().look_remaining {
-                *left = left.saturating_sub(elapsed);
+                *left = left.saturating_sub(elapsed(id));
                 if left.is_zero() {
                     cache.expired.insert(id);
                 }
