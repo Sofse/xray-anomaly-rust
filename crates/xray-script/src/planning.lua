@@ -85,7 +85,8 @@ function bridge.job(smart,id,prior)
         info=assert(zone:fill_npc_info(obj))
         zone.npc_info[id]=info
         if prior~="" and not zone.npc_by_job_section[prior] then
-            for _,job in ipairs(zone.stalker_jobs) do
+            local jobs=info.stype==1 and zone.monster_jobs or zone.stalker_jobs
+            for _,job in ipairs(jobs) do
                 if job.section==prior then
                     info.job=job
                     zone.npc_by_job_section[prior]=id
@@ -100,6 +101,22 @@ function bridge.job(smart,id,prior)
         assert(zone.npc_by_job_section[job.section]==id)
         registry["xray.alife.result"]=job.section.." "..(job.alife_task and job.alife_task.path or "")
     end
+end
+-- Generated mob_home jobs use the terrain level vertex as their centre.
+function bridge.home(smart,id)
+    registry["xray.alife.result"]=""
+    local zone=assert(bridge.smarts[smart])
+    local job=assert(zone:getJob(id))
+    local ini=job.ltx or zone.ltx
+    local active=ini:r_string_ex(job.section,"active")
+    if not active or not active:match("^mob_home@") or not ini:r_bool_ex(active,"gulag_point",false) then return end
+    -- mob_home:reset_scheme normalises invalid radius ordering.
+    local inner=ini:r_float_ex(active,"home_min_radius") or 10
+    local mid=ini:r_float_ex(active,"home_mid_radius") or 25
+    local outer=ini:r_float_ex(active,"home_max_radius") or 70
+    if mid<=inner then mid=inner+5 end
+    if outer<=mid then outer=mid+5 end
+    registry["xray.alife.result"]=table.concat({inner,mid,outer}," ")
 end
 -- xr_animpoint:calculate_position resolves the active section against the
 -- registered server cover. Keep the chosen seat across planner ticks.

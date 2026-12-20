@@ -224,6 +224,31 @@ impl ScriptEngine {
         }))
     }
 
+    pub fn monster_home(&mut self, smart: u16, id: u16) -> Result<Option<[f32; 3]>, ScriptError> {
+        let row = self.planning_result(&format!(
+            "debug.getregistry()['xray.alife.planning'].home({smart},{id})"
+        ))?;
+        if row.is_empty() {
+            return Ok(None);
+        }
+        let mut fields = row.split_whitespace();
+        let mut radii = [0f32; 3];
+        for value in &mut radii {
+            *value = fields
+                .next()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(f32::NAN);
+        }
+        let [min, mid, max] = radii;
+        if !(0. < min && min <= mid && mid <= max && max.is_finite()) {
+            return Err(ScriptError {
+                source: "mob_home".into(),
+                message: "invalid home radii".into(),
+            });
+        }
+        Ok(Some(radii))
+    }
+
     pub fn local_job(
         &mut self,
         smart: u16,

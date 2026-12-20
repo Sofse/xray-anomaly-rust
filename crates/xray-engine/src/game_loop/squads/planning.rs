@@ -191,12 +191,50 @@ impl EngineRuntime {
     fn assign_local_jobs(&mut self, group: u16, smart: u16) -> Result<(), ScriptError> {
         let sim = self.alife.as_mut().unwrap();
         for &id in &self.script_squads[&group].members {
-            if sim.entities[&id].role != crate::alife_manager::EntityRole::Stalker {
-                continue;
-            }
+            let member = &sim.entities[&id];
             let prior = sim.local_jobs.get(&id).filter(|j| j.smart == smart);
             let section = prior.map_or("", |j| j.section.as_str());
             if let Some((section, path)) = self.scripts.local_job(smart, id, section)? {
+                if member.role == crate::alife_manager::EntityRole::Mutant {
+                    let saved = prior.filter(|j| j.section == section).and_then(|j| j.home);
+                    if saved.is_some_and(|h| h.speed > 0.) {
+                        continue;
+                    }
+                    let speed = self
+                        .inventory
+                        .item_settings
+                        .as_ref()
+                        .and_then(|cfg| cfg.read_str(&member.section, "Velocity_WalkFwdNormal"))
+                        .and_then(|v| v.split(',').next()?.trim().parse::<f32>().ok())
+                        .filter(|v| v.is_finite() && *v > 0.);
+                    let (Some(radii), Some(speed)) = (self.scripts.monster_home(smart, id)?, speed)
+                    else {
+                        sim.release_local_job(id);
+                        continue;
+                    };
+                    let home = crate::alife_manager::MonsterHome {
+                        radii,
+                        speed,
+                        goal: saved.and_then(|h| h.goal),
+                        seed: saved.map_or((u32::from(smart) << 16) | u32::from(id), |h| h.seed),
+                        pause: saved.map(|h| h.pause).unwrap_or_default(),
+                    };
+                    sim.local_jobs.insert(
+                        id,
+                        crate::alife_manager::LocalJob {
+                            home: Some(home),
+                            smart,
+                            section,
+                            path,
+                            point: 0,
+                            animpoint: None,
+                            look: None,
+                            posture: None,
+                            look_remaining: None,
+                        },
+                    );
+                    continue;
+                }
                 let point = prior
                     .filter(|j| j.section == section && j.path == path)
                     .and_then(|j| {
@@ -283,6 +321,7 @@ impl EngineRuntime {
                 sim.local_jobs.insert(
                     id,
                     crate::alife_manager::LocalJob {
+                        home: None,
                         animpoint,
                         smart,
                         section,
@@ -1631,7 +1670,32 @@ mod tests {
         let sim = rt.alife.as_mut().unwrap();
         assert_eq!(sim.squad_task(group), Some((target, true)));
         assert!(sim.squad_destination(group).is_none());
-        assert!(members.iter().all(|id| !sim.local_jobs.contains_key(id)));
+        let ai = rt.world.as_ref().unwrap().level_ai.as_ref().unwrap();
+        sim.move_actor_graph_vertex(smart.game_vertex_id, smart.level_vertex_id);
+        sim.set_host_camera_transform(smart.position, 0., 0., [0.; 3]);
+        sim.step(0.1);
+        let origin_of = |m: &u16| (*m, sim.entities[m].position);
+        let starts = members.iter().map(origin_of).collect::<BTreeMap<_, _>>();
+        let centre = ai.vertex_position(smart.level_vertex_id).unwrap();
+        let dist =
+            |a: [f32; 3], b: [f32; 3]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt();
+        for _ in 0..5 {
+            sim.step_online_squads(0.1, ai);
+        }
+        let mut goals = BTreeSet::new();
+        let mut homes = BTreeMap::new();
+        for &m in &members {
+            let job = &sim.local_jobs[&m];
+            let h = job.home.unwrap();
+            eprintln!("{} {h:?} {:?}", job.section, sim.entities[&m].position);
+            assert_eq!(h.radii, [10., 33., 75.]);
+            assert_eq!(h.speed, 1.45);
+            assert!(goals.insert(h.goal.unwrap()));
+            let moved = dist(sim.entities[&m].position, starts[&m]);
+            assert!(moved > 0. && moved <= 0.726);
+            assert!(dist(centre, ai.vertex_position(h.goal.unwrap()).unwrap()) <= h.radii[1]);
+            homes.insert(m, job.clone());
+        }
         let snapshot = rt.scripts.population_state(&[group], None).unwrap();
         let arrival = sim.game_time_ms;
         let idle = snapshot
@@ -1653,6 +1717,54 @@ mod tests {
             rt.scripts.population_state(&[group], None).unwrap(),
             snapshot
         );
+        let sim = rt.alife.as_mut().unwrap();
+        let ai = rt.world.as_ref().unwrap().level_ai.as_ref().unwrap();
+        for (&m, job) in &homes {
+            assert_eq!(&sim.local_jobs[&m], job);
+        }
+        let mut reached = BTreeSet::new();
+        for _ in 0..1200 {
+            sim.step_online_squads(0.1, ai);
+            for (&m, job) in &homes {
+                if sim.entities[&m].position
+                    == ai.vertex_position(job.home.unwrap().goal.unwrap()).unwrap()
+                {
+                    reached.insert(m);
+                }
+            }
+            if reached.len() == homes.len() {
+                break;
+            }
+        }
+        assert_eq!(reached.len(), homes.len());
+        for _ in 0..30 {
+            sim.step_online_squads(0.1, ai);
+        }
+        for (&m, job) in &homes {
+            assert_ne!(
+                sim.local_jobs[&m].home.unwrap().goal,
+                job.home.unwrap().goal
+            );
+        }
+        // A switch removes local motion until the pack is active again.
+        let before = sim.local_jobs.clone();
+        // The entire Cordon game graph is within the installed 825 m
+        // switch-out radius of this home. Exercise level deactivation.
+        sim.set_spatial_level("l02_garbage", false);
+        sim.step(0.1);
+        assert!(!sim.entities[&group].online);
+        sim.step_online_squads(2., ai);
+        assert_eq!(sim.local_jobs, before);
+        sim.set_spatial_level("l01_escape", true);
+        sim.move_actor_graph_vertex(smart.game_vertex_id, smart.level_vertex_id);
+        sim.set_host_camera_transform(smart.position, 0., 0., [0.; 3]);
+        sim.step(0.1);
+        assert!(sim.entities[&group].online);
+        let anchor = sim.entities[&group].position;
+        for _ in 0..30 {
+            sim.step_online_squads(0.1, ai);
+        }
+        assert!(members.iter().any(|m| sim.entities[m].position != anchor));
         let check = format!(
             "local g=alife():object({group}); assert(g.current_action==1 and g.current_target_id=={target} and g.assigned_target_id=={target}); assert(game.get_game_time():diffSec(g.stay_time)>=59); assert(SIMBOARD.smarts[{target}].population==1)"
         );
@@ -1673,10 +1785,19 @@ mod tests {
         let next = rt.plan_cordon_squad(group, 3.).unwrap();
         let sim = rt.alife.as_ref().unwrap();
         assert_eq!(sim.squad_task(group), Some((next, false)));
+        assert!(members.iter().all(|id| !sim.local_jobs.contains_key(id)));
         assert_eq!(
             sim.squad_destination(group),
             Some(sim.entities[&next].game_vertex_id)
         );
+        for job in homes.values() {
+            let code = format!(
+                "assert(not SIMBOARD.smarts[{target}].smrt.npc_by_job_section['{}'])",
+                job.section
+            );
+            rt.execute_script(code.as_bytes(), "@test/released_home")
+                .unwrap();
+        }
         eprintln!("Lua completed a {idle}s stay on terrain {target} and selected {next}");
     }
 

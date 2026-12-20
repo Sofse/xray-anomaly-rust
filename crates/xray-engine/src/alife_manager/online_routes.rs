@@ -108,6 +108,81 @@ fn path(
     None
 }
 
+impl MonsterHome {
+    fn draw(&mut self) -> f32 {
+        self.seed = self.seed.wrapping_mul(214013).wrapping_add(2531011);
+        ((self.seed >> 16) & 0x7fff) as f32 / 32768.
+    }
+
+    // CMonsterHome::get_place_in_mid_home and CStateGroupRestIdle.
+    // Probe the sorted AI columns without doing a full scan for missing cells.
+    fn choose(
+        &mut self,
+        ai: &LevelGraph,
+        centre: [f32; 3],
+        member: &LiveAlifeEntity,
+        reserved: &BTreeSet<u32>,
+        zones: &[SpatialZone<'_>],
+    ) -> Option<u32> {
+        let [inner, mid, _] = self.radii;
+        let d = distance(member.position, centre);
+        let forward = d > inner && d <= mid;
+        let stride = 7. + (3. * self.draw()).floor();
+        for n in 0..16 {
+            let (origin, angle, radius) = if forward && n < 11 {
+                let turn = if n < 5 {
+                    (self.draw() - 0.5) * std::f32::consts::FRAC_PI_2
+                } else {
+                    (if self.draw() < 0.5 { -1. } else { 1. })
+                        * (45. + 15. * self.draw()).to_radians()
+                };
+                (member.position, member.angle[1] + turn, stride)
+            } else {
+                let (lo, hi) = if forward || n >= 5 {
+                    (1., inner)
+                } else {
+                    (inner, mid)
+                };
+                (
+                    centre,
+                    self.draw() * std::f32::consts::TAU,
+                    lo + (hi - lo) * self.draw(),
+                )
+            };
+            let pos = [
+                origin[0] + radius * angle.sin(),
+                origin[1],
+                origin[2] + radius * angle.cos(),
+            ];
+            let Some(xz) = ai.quantize_xz(pos) else {
+                continue;
+            };
+            let first = ai.vertices.partition_point(|v| v.xz < xz);
+            let Some(node) = ai.vertices[first..]
+                .iter()
+                .take_while(|v| v.xz == xz)
+                .enumerate()
+                .map(|(i, _)| (i + first) as u32)
+                .min_by(|&a, &b| {
+                    let dy = |i| (ai.vertex_position(i).unwrap()[1] - pos[1]).abs();
+                    dy(a).total_cmp(&dy(b))
+                })
+            else {
+                continue;
+            };
+            let at = ai.vertex_position(node)?;
+            if distance(at, centre) <= mid
+                && node != member.level_vertex_id
+                && !reserved.contains(&node)
+                && spatial::default_destination_allowed(zones, at)
+            {
+                return Some(node);
+            }
+        }
+        None
+    }
+}
+
 impl Route {
     fn prepare(
         old: Option<Self>,
@@ -397,6 +472,12 @@ impl AlifeManager {
         let mut facing = Vec::new();
         let mut waiting = Vec::new();
         let mut camp_clocks = Vec::new();
+        let mut homes = Vec::new();
+        let mut reserved = self
+            .local_jobs
+            .values()
+            .filter_map(|j| j.home?.goal)
+            .collect::<BTreeSet<_>>();
         cache.expired.clear();
         for (&id, job) in &self.local_jobs {
             let dt = available(id);
@@ -410,18 +491,104 @@ impl AlifeManager {
             }
             let Some(m) = self.entity(id).filter(|m| {
                 m.online
-                    && m.role == EntityRole::Stalker
+                    && matches!(m.role, EntityRole::Stalker | EntityRole::Mutant)
                     && m.health > 0.
                     && m.velocity == [0.; 3]
                     && self.entity_on_active_level(m)
             }) else {
                 continue;
             };
-            let Some(ScopAlifePayload::Stalker(s)) = m.source_scop.as_ref().map(|p| &p.payload)
-            else {
-                continue;
+            let monster = match m.source_scop.as_ref().map(|p| &p.payload) {
+                Some(ScopAlifePayload::Stalker(s)) if job.home.is_none() => &s.human.monster,
+                Some(ScopAlifePayload::Mutant(s)) if job.home.is_some() => &s.monster,
+                _ => continue,
             };
-            if s.human.monster.smart_terrain_id != job.smart || !s.human.monster.task_reached {
+            if monster.smart_terrain_id != job.smart || !monster.task_reached {
+                continue;
+            }
+            if let Some(mut home) = job.home {
+                let Some(smart) = self.entity(job.smart) else {
+                    continue;
+                };
+                let Some(centre) = ai.vertex_position(smart.level_vertex_id) else {
+                    continue;
+                };
+                let Some(game) = self.game_graph() else {
+                    continue;
+                };
+                let Some(anchor) = game.vertices.get(smart.game_vertex_id as usize) else {
+                    continue;
+                };
+                let level = anchor.level_id;
+                if home.speed <= 0.
+                    || game
+                        .vertices
+                        .get(m.game_vertex_id as usize)
+                        .is_none_or(|v| v.level_id != level)
+                    || game
+                        .cross_table_for_level(level)
+                        .is_some_and(|t| t.header.level_guid != ai.header.guid)
+                {
+                    continue;
+                }
+                let zones = zones.get_or_insert_with(restrictions);
+                let delta =
+                    std::time::Duration::try_from_secs_f32(dt).unwrap_or(std::time::Duration::MAX);
+                let budget = delta.saturating_sub(home.pause);
+                home.pause = home.pause.saturating_sub(delta);
+                if budget.is_zero() {
+                    homes.push((id, home));
+                    continue;
+                }
+                if home.goal.is_some_and(|g| {
+                    ai.vertex_position(g)
+                        .is_none_or(|pos| distance(pos, centre) > home.radii[1])
+                }) {
+                    home.goal = None;
+                }
+                if home.goal.is_none() {
+                    home.goal = home.choose(ai, centre, m, &reserved, zones);
+                }
+                let Some(goal) = home.goal else {
+                    home.pause = std::time::Duration::from_secs(1);
+                    homes.push((id, home));
+                    continue;
+                };
+                reserved.insert(goal);
+                let mut route = Route::prepare(
+                    old.remove(&id),
+                    job.smart,
+                    goal,
+                    ai,
+                    m.position,
+                    dt,
+                    |start| path(ai, start, goal, &mut cache.workspace, zones),
+                );
+                let endpoint = ai.vertex_position(goal);
+                if route.nodes.len() == 1 {
+                    route.next = 1;
+                }
+                if !route.nodes.is_empty()
+                    && let Some((node, done)) =
+                        route.walk(ai, zones, budget.as_secs_f32() * home.speed, 0, endpoint)
+                {
+                    route.moved = route.position != m.position;
+                    let gv = game
+                        .resolve_game_vertex_from_level(level, node)
+                        .map_or(m.game_vertex_id, |p| p.0);
+                    if route.moved || node != m.level_vertex_id || gv != m.game_vertex_id {
+                        moves.push((id, route.position, node, gv));
+                    }
+                    if done {
+                        home.goal = None;
+                        home.pause = std::time::Duration::from_secs(1);
+                    }
+                    cache.paths.insert(id, route);
+                } else {
+                    home.goal = None;
+                    home.pause = std::time::Duration::from_secs(2);
+                }
+                homes.push((id, home));
                 continue;
             }
             let patrol = self.patrol_paths.get(&job.path);
@@ -558,6 +725,9 @@ impl AlifeManager {
                     cache.expired.insert(id);
                 }
             }
+        }
+        for (id, home) in homes {
+            self.local_jobs.get_mut(&id).unwrap().home = Some(home);
         }
         self.online_routes = cache;
         for (id, pos, node, vertex) in moves {
@@ -790,6 +960,7 @@ mod tests {
         sim.local_jobs.insert(
             member,
             LocalJob {
+                home: None,
                 animpoint: None,
                 smart: target.id,
                 section: format!("logic@{path}"),

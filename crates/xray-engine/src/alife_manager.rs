@@ -45,8 +45,18 @@ pub(crate) struct Animpoint {
     pub elapsed: std::time::Duration,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MonsterHome {
+    pub radii: [f32; 3],
+    pub speed: f32,
+    pub goal: Option<u32>,
+    pub seed: u32,
+    pub pause: std::time::Duration,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LocalJob {
+    pub home: Option<MonsterHome>,
     pub animpoint: Option<Animpoint>,
     pub smart: u16,
     pub section: String,

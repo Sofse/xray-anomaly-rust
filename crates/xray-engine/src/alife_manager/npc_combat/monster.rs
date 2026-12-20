@@ -35,6 +35,7 @@ pub(super) enum MonsterGait {
     #[default]
     Idle,
     InjuredIdle,
+    Walk,
     Run,
     InjuredRun,
 }
@@ -48,6 +49,7 @@ impl MonsterGait {
         };
         [
             (Self::Idle, "stand_idle_"),
+            (Self::Walk, "stand_walk_fwd_"),
             (Self::Run, run),
             (Self::InjuredIdle, "stand_idle_dmg_"),
             (Self::InjuredRun, "stand_run_dmg_"),
@@ -332,6 +334,7 @@ impl MonsterState {
         &mut self,
         profile: &MonsterProfile,
         active_path: bool,
+        home_walk: bool,
         health: f32,
         now: f32,
     ) {
@@ -347,6 +350,8 @@ impl MonsterState {
             } else {
                 MonsterGait::Idle
             }
+        } else if home_walk && self.animation.locomotion.contains_key(&MonsterGait::Walk) {
+            MonsterGait::Walk
         } else if injured
             && self
                 .animation
@@ -550,7 +555,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{section}"));
             let mut state = MonsterState::new(&profile, 0.);
             for (moving, health) in [(false, 1.), (true, 1.), (true, 0.1), (false, 0.1)] {
-                state.update_gait(&profile, moving, health, 0.);
+                state.update_gait(&profile, moving, false, health, 0.);
                 eprintln!("{section} {:?} {:?}", state.gait, state.gait_clip_name());
                 let name = state.gait_clip_name().unwrap();
                 assert!(name.starts_with(if moving { "stand_run_" } else { "stand_idle_" }));
@@ -565,6 +570,14 @@ mod tests {
                 );
                 assert!(!state.posed_surfaces(0.1).unwrap().is_empty());
             }
+            state.update_gait(&profile, true, true, 1., 0.);
+            let walk = state.gait_clip_name().unwrap();
+            eprintln!("{section} home {walk}");
+            assert!(walk.starts_with("stand_walk_fwd_"));
+            assert_ne!(
+                state.posed_surfaces(0.1).unwrap(),
+                state.posed_surfaces(0.25).unwrap()
+            );
             for &clip in &profile.attacks {
                 state.cycle = Some(AttackCycle {
                     clip,

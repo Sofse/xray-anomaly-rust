@@ -1080,6 +1080,7 @@ fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
                         .gait_clip_name()
                         .is_some_and(|clip| clip.starts_with("stand_idle_"));
                 }
+                monster::MonsterGait::Walk => panic!("unexpected home walk during combat"),
                 monster::MonsterGait::Run => {
                     submitted_run |= submitted;
                     if !run_motion && (!dx12 || submitted_run) {

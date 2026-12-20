@@ -811,13 +811,15 @@ impl AlifeManager {
             self.move_combatant(id, brain, profile, frame);
             if let Some(profile) = profile {
                 self.step_monster_attack(id, brain, profile, frame, orders);
-                let active_path = (brain.controller.is_some() && brain.waypoint < brain.path.len())
-                    || self.online_routes.walking(id);
+                let pursuit = brain.controller.is_some() && brain.waypoint < brain.path.len();
+                let active_path = pursuit || self.online_routes.walking(id);
+                let home_walk = !pursuit && brain.target.is_none()
+                    && self.local_jobs.get(&id).is_some_and(|job| job.home.is_some());
                 let health = self.entities[&id].health;
                 brain
                     .monster
                     .get_or_insert_with(|| monster::MonsterState::new(profile, frame.now))
-                    .update_gait(profile, active_path, health, frame.now);
+                    .update_gait(profile, active_path, home_walk, health, frame.now);
                 continue;
             }
             if brain.action == NpcCombatAction::Fire

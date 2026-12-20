@@ -485,6 +485,10 @@ impl AlifeManager {
                     a.cover, a.state, a.clip, a.elapsed.as_nanos()
                 ).unwrap();
             }
+            if let Some(home) = job.home {
+                write!(jobs, "\t\t\t\t{} {} {}", home.goal.unwrap_or(u32::MAX),
+                    home.seed, home.pause.as_nanos()).unwrap();
+            }
             jobs.push('\n');
         }
         if !jobs.is_empty() {
@@ -534,6 +538,18 @@ impl AlifeManager {
                                 .map(std::time::Duration::from_nanos).unwrap_or_default(),
                         })
                     });
+                    // Home dimensions and speed are rebound from Lua and LTX.
+                    let home = parts.next().and_then(|row| {
+                        let mut fields = row.split_whitespace();
+                        let goal = fields.next()?.parse::<u32>().ok()?;
+                        Some(MonsterHome {
+                            radii: [0.; 3], speed: 0.,
+                            goal: (goal != u32::MAX).then_some(goal),
+                            seed: fields.next()?.parse().ok()?,
+                            pause: std::time::Duration::from_nanos(fields.next()?.parse().ok()?)
+                                .min(std::time::Duration::from_secs(2)),
+                        })
+                    });
                     let fields: Vec<_> = line.splitn(5, ' ').collect();
                     if let [id, smart, point, section, path] = fields.as_slice()
                         && let (Ok(id), Ok(smart), Ok(point)) =
@@ -541,11 +557,17 @@ impl AlifeManager {
                         && self
                             .entities
                             .get(&id)
-                            .is_some_and(|e| e.role == EntityRole::Stalker && e.health > 0.)
+                            .is_some_and(|e| e.health > 0. && match e.role {
+                                EntityRole::Stalker => home.is_none(),
+                                EntityRole::Mutant => home.is_some() && path.is_empty()
+                                    && look.is_none() && look_remaining.is_none() && animpoint.is_none(),
+                                _ => false,
+                            })
                     {
                         self.local_jobs.insert(
                             id,
                             LocalJob {
+                                home,
                                 animpoint,
                                 smart,
                                 point,

@@ -4,6 +4,8 @@
 
 ### Added
 
+- At Cordon home sites, online mutant packs spread out and walk between individual destinations chosen within the Lua home radii. Saving preserves each member’s destination and rest timer.
+- Au Cordon, les mutants en ligne se dispersent autour de leur repaire et marchent entre des points individuels choisis dans les rayons définis par Lua. La sauvegarde conserve la destination et le temps de repos de chaque membre.
 - Cordon squads now keep their arrival time across saves even when Lua accepts a nearby graph vertex. Squads waiting for a free destination also retain their next retry time.
 - Au Cordon, les escouades conservent leur heure d’arrivée après rechargement, même si Lua a accepté un sommet voisin. Les groupes qui attendent une destination libre gardent aussi la date de leur prochaine tentative.
 - On multi-point Cordon patrols, stalkers can stop, face a Lua-selected target and resume their route when the wait ends. Reloading preserves the waypoint and remaining wait.
