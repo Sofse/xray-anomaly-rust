@@ -335,6 +335,7 @@ impl AlifeManager {
         // Jobs belong to individual residents. They must never steer the
         // abstract squad or override a travel order, even a blocked one.
         let mut progress = Vec::new();
+        let mut facing = Vec::new();
         for (&id, job) in &self.local_jobs {
             if unavailable.contains(&id)
                 || self.npc_combat_state(id).is_some_and(|(action, target)| {
@@ -428,6 +429,19 @@ impl AlifeManager {
             if route.moved || node != m.level_vertex_id || vertex != m.game_vertex_id {
                 moves.push((id, route.position, node, vertex));
             }
+            if done
+                && let Some((name, index)) = &job.look
+                && let Some(target) = self
+                    .patrol_paths
+                    .get(name)
+                    .and_then(|p| p.points.get(*index))
+            {
+                let dx = target.pos[0] - route.position[0];
+                let dz = target.pos[2] - route.position[2];
+                if dx.hypot(dz) > f32::EPSILON {
+                    facing.push((id, dx.atan2(dz)));
+                }
+            }
             if done && let Some(next) = next_point(patrol, job.point, &mut cache.patrol_seed) {
                 progress.push((id, next));
             }
@@ -449,6 +463,13 @@ impl AlifeManager {
             member.game_vertex_id = vertex;
             member.dirty_net_sync = true;
             self.reposition_server_items_for_parent(id, pos);
+        }
+        // The last step faces the travel direction. A stationary guard then
+        // looks along the sight line selected by the installed Lua scheme.
+        for (id, yaw) in facing {
+            let member = self.entities.get_mut(&id).unwrap();
+            member.dirty_net_sync |= member.angle[1] != yaw;
+            member.angle[1] = yaw;
         }
         for (id, leader, arrived) in groups {
             let Some(m) = self.entity(leader) else {
@@ -664,6 +685,7 @@ mod tests {
                 section: format!("logic@{path}"),
                 path: path.into(),
                 point: 0,
+                look: None,
             },
         );
         for _ in 0..400 {

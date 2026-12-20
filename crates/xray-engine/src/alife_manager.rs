@@ -40,6 +40,7 @@ pub(crate) struct LocalJob {
     pub section: String,
     pub path: String,
     pub point: usize,
+    pub look: Option<(String, usize)>,
 }
 pub use squads::SquadRegistrationError;
 pub use spatial::{RestrictionKind, SpatialZone};

@@ -97,6 +97,27 @@ impl ScriptEngine {
         }
         self.execute(code.as_bytes(), "@xray/patrols.lua")
     }
+    pub fn post_look(
+        &mut self,
+        smart: u16,
+        id: u16,
+        saved: Option<usize>,
+    ) -> Result<Option<(String, usize)>, ScriptError> {
+        let index = saved.map_or_else(|| "nil".into(), |n| n.to_string());
+        let row = self.planning_result(&format!(
+            "debug.getregistry()['xray.alife.planning'].post_look({smart},{id},{index})"
+        ))?;
+        if row.is_empty() {
+            return Ok(None);
+        }
+        let error = || ScriptError {
+            source: "move_mgr.choose_look_point".into(),
+            message: "invalid look point".into(),
+        };
+        let (index, path) = row.split_once(' ').ok_or_else(error)?;
+        Ok(Some((path.into(), index.parse().map_err(|_| error())?)))
+    }
+
     pub fn local_job(
         &mut self,
         smart: u16,

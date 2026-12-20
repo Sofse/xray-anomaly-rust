@@ -31,7 +31,11 @@ route.__index=route
 function route:count() return #self end
 function route:game_vertex_id(i) return self[i+1][1] end
 function route:level_vertex_id(i) return self[i+1][2] end
-function route:flags(i) return self[i+1][3] end
+local flags={}
+flags.__index=flags
+function flags:get() return self.value end
+function flags:equal(other) return self.value==other:get() end
+function route:flags(i) return setmetatable({value=self[i+1][3]},flags) end
 function route:name(i) return self[i+1][4] end
 function route:point(i)
     local pt=self[i+1]
@@ -90,6 +94,32 @@ function bridge.job(smart,id,prior)
         assert(zone.npc_by_job_section[job.section]==id)
         registry["xray.alife.result"]=job.section.." "..(job.alife_task and job.alife_task.path or "")
     end
+end
+-- Static walker posts use the same zero-based look selection as move_mgr.
+function bridge.post_look(smart,id,saved)
+    registry["xray.alife.result"]=""
+    local zone=assert(bridge.smarts[smart])
+    local job=assert(zone:getJob(id))
+    local walk=job.alife_task and job.alife_task.path
+    if not walk or patrol(walk):count()~=1 then return end
+    local ini=job.ltx or zone.ltx
+    local active=ini:r_string_ex(job.section,"active")
+    local suffix=active and ini:r_string_ex(active,"path_look")
+    if not suffix then return end
+    local prefix=gulag_general.get_job_prefix_name(job) or (zone:name().."_")
+    local name=(prefix=="nil" and "" or prefix)..suffix
+    if not level.patrol_path_exists(name) then return end
+    local look=patrol(name)
+    local flag=patrol(walk):flags(0)
+    local index
+    if flag:get()==0 then
+        index=0
+    elseif saved and saved>=0 and saved<look:count() and look:flags(saved):equal(flag) then
+        index=saved
+    else
+        index=move_mgr.choose_look_point(look,utils_obj.path_parse_waypoints(name),flag)
+    end
+    if index then registry["xray.alife.result"]=index.." "..name end
 end
 function bridge.stalker(id,community,profile,name,rank,reputation)
     local obj=assert(alife():object(id))

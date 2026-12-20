@@ -462,12 +462,16 @@ impl AlifeManager {
         let mut jobs = String::new();
         for (id, job) in &self.local_jobs {
             use std::fmt::Write;
-            writeln!(
+            write!(
                 jobs,
                 "{id} {} {} {} {}",
                 job.smart, job.point, job.section, job.path
             )
             .unwrap();
+            if let Some((path, index)) = &job.look {
+                write!(jobs, "\t{index} {path}").unwrap();
+            }
+            jobs.push('\n');
         }
         if !jobs.is_empty() {
             chunks.push((JOB_CHUNK, jobs.into_bytes()));
@@ -494,6 +498,13 @@ impl AlifeManager {
         self.extra_chunks.retain(|(tag, data)| {
             if *tag == JOB_CHUNK {
                 for line in std::str::from_utf8(data).unwrap_or_default().lines() {
+                    let (line, look) =
+                        line.split_once('\t').map_or((line, None), |(line, extra)| {
+                            let look = extra
+                                .split_once(' ')
+                                .and_then(|(index, name)| Some((name.into(), index.parse().ok()?)));
+                            (line, look)
+                        });
                     let fields: Vec<_> = line.splitn(5, ' ').collect();
                     if let [id, smart, point, section, path] = fields.as_slice()
                         && let (Ok(id), Ok(smart), Ok(point)) =
@@ -510,6 +521,7 @@ impl AlifeManager {
                                 point,
                                 section: section.to_string(),
                                 path: path.to_string(),
+                                look,
                             },
                         );
                     }

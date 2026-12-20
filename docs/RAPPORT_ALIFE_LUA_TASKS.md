@@ -78,11 +78,17 @@ A path job uses directed `level.ai` links and the patrol graph’s weighted outg
 
 The installed test `stock_lua_cordon_planning` loaded jobs for all 21 terrains. Two novices received `guard_1_walk` and `guard_3_walk` at `esc_smart_terrain_4_9`. The first reached level vertex 196748. A second reload preserved both assignments. Cancellation cleared both the Rust jobs and Lua section owners before the board selected another target. The test covers server jobs and navigation. Client animations, sleeping, trading, and non-path schemes at campfires and covers remain open.
 
+### Fixed guard orientation
+
+For a single walk point, the bridge resolves `path_look` from the active job section. As in `move_mgr.script`, a zero walk flag uses the first look point. Other flags use `move_mgr.choose_look_point` with the original waypoint parameters and weights. The optional look path and index in `JOB1` preserve the choice across reloads. Earlier records still load. The guard turns on arrival. Timed changes of pose and scanning between multiple targets remain open.
+
 ## Scope
 
 Automatic creation covers common groups without a scripted target in the Cordon. Story roles, faction-controlled respawn tables, tactical navigation, crowd collisions, Warfare and inter-level simulation remain outside this scenario. The particle and sound resources needed by xr_effects and surge_manager are resolved at script load. Playback is outside the scenario. An interactive game session was not exercised.
 
 ## Résumé français
+
+À un poste fixe, le gestionnaire Lua sélectionne un point de regard selon les indicateurs et les poids de `path_look`. Le garde se tourne vers ce point à son arrivée. Le chemin de regard et son indice sont conservés dans la sauvegarde. Les changements de pose et le balayage périodique restent à intégrer.
 
 Les 21 terrains du Cordon chargent leurs postes via `gulag_general`. À l’arrivée, `select_npc_job` choisit les postes disponibles. Le test a attribué deux gardes à `esc_smart_terrain_4_9` et vérifié le déplacement du premier PNJ vers la cellule 196748. Les postes et le point courant sont sauvegardés dans `JOB1`. Une nouvelle affectation libère les anciens postes. La marche utilise une vitesse fixe de 1,4 m/s. Les animations, le sommeil, les échanges et les activités sans chemin aux feux de camp ou aux abris restent à intégrer.
 

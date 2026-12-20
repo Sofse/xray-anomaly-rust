@@ -180,6 +180,11 @@ impl EngineRuntime {
                             .map(|_| j.point)
                     })
                     .unwrap_or(0);
+                let saved = prior
+                    .filter(|j| j.section == section && j.path == path)
+                    .and_then(|j| j.look.as_ref())
+                    .map(|(_, n)| *n);
+                let look = self.scripts.post_look(smart, id, saved)?;
                 sim.local_jobs.insert(
                     id,
                     crate::alife_manager::LocalJob {
@@ -187,6 +192,7 @@ impl EngineRuntime {
                         section,
                         path,
                         point,
+                        look,
                     },
                 );
             } else {
@@ -612,7 +618,9 @@ mod tests {
         let ai = rt.world.as_ref().unwrap().level_ai.as_ref().unwrap();
         for _ in 0..1200 {
             sim.step_online_squads(0.1, ai);
-            if sim.entities[&guard].level_vertex_id == post.level_vertex_id {
+            if sim.entities[&guard].level_vertex_id == post.level_vertex_id
+                && sim.entities[&guard].position == post.pos
+            {
                 break;
             }
         }
@@ -623,6 +631,12 @@ mod tests {
         );
         assert_ne!(resident.position, start);
         assert_eq!(resident.level_vertex_id, post.level_vertex_id);
+        let (path, index) = job.look.as_ref().expect("assigned guard look point");
+        let look = &sim.patrol_paths[path].points[*index];
+        assert_eq!(look.flags, post.flags);
+        let yaw = (look.pos[0] - resident.position[0]).atan2(look.pos[2] - resident.position[2]);
+        assert!((resident.angle[1] - yaw).abs() < 0.0001);
+        eprintln!("Guard faces {path} point {index} at {yaw} radians");
         check_inventory(sim);
         let bytes = sim.export_to_scop(None).to_anomaly_scop_bytes().unwrap();
         drop(rt);
