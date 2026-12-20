@@ -13,6 +13,58 @@ struct Rig {
     model: OgfModel,
     bind: Vec<BonePoseMatrices>,
     reference: String,
+    camp_clips: BTreeMap<String, Option<CampClip>>,
+}
+
+#[derive(Clone, Copy)]
+struct CampClip {
+    library: usize,
+    motion: usize,
+    speed: f32,
+    duration: f32,
+}
+
+impl CampClip {
+    fn resolve(
+        vfs: &VirtualFileSystem,
+        refs: &[String],
+        libraries: &mut BTreeMap<String, Option<OmfMotions>>,
+        name: &str,
+    ) -> Option<Self> {
+        for (library, path) in refs.iter().enumerate() {
+            let Some(motions) = libraries
+                .entry(path.clone())
+                .or_insert_with(|| load_omf_from_vfs(vfs, path).ok())
+                .as_ref()
+            else {
+                continue;
+            };
+            let Some((_, def)) = motions
+                .find_def(name)
+                .filter(|(_, d)| !d.is_fx() && d.speed.is_finite() && d.speed > 0.)
+            else {
+                continue;
+            };
+            let motion = usize::from(def.motion);
+            let clip = motions
+                .clips
+                .get(motion)
+                .filter(|clip| clip.frame_count > 0)?;
+            return Some(Self {
+                library,
+                motion,
+                speed: def.speed,
+                duration: clip.duration_seconds(),
+            });
+        }
+        None
+    }
+
+    // One-shot motions stop on the last key. The interpolator would
+    // otherwise blend back to the first frame during the final interval.
+    fn entry_seconds(self) -> f32 {
+        (self.duration - xray_formats::omf::SAMPLE_SPF).max(0.) / self.speed
+    }
 }
 
 impl Rig {
@@ -35,6 +87,7 @@ impl Rig {
             model,
             bind,
             reference,
+            camp_clips: Default::default(),
         })
     }
 }
@@ -211,7 +264,7 @@ impl PoseCache {
             .rigs
             .entry(visual.to_owned())
             .or_insert_with(|| Rig::load(vfs, visual))
-            .as_ref()?;
+            .as_mut()?;
         let skeleton = rig.model.skeleton.as_ref()?;
         let camp = if !walking && combat.is_none() {
             alife
@@ -249,26 +302,36 @@ impl PoseCache {
                 cfg.read_i32(&item.section, "animation_slot", 0)
             });
         let (pose, torso) = if let Some(camp) = camp {
-            let mut sample = None;
-            for name in &skeleton.motion_refs {
-                let Some(library) = self
-                    .libraries
-                    .entry(name.clone())
-                    .or_insert_with(|| load_omf_from_vfs(vfs, name).ok())
-                    .as_ref()
-                else {
-                    continue;
+            let refs = &skeleton.motion_refs;
+            let mut resolve = |name: &str| {
+                *rig.camp_clips
+                    .entry(name.to_owned())
+                    .or_insert_with(|| CampClip::resolve(vfs, refs, &mut self.libraries, name))
+            };
+            let elapsed = camp.elapsed.as_secs_f32();
+            let entry = camp
+                .entry
+                .as_deref()
+                .and_then(|name| resolve(name).map(|clip| (name, clip)));
+            let duration = entry.map_or(0., |(_, clip)| clip.entry_seconds());
+            let (name, clip, time) =
+                if let Some((name, clip)) = entry.filter(|_| elapsed < duration) {
+                    (name, clip, elapsed * clip.speed)
+                } else {
+                    let idle = resolve(&camp.clip)?;
+                    (
+                        camp.clip.as_str(),
+                        idle,
+                        ((elapsed - duration) * idle.speed).rem_euclid(idle.duration),
+                    )
                 };
-                let Some((_, def)) = library.find_def(&camp.clip) else {
-                    continue;
-                };
-                let index = usize::from(def.motion);
-                let clip = library.clips.get(index)?;
-                let time = (now * def.speed).rem_euclid(clip.duration_seconds());
-                sample = Some(library.evaluate_skeleton_pose(skeleton, index, time).ok()?);
-                break;
-            }
-            (sample?, camp.clip.clone())
+            let library = self.libraries.get(&refs[clip.library])?.as_ref()?;
+            (
+                library
+                    .evaluate_skeleton_pose(skeleton, clip.motion, time)
+                    .ok()?,
+                name.to_owned(),
+            )
         } else {
             let motions = self
                 .libraries
@@ -344,6 +407,22 @@ impl PoseCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn camp_entry_stops_at_last_key_and_scales_by_motion_speed() {
+        let clip = CampClip {
+            library: 0,
+            motion: 0,
+            speed: 2.,
+            duration: 31. * xray_formats::omf::SAMPLE_SPF,
+        };
+        assert!((clip.entry_seconds() - 0.5).abs() < 1e-6);
+        let single = CampClip {
+            duration: xray_formats::omf::SAMPLE_SPF,
+            ..clip
+        };
+        assert_eq!(single.entry_seconds(), 0.);
+    }
 
     #[test]
     fn combat_steps_are_relative_to_aim_yaw() {

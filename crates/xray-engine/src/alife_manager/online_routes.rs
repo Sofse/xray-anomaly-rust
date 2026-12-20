@@ -367,6 +367,7 @@ impl AlifeManager {
         let mut progress = Vec::new();
         let mut facing = Vec::new();
         let mut waiting = Vec::new();
+        let mut camp_clocks = Vec::new();
         cache.expired.clear();
         for (&id, job) in &self.local_jobs {
             if unavailable.contains(&id)
@@ -482,6 +483,9 @@ impl AlifeManager {
                     facing.push((id, dx.atan2(dz)));
                 }
             }
+            if cover.is_some() {
+                camp_clocks.push((id, done && !route.moved && route.position == pos));
+            }
             if done && let Some(c) = cover {
                 // xr_animpoint angle_to_direction uses Fvector::setHP.
                 facing.push((id, -c.angle[1]));
@@ -496,6 +500,21 @@ impl AlifeManager {
         }
         let elapsed =
             std::time::Duration::try_from_secs_f32(dt).unwrap_or(std::time::Duration::MAX);
+        // This clock also runs for off-camera residents. Approaching the
+        // point again after a displacement restarts the entry movement.
+        for (id, seated) in camp_clocks {
+            if let Some(camp) = self
+                .local_jobs
+                .get_mut(&id)
+                .and_then(|job| job.animpoint.as_mut())
+            {
+                camp.elapsed = if seated {
+                    camp.elapsed.saturating_add(elapsed)
+                } else {
+                    std::time::Duration::ZERO
+                };
+            }
+        }
         for id in waiting {
             if let Some(left) = &mut self.local_jobs.get_mut(&id).unwrap().look_remaining {
                 *left = left.saturating_sub(elapsed);

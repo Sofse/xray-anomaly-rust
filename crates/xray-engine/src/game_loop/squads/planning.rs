@@ -211,11 +211,24 @@ impl EngineRuntime {
                     let saved = prior
                         .and_then(|j| j.animpoint.as_ref())
                         .map_or("", |a| a.state.as_str());
-                    if let Some((cover, state, clip, weapon)) =
-                        self.scripts.animpoint(smart, id, saved)?
-                    {
-                        posture = Some(weapon);
-                        animpoint = Some(crate::alife_manager::Animpoint { cover, state, clip });
+                    if let Some(action) = self.scripts.animpoint(smart, id, saved)? {
+                        posture = Some(action.weapon);
+                        let elapsed = prior
+                            .and_then(|j| j.animpoint.as_ref())
+                            .filter(|a| {
+                                a.cover == action.cover
+                                    && a.state == action.state
+                                    && a.clip == action.idle
+                            })
+                            .map(|a| a.elapsed)
+                            .unwrap_or_default();
+                        animpoint = Some(crate::alife_manager::Animpoint {
+                            cover: action.cover,
+                            state: action.state,
+                            clip: action.idle,
+                            entry: action.entry,
+                            elapsed,
+                        });
                     }
                 }
                 let look_remaining = pose.as_ref().and_then(|p| {
@@ -908,8 +921,19 @@ mod tests {
         let initial = job.look.clone().unwrap();
         let ai = rt.world.as_ref().unwrap().level_ai.as_ref().unwrap();
         let sim = rt.alife.as_mut().unwrap();
+        let mut entry_save = None;
         for _ in 0..1200 {
             sim.step_online_squads(0.1, ai);
+            let activity = sim.local_jobs[&member].animpoint.as_ref().unwrap();
+            if entry_save.is_none() && !activity.elapsed.is_zero() {
+                let pose = poses.pose(&vfs, sim, member, &rt.inventory, 500.).unwrap();
+                assert_eq!(Some(&pose.torso), activity.entry.as_ref());
+                eprintln!("Entering seat {} after {:?}", pose.torso, activity.elapsed);
+                entry_save = Some((
+                    sim.export_to_scop(None).to_anomaly_scop_bytes().unwrap(),
+                    pose,
+                ));
+            }
             if sim.local_jobs[&watcher].look_remaining.unwrap().is_zero() {
                 break;
             }
@@ -944,7 +968,7 @@ mod tests {
         }
         assert!(changed);
         let sim = rt.alife.as_mut().unwrap();
-        let camp = sim.local_jobs[&member]
+        let mut camp = sim.local_jobs[&member]
             .animpoint
             .clone()
             .expect("assigned camp seat");
@@ -971,6 +995,9 @@ mod tests {
             .pose(&vfs, sim, member, &rt.inventory, 0.1)
             .expect("seated pose");
         assert_eq!(sitting.torso, camp.clip);
+        assert!(poses.pose(&vfs, sim, member, &rt.inventory, 500.).unwrap() == sitting);
+        sim.step_online_squads(0.5, ai);
+        camp = sim.local_jobs[&member].animpoint.clone().unwrap();
         let later = poses.pose(&vfs, sim, member, &rt.inventory, 0.6).unwrap();
         assert!(sitting.surfaces != later.surfaces);
         assert!(
@@ -991,7 +1018,7 @@ mod tests {
             poses
                 .pose(&vfs, restored, member, &rt.inventory, 0.1)
                 .unwrap()
-                == sitting
+                == later
         );
         if std::env::var_os("XRAY_GUARD_DX12").is_some() {
             rt.camera.position = [seat[0], seat[1] + 0.8, seat[2] - 2.];
@@ -1005,6 +1032,23 @@ mod tests {
             eprintln!("Camp DX12 animpoint draws {draws}");
             assert!(draws > 0);
         }
+        let (bytes, entry) = entry_save.expect("observed sit-down transition");
+        drop(rt);
+        let mut rt = runtime(vfs.clone(), Some(&bytes), false);
+        rt.start_cordon_planning(&vfs).unwrap();
+        let ai = rt.world.as_ref().unwrap().level_ai.as_ref().unwrap();
+        let sim = rt.alife.as_mut().unwrap();
+        assert!(poses.pose(&vfs, sim, member, &rt.inventory, 0.).unwrap() == entry);
+        sim.step_online_squads(0.15, ai);
+        let moving = poses.pose(&vfs, sim, member, &rt.inventory, 0.).unwrap();
+        assert_eq!(moving.torso, entry.torso);
+        assert!(moving.surfaces != entry.surfaces);
+        for _ in 0..80 {
+            sim.step_online_squads(0.1, ai);
+        }
+        let seated = poses.pose(&vfs, sim, member, &rt.inventory, 0.).unwrap();
+        assert_eq!(seated.torso, camp.clip);
+        eprintln!("Restored {} progressed to {}", entry.torso, seated.torso);
         for (index, mid) in members.iter().enumerate() {
             let sim = rt.alife.as_ref().unwrap();
             assert!(sim.server_items().values().any(|i| i.parent_id == *mid));

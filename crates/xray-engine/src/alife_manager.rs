@@ -39,6 +39,8 @@ pub(crate) struct Animpoint {
     pub cover: u16,
     pub state: String,
     pub clip: String,
+    pub entry: Option<String>,
+    pub elapsed: std::time::Duration,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

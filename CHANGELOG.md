@@ -4,6 +4,9 @@
 
 ### Added
 
+- Camp residents play the installed entry motion before the idle loop. Saves preserve progress through both phases.
+- Au camp, le PNJ joue le mouvement prévu pour s’asseoir avant de passer à la pose de repos. La sauvegarde conserve la progression des deux phases.
+
 - At `esc_smart_terrain_5_7` in the Cordon, a squad member can now walk to an assigned camp seat and use its seated animation while another stands guard.
 - Au Cordon, sur `esc_smart_terrain_5_7`, un membre de l’escouade peut rejoindre sa place au camp et s’asseoir pendant qu’un autre monte la garde.
 

@@ -130,7 +130,9 @@ function bridge.animpoint(smart,id,saved)
     local entry=bridge.animstates[def.animstate]
     local idle=entry and entry.idle and entry.idle[0]
     if type(idle)~="string" then return end
-    registry["xray.alife.result"]=cover.id.." "..state.." "..idle.." "..def.weapon
+    local into=entry.into and entry.into[0]
+    local first=type(into)=="table" and into[1] or nil
+    registry["xray.alife.result"]=cover.id.." "..state.." "..idle.." "..def.weapon.." "..(type(first)=="string" and first or "-")
 end
 -- Static walker posts use the same zero-based look selection as move_mgr.
 function bridge.post_look(smart,id,saved)

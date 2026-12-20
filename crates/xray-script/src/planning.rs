@@ -8,6 +8,14 @@ pub enum WeaponPosture {
     Hidden,
 }
 
+pub struct AnimpointAction {
+    pub cover: u16,
+    pub state: String,
+    pub idle: String,
+    pub entry: Option<String>,
+    pub weapon: WeaponPosture,
+}
+
 pub struct PostLook {
     pub path: String,
     pub index: usize,
@@ -127,13 +135,13 @@ impl ScriptEngine {
         smart: u16,
         id: u16,
         saved: &str,
-    ) -> Result<Option<(u16, String, String, WeaponPosture)>, ScriptError> {
+    ) -> Result<Option<AnimpointAction>, ScriptError> {
         let row = self.planning_result(&format!(
             "debug.getregistry()['xray.alife.planning'].animpoint({smart},{id},{})",
             lua_string(saved)
         ))?;
         let fields: Vec<_> = row.split_whitespace().collect();
-        let [cover, state, clip, weapon] = fields.as_slice() else {
+        let [cover, state, clip, weapon, entry] = fields.as_slice() else {
             return Ok(None);
         };
         let posture = match *weapon {
@@ -142,10 +150,13 @@ impl ScriptEngine {
             "none" => WeaponPosture::Hidden,
             _ => return Ok(None),
         };
-        Ok(cover
-            .parse()
-            .ok()
-            .map(|id| (id, (*state).into(), (*clip).into(), posture)))
+        Ok(cover.parse().ok().map(|id| AnimpointAction {
+            cover: id,
+            state: (*state).into(),
+            idle: (*clip).into(),
+            weapon: posture,
+            entry: (*entry != "-").then(|| (*entry).into()),
+        }))
     }
 
     pub fn post_look(

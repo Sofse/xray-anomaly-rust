@@ -476,7 +476,10 @@ impl AlifeManager {
             }
             if let Some(a) = &job.animpoint {
                 // A cover job has no patrol look point or remaining wait.
-                write!(jobs, "\t\t\t{} {} {}", a.cover, a.state, a.clip).unwrap();
+                write!(
+                    jobs, "\t\t\t{} {} {} {}",
+                    a.cover, a.state, a.clip, a.elapsed.as_nanos()
+                ).unwrap();
             }
             jobs.push('\n');
         }
@@ -520,6 +523,10 @@ impl AlifeManager {
                             cover: fields.next()?.parse().ok()?,
                             state: fields.next()?.into(),
                             clip: fields.next()?.into(),
+                            // Resolve the entry clip from the installed Lua state on load.
+                            entry: None,
+                            elapsed: fields.next().and_then(|n| n.parse().ok())
+                                .map(std::time::Duration::from_nanos).unwrap_or_default(),
                         })
                     });
                     let fields: Vec<_> = line.splitn(5, ' ').collect();
