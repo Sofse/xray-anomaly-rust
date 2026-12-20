@@ -200,19 +200,42 @@ impl EngineRuntime {
                     if saved.is_some_and(|h| h.speed > 0.) {
                         continue;
                     }
-                    let speed = self
-                        .inventory
-                        .item_settings
-                        .as_ref()
-                        .and_then(|cfg| cfg.read_str(&member.section, "Velocity_WalkFwdNormal"))
-                        .and_then(|v| v.split(',').next()?.trim().parse::<f32>().ok())
-                        .filter(|v| v.is_finite() && *v > 0.);
-                    let (Some(radii), Some(speed)) = (self.scripts.monster_home(smart, id)?, speed)
-                    else {
+                    let Some(cfg) = self.inventory.item_settings.as_ref() else {
+                        return Err(squad_error("missing monster movement settings"));
+                    };
+                    let species = cfg.read_str(&member.section, "species").unwrap_or_default();
+                    let velocity = |key: &str| {
+                        cfg.read_str(&member.section, key)?
+                            .split(',')
+                            .next()?
+                            .trim()
+                            .parse::<f32>()
+                            .ok()
+                            .filter(|v| v.is_finite() && *v > 0.)
+                    };
+                    let (Some(radii), Some(speed)) = (
+                        self.scripts.monster_home(smart, id)?,
+                        velocity("Velocity_WalkFwdNormal"),
+                    ) else {
                         sim.release_local_job(id);
                         continue;
                     };
+                    let injured =
+                        if matches!(species, "dog" | "pseudodog" | "cat" | "boar" | "flesh") {
+                            velocity("DamagedThreshold").zip(velocity("Velocity_WalkFwdDamaged"))
+                        } else {
+                            None
+                        };
+                    let smelling_speed = if species == "dog" {
+                        velocity("Velocity_WalkSmelling")
+                    } else {
+                        None
+                    };
                     let home = crate::alife_manager::MonsterHome {
+                        injured,
+                        smelling_speed,
+                        smelling: smelling_speed.is_some() && saved.is_some_and(|h| h.smelling),
+                        smell_remaining: saved.map_or(0, |h| h.smell_remaining),
                         radii,
                         speed,
                         goal: saved.and_then(|h| h.goal),
@@ -1696,6 +1719,33 @@ mod tests {
             assert!(dist(centre, ai.vertex_position(h.goal.unwrap()).unwrap()) <= h.radii[1]);
             homes.insert(m, job.clone());
         }
+        for _ in 0..1800 {
+            if members
+                .iter()
+                .all(|m| sim.local_jobs[m].home.unwrap().goal.is_some())
+                && members
+                    .iter()
+                    .any(|m| sim.local_jobs[m].home.unwrap().smelling)
+            {
+                break;
+            }
+            sim.step_online_squads(0.1, ai);
+        }
+        let dog = *members
+            .iter()
+            .find(|m| sim.local_jobs[m].home.unwrap().smelling)
+            .expect("short sniffing leg");
+        for &m in &members {
+            let job = &sim.local_jobs[&m];
+            assert!(job.home.unwrap().goal.is_some());
+            homes.insert(m, job.clone());
+        }
+        let h = homes[&dog].home.unwrap();
+        assert_eq!(h.smelling_speed, Some(0.8));
+        eprintln!(
+            "Dog {dog} resumes sniffing toward {:?}, {} more short legs",
+            h.goal, h.smell_remaining
+        );
         let snapshot = rt.scripts.population_state(&[group], None).unwrap();
         let arrival = sim.game_time_ms;
         let idle = snapshot
@@ -1722,6 +1772,10 @@ mod tests {
         for (&m, job) in &homes {
             assert_eq!(&sim.local_jobs[&m], job);
         }
+        let before = sim.entities[&dog].position;
+        sim.step_online_squads(0.1, ai);
+        let step = dist(before, sim.entities[&dog].position);
+        assert!(step > 0. && step <= 0.0801, "sniffing step {step}");
         let mut reached = BTreeSet::new();
         for _ in 0..1200 {
             sim.step_online_squads(0.1, ai);

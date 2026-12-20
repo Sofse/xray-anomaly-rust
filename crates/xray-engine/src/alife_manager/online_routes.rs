@@ -114,6 +114,37 @@ impl MonsterHome {
         ((self.seed >> 16) & 0x7fff) as f32 / 32768.
     }
 
+    // CStateGroupRestIdle::setup_substates rolls once per destination.
+    // A normal short walk starts a sequence of four to six sniffing legs.
+    fn start_leg(&mut self, length: f32) {
+        if self.smelling_speed.is_none() || length > 8. {
+            self.smelling = false;
+            self.smell_remaining = 0;
+        } else if self.smell_remaining > 0 {
+            self.smell_remaining -= 1;
+            self.smelling = true;
+        } else {
+            self.smelling = self.draw() < 0.5;
+            let count = 4 + (self.draw() * 3.) as u8;
+            self.smell_remaining = if self.smelling { 0 } else { count };
+        }
+    }
+
+    pub(super) fn walk(&self, health: f32) -> (HomeWalk, f32) {
+        // CDog replaces only eAnimWalkFwd when damaged.
+        if self.smelling
+            && let Some(speed) = self.smelling_speed
+        {
+            return (HomeWalk::Smelling, speed);
+        }
+        if let Some((threshold, speed)) = self.injured
+            && health < threshold
+        {
+            return (HomeWalk::Injured, speed);
+        }
+        (HomeWalk::Normal, self.speed)
+    }
+
     // CMonsterHome::get_place_in_mid_home and CStateGroupRestIdle.
     // Probe the sorted AI columns without doing a full scan for missing cells.
     fn choose(
@@ -548,6 +579,9 @@ impl AlifeManager {
                 }
                 if home.goal.is_none() {
                     home.goal = home.choose(ai, centre, m, &reserved, zones);
+                    if let Some(pos) = home.goal.and_then(|node| ai.vertex_position(node)) {
+                        home.start_leg(distance(m.position, pos));
+                    }
                 }
                 let Some(goal) = home.goal else {
                     home.pause = std::time::Duration::from_secs(1);
@@ -569,8 +603,13 @@ impl AlifeManager {
                     route.next = 1;
                 }
                 if !route.nodes.is_empty()
-                    && let Some((node, done)) =
-                        route.walk(ai, zones, budget.as_secs_f32() * home.speed, 0, endpoint)
+                    && let Some((node, done)) = route.walk(
+                        ai,
+                        zones,
+                        budget.as_secs_f32() * home.walk(m.health).1,
+                        0,
+                        endpoint,
+                    )
                 {
                     route.moved = route.position != m.position;
                     let gv = game
@@ -769,6 +808,42 @@ impl AlifeManager {
 mod tests {
     use super::*;
     use xray_formats::spawns::{PatrolEdge, PatrolPoint};
+
+    #[test]
+    fn short_home_walks_use_a_finite_sniffing_sequence() {
+        let mut home = MonsterHome {
+            radii: [10., 33., 75.],
+            speed: 1.45,
+            injured: Some((0.3, 1.3)),
+            smelling_speed: Some(0.8),
+            seed: 10000,
+            goal: None,
+            pause: Default::default(),
+            smelling: false,
+            smell_remaining: 0,
+        };
+        assert_eq!(home.walk(0.3), (HomeWalk::Normal, 1.45));
+        assert_eq!(home.walk(0.29), (HomeWalk::Injured, 1.3));
+        for _ in 0..32 {
+            home.start_leg(8.);
+            if home.smell_remaining > 0 {
+                break;
+            }
+        }
+        let count = home.smell_remaining;
+        assert!((4..=6).contains(&count));
+        assert!(!home.smelling);
+        let seed = home.seed;
+        for remaining in (0..count).rev() {
+            home.start_leg(7.);
+            assert_eq!(home.walk(0.2), (HomeWalk::Smelling, 0.8));
+            assert_eq!(home.smell_remaining, remaining);
+            assert_eq!(home.seed, seed);
+        }
+        home.start_leg(8.01);
+        assert_eq!(home.walk(1.), (HomeWalk::Normal, 1.45));
+        assert_eq!(home.smell_remaining, 0);
+    }
 
     fn patrol(points: Vec<PatrolPoint>) -> PatrolPath {
         PatrolPath {

@@ -45,8 +45,19 @@ pub(crate) struct Animpoint {
     pub elapsed: std::time::Duration,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HomeWalk {
+    Normal,
+    Injured,
+    Smelling,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct MonsterHome {
+    pub injured: Option<(f32, f32)>,
+    pub smelling_speed: Option<f32>,
+    pub smelling: bool,
+    pub smell_remaining: u8,
     pub radii: [f32; 3],
     pub speed: f32,
     pub goal: Option<u32>,

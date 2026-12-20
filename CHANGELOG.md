@@ -4,6 +4,8 @@
 
 ### Added
 
+- Dogs can slow down to sniff on short walks around their home. Reloading preserves the current gait and the number of short walks left in the sequence. Injured mutants use the walking speed and animation configured for their species.
+- Les chiens peuvent ralentir pour renifler sur les trajets courts autour du repaire. Le rechargement conserve l’allure et le nombre de trajets restants dans la séquence. Les mutants blessés utilisent la vitesse et l’animation de marche prévues pour leur espèce.
 - At Cordon home sites, online mutant packs spread out and walk between individual destinations chosen within the Lua home radii. Saving preserves each member’s destination and rest timer.
 - Au Cordon, les mutants en ligne se dispersent autour de leur repaire et marchent entre des points individuels choisis dans les rayons définis par Lua. La sauvegarde conserve la destination et le temps de repos de chaque membre.
 - Cordon squads now keep their arrival time across saves even when Lua accepts a nearby graph vertex. Squads waiting for a free destination also retain their next retry time.

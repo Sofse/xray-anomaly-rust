@@ -486,8 +486,9 @@ impl AlifeManager {
                 ).unwrap();
             }
             if let Some(home) = job.home {
-                write!(jobs, "\t\t\t\t{} {} {}", home.goal.unwrap_or(u32::MAX),
-                    home.seed, home.pause.as_nanos()).unwrap();
+                write!(jobs, "\t\t\t\t{} {} {} {} {}", home.goal.unwrap_or(u32::MAX),
+                    home.seed, home.pause.as_nanos(), u8::from(home.smelling),
+                    home.smell_remaining).unwrap();
             }
             jobs.push('\n');
         }
@@ -543,11 +544,15 @@ impl AlifeManager {
                         let mut fields = row.split_whitespace();
                         let goal = fields.next()?.parse::<u32>().ok()?;
                         Some(MonsterHome {
-                            radii: [0.; 3], speed: 0.,
+                            radii: [0.; 3], speed: 0., injured: None, smelling_speed: None,
                             goal: (goal != u32::MAX).then_some(goal),
                             seed: fields.next()?.parse().ok()?,
                             pause: std::time::Duration::from_nanos(fields.next()?.parse().ok()?)
                                 .min(std::time::Duration::from_secs(2)),
+                            // Old JOB1 home rows end after the pause.
+                            smelling: fields.next() == Some("1"),
+                            smell_remaining: fields.next().and_then(|v| v.parse::<u8>().ok())
+                                .unwrap_or(0).min(6),
                         })
                     });
                     let fields: Vec<_> = line.splitn(5, ' ').collect();

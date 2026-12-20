@@ -1,4 +1,5 @@
 use super::*;
+use crate::alife_manager::HomeWalk;
 use std::sync::Arc;
 use xray_formats::vfs_bridge::load_ogf_from_vfs;
 use xray_formats::{
@@ -36,6 +37,8 @@ pub(super) enum MonsterGait {
     Idle,
     InjuredIdle,
     Walk,
+    InjuredWalk,
+    Smelling,
     Run,
     InjuredRun,
 }
@@ -50,13 +53,23 @@ impl MonsterGait {
         [
             (Self::Idle, "stand_idle_"),
             (Self::Walk, "stand_walk_fwd_"),
+            (
+                Self::InjuredWalk,
+                if matches!(species, "boar" | "flesh") {
+                    "stand_walk_fwd_dmg_"
+                } else {
+                    "stand_walk_dmg_"
+                },
+            ),
+            (Self::Smelling, "stand_walk_smelling_"),
             (Self::Run, run),
             (Self::InjuredIdle, "stand_idle_dmg_"),
             (Self::InjuredRun, "stand_run_dmg_"),
         ]
         .into_iter()
         .find_map(|(gait, prefix)| match (gait, species) {
-            (Self::InjuredRun, "tushkano") => None,
+            (Self::Smelling, s) if s != "dog" => None,
+            (Self::InjuredRun | Self::InjuredWalk, "tushkano") => None,
             (Self::InjuredIdle, s) if s != "cat" => None,
             _ => Some((gait, name.strip_prefix(prefix)?.parse().ok()?)),
         })
@@ -334,7 +347,7 @@ impl MonsterState {
         &mut self,
         profile: &MonsterProfile,
         active_path: bool,
-        home_walk: bool,
+        home_walk: Option<HomeWalk>,
         health: f32,
         now: f32,
     ) {
@@ -350,8 +363,19 @@ impl MonsterState {
             } else {
                 MonsterGait::Idle
             }
-        } else if home_walk && self.animation.locomotion.contains_key(&MonsterGait::Walk) {
-            MonsterGait::Walk
+        } else if let Some(walk) = home_walk
+            && self.animation.locomotion.contains_key(&MonsterGait::Walk)
+        {
+            let desired = match walk {
+                HomeWalk::Normal => MonsterGait::Walk,
+                HomeWalk::Injured => MonsterGait::InjuredWalk,
+                HomeWalk::Smelling => MonsterGait::Smelling,
+            };
+            if self.animation.locomotion.contains_key(&desired) {
+                desired
+            } else {
+                MonsterGait::Walk
+            }
         } else if injured
             && self
                 .animation
@@ -555,7 +579,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{section}"));
             let mut state = MonsterState::new(&profile, 0.);
             for (moving, health) in [(false, 1.), (true, 1.), (true, 0.1), (false, 0.1)] {
-                state.update_gait(&profile, moving, false, health, 0.);
+                state.update_gait(&profile, moving, None, health, 0.);
                 eprintln!("{section} {:?} {:?}", state.gait, state.gait_clip_name());
                 let name = state.gait_clip_name().unwrap();
                 assert!(name.starts_with(if moving { "stand_run_" } else { "stand_idle_" }));
@@ -570,7 +594,7 @@ mod tests {
                 );
                 assert!(!state.posed_surfaces(0.1).unwrap().is_empty());
             }
-            state.update_gait(&profile, true, true, 1., 0.);
+            state.update_gait(&profile, true, Some(HomeWalk::Normal), 1., 0.);
             let walk = state.gait_clip_name().unwrap();
             eprintln!("{section} home {walk}");
             assert!(walk.starts_with("stand_walk_fwd_"));
@@ -578,6 +602,18 @@ mod tests {
                 state.posed_surfaces(0.1).unwrap(),
                 state.posed_surfaces(0.25).unwrap()
             );
+            state.update_gait(&profile, true, Some(HomeWalk::Injured), 0.1, 0.);
+            let damaged = state.gait_clip_name().unwrap();
+            assert_eq!(damaged.contains("dmg"), section != "tushkano_normal");
+            assert!(!state.posed_surfaces(0.1).unwrap().is_empty());
+            if section == "dog_normal_red" {
+                state.update_gait(&profile, true, Some(HomeWalk::Smelling), 1., 0.);
+                assert_eq!(state.gait_clip_name(), Some("stand_walk_smelling_0"));
+                assert_ne!(
+                    state.posed_surfaces(0.1).unwrap(),
+                    state.posed_surfaces(0.25).unwrap()
+                );
+            }
             for &clip in &profile.attacks {
                 state.cycle = Some(AttackCycle {
                     clip,

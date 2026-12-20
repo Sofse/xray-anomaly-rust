@@ -813,9 +813,11 @@ impl AlifeManager {
                 self.step_monster_attack(id, brain, profile, frame, orders);
                 let pursuit = brain.controller.is_some() && brain.waypoint < brain.path.len();
                 let active_path = pursuit || self.online_routes.walking(id);
-                let home_walk = !pursuit && brain.target.is_none()
-                    && self.local_jobs.get(&id).is_some_and(|job| job.home.is_some());
                 let health = self.entities[&id].health;
+                let home_walk = self.local_jobs.get(&id)
+                    .and_then(|job| job.home)
+                    .filter(|_| !pursuit && brain.target.is_none())
+                    .map(|home| home.walk(health).0);
                 brain
                     .monster
                     .get_or_insert_with(|| monster::MonsterState::new(profile, frame.now))
