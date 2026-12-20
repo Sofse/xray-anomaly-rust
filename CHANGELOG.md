@@ -4,6 +4,9 @@
 
 ### Added
 
+- New Cordon stalkers receive equipment through the installed Lua loadout handler. Server items follow their owners across graph vertices and online changes and retain their IDs on reload.
+- Les nouveaux stalkers du Cordon reçoivent leur équipement via le script Lua installé. Les objets suivent leur propriétaire sur le graphe et lors des bascules en ligne. Ils conservent leurs identifiants au rechargement.
+
 - Cordon squad creation now resolves installed XML character variants, records their IDs in ALife and exposes profile data to Lua after creation and reload.
 - La création des escouades du Cordon sélectionne les variantes XML installées, inscrit leurs identifiants dans ALife et expose les profils à Lua après création et rechargement.
 

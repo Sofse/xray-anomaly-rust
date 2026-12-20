@@ -366,6 +366,7 @@ impl AlifeManager {
             return;
         }
         let actor = self.host_actor().map(|a| a.position);
+        let mut inventory_switch = false;
         for id in self.squad_sim.groups.keys().copied().collect::<Vec<_>>() {
             let Some(state) = self.entities.get(&id).and_then(Self::squad_state) else {
                 continue;
@@ -428,11 +429,12 @@ impl AlifeManager {
             let location = (g.position, g.game_vertex_id, g.level_vertex_id);
             for mid in members {
                 let member = self.entities.get_mut(&mid).unwrap();
+                inventory_switch |= member.role == EntityRole::Stalker && member.online != online;
                 member.dirty_net_sync |= member.online != online;
                 member.online = online;
                 if !online {
                     member.velocity = [0.; 3];
-                    let moved = member.position != location.0;
+                    let moved = (member.position, member.game_vertex_id, member.level_vertex_id) != location;
                     member.dirty_net_sync |= moved;
                     (
                         member.position,
@@ -444,6 +446,9 @@ impl AlifeManager {
                     }
                 }
             }
+        }
+        if inventory_switch {
+            self.update_item_levels();
         }
     }
 

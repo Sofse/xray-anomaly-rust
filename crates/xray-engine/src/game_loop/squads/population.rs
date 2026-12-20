@@ -116,6 +116,7 @@ impl EngineRuntime {
         ) {
             self.remove_scripted_squad(id)?;
             for m in members {
+                self.release_member_inventory(m)?;
                 self.scripts.destroy_server_object(m)?;
                 self.alife
                     .as_mut()

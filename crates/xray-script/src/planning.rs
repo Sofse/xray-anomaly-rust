@@ -106,6 +106,34 @@ impl ScriptEngine {
         ))
     }
 
+    pub fn stalker_loadout(
+        &mut self,
+        id: u16,
+        visual: &str,
+    ) -> Result<Vec<(String, u8, u8)>, ScriptError> {
+        self.load_anomaly_namespace("xrs_rnd_npc_loadout")?;
+        let rows = self.planning_result(&format!(
+            "debug.getregistry()['xray.alife.planning'].loadout({id},{})",
+            lua_string(visual)
+        ))?;
+        rows.lines()
+            .map(|line| {
+                let err = || ScriptError {
+                    source: "xrs_rnd_npc_loadout".into(),
+                    message: format!("invalid item {line}"),
+                };
+                let mut fields = line.split_whitespace();
+                let section = fields.next().ok_or_else(err)?;
+                let ammo = fields.next().and_then(|v| v.parse().ok()).ok_or_else(err)?;
+                let flags = fields.next().and_then(|v| v.parse().ok()).ok_or_else(err)?;
+                if fields.next().is_some() {
+                    return Err(err());
+                }
+                Ok((section.into(), ammo, flags))
+            })
+            .collect()
+    }
+
     pub fn squad_profiles(&mut self, section: &str) -> Result<Vec<String>, ScriptError> {
         let value = self.planning_result(&format!(
             "debug.getregistry()['xray.alife.planning'].profiles({})",

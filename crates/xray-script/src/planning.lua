@@ -38,6 +38,47 @@ function bridge.stalker(id,community,profile,name,rank,reputation)
     obj.rank=function() return rank end
     obj.reputation=function() return reputation end
 end
+-- Invoke the installed se_stalker_on_spawn handler only for new members.
+-- Keep its packet writes pending until Rust can register the owner's items.
+function bridge.loadout(id,visual)
+    local npc=assert(alife():object(id))
+    local mod=xrs_rnd_npc_loadout
+    if not bridge.loadouts_ready then
+        mod.init_settings()
+        bridge.loadouts_ready=true
+    end
+    local items={}
+    local function create(section,owner)
+        assert(owner==npc and not section:find("%s"), "invalid stalker item")
+        local item={section=section,ammo_type=0,addon_flags=0}
+        items[#items+1]=item
+        return item
+    end
+    local packets={}
+    function packets.get_stalker_data(owner)
+        assert(owner==npc)
+        return {visual_name=visual}
+    end
+    function packets.get_weapon_data(item)
+        return {ammo_type=item.ammo_type,addon_flags=item.addon_flags}
+    end
+    function packets.set_weapon_data(data,item)
+        item.ammo_type=data.ammo_type
+        item.addon_flags=data.addon_flags
+    end
+    local old_create,old_packets=rawget(mod,"alife_create_item"),rawget(mod,"utils_stpk")
+    rawset(mod,"alife_create_item",create)
+    rawset(mod,"utils_stpk",packets)
+    local ok,err=pcall(mod.on_creation,npc)
+    rawset(mod,"utils_stpk",old_packets)
+    rawset(mod,"alife_create_item",old_create)
+    if not ok then error(err) end
+    local rows={}
+    for i,item in ipairs(items) do
+        rows[i]=string.format("%s %d %d",item.section,item.ammo_type,item.addon_flags)
+    end
+    registry["xray.alife.result"]=table.concat(rows,"\n")
+end
 function bridge.monster(id)
     local obj=assert(alife():object(id))
     if bridge.monsters[id]==obj then return end

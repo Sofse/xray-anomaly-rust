@@ -2,9 +2,9 @@
 
 ## Online combat
 
-Online squads keep their Smart Terrain reservation during combat. The [Cordon encounter](RAPPORT_NPC_COMBAT_AI.md) exercises pursuit, a timed bite and return to the Lua route. Stalkers use weapons and ammunition they already own. XML identities are active. Equipment from `xrs_rnd_npc_loadout.script` remains pending.
+Online squads keep their Smart Terrain reservation during combat. The [Cordon encounter](RAPPORT_NPC_COMBAT_AI.md) exercises pursuit, a timed bite and return to the Lua route. Stalkers use weapons and ammunition they already own. XML identities are active. New Cordon stalkers receive their initial equipment from `xrs_rnd_npc_loadout.script`.
 
-Les escouades en ligne conservent leur réservation pendant le combat. Le [test du Cordon](RAPPORT_NPC_COMBAT_AI.md) vérifie la poursuite, la morsure et la reprise du trajet Lua. Les stalkers utilisent les armes et les munitions déjà en leur possession. Les identités XML sont actives. L’équipement via `xrs_rnd_npc_loadout.script` reste à intégrer.
+Les escouades en ligne conservent leur réservation pendant le combat. Le [test du Cordon](RAPPORT_NPC_COMBAT_AI.md) vérifie la poursuite, la morsure et la reprise du trajet Lua. Les stalkers utilisent les armes et les munitions déjà en leur possession. Les identités XML sont actives. Les nouveaux stalkers du Cordon reçoivent leur équipement initial via `xrs_rnd_npc_loadout.script`.
 
 ## Cordon squad planning
 

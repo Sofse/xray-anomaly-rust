@@ -698,12 +698,19 @@ impl AlifeManager {
         parent_id: u16,
         pos: [f32; 3],
     ) -> Vec<(u16, u16, i32, String, [f32; 3], [f32; 3])> {
+        let owner_vertex = self.entities.get(&parent_id)
+            .filter(|entity| entity.role == EntityRole::Stalker)
+            .map(|entity| (entity.game_vertex_id, entity.level_vertex_id));
         let synced: Vec<_> = self
             .server_items
             .values_mut()
             .filter(|item| item.parent_id == parent_id)
             .map(|item| {
                 item.position = pos;
+                if let Some((game, level)) = owner_vertex {
+                    item.game_vertex_id = game;
+                    item.level_vertex_id = level;
+                }
                 (
                     item.id,
                     item.parent_id,

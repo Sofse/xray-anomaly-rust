@@ -32,11 +32,11 @@ cargo test --manifest-path crates/Cargo.toml -p xray-engine --lib -- npc_combat:
 - Five installed profiles produced idle and running poses. The test compared skinned vertices at the beginning and impact of every loaded standing attack.
 - A separate controlled encounter exercised a bandit with a PM, reloading, projectile damage, contact sharing, cover, removal and Lua hostility changes. A boar pursued the actor, changed gait after injury and delivered a hit. DX12 submitted its running and attack poses to the G-buffer.
 
-The test does not establish full campaign combat parity. The host uses the collision box to estimate mutant sight height. Tactical memory is transient. Automatic NPC inventories, species-specific jumps, charge attacks, damage protection, dynamic crowd collisions and interactive visual review remain open.
+The test does not establish full campaign combat parity. The host uses the collision box to estimate mutant sight height. Tactical memory is transient. Cordon stalkers now receive loaded weapons from the installed Lua handler at creation. Species-specific jumps, charge attacks, damage protection, dynamic crowd collisions and interactive visual review remain open.
 
 ## Résumé français
 
-Les essais utilisent des positions contrôlées dans le Cordon installé. La meute créée par Lua poursuit le joueur et le mord avant de reprendre son trajet à la disparition de la cible. Les cinq profils produisent des poses animées. Le test DX12 vérifie la soumission des poses du sanglier dans une fenêtre masquée. La hauteur de perception des mutants est estimée depuis la boîte de collision. Les attaques spéciales, les protections et l’équipement automatique des stalkers restent à intégrer.
+Les essais utilisent des positions contrôlées dans le Cordon installé. La meute créée par Lua poursuit le joueur et le mord avant de reprendre son trajet à la disparition de la cible. Les cinq profils produisent des poses animées. Le test DX12 vérifie la soumission des poses du sanglier dans une fenêtre masquée. La hauteur de perception des mutants est estimée depuis la boîte de collision. Les stalkers du Cordon reçoivent des armes chargées à leur création via Lua. Les attaques spéciales et les protections restent à intégrer.
 
 ## Cartographie avant portage
 

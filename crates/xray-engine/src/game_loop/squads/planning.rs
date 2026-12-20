@@ -222,12 +222,39 @@ impl EngineRuntime {
                     SendScriptCallback('squad_on_add_npc',g,n,n:section_name(),n.position,n.m_level_vertex_id,n.m_game_vertex_id)"#
                 );
                 self.execute_script(join.as_bytes(), "@xray/join.lua")?;
+                let sim = self.alife.as_mut().unwrap();
+                let owner = &sim.entities[&member];
+                if owner.role == crate::alife_manager::EntityRole::Stalker {
+                    let visual = owner.visual_name.as_deref().unwrap_or_default();
+                    for (section, ammo, flags) in self.scripts.stalker_loadout(member, visual)? {
+                        let class = settings
+                            .read_str(&section, "class")
+                            .ok_or_else(|| squad_error(format!("missing class for {section}")))?;
+                        let clsid = self.scripts.script_clsid_index(class).unwrap_or(-1);
+                        // CALifeSimulatorBase::spawn_item starts a weapon with a full magazine.
+                        let rounds = settings.read_i32(&section, "ammo_mag_size", 0).max(0) as u16;
+                        let mut item = crate::actor::ServerItem::from_loadout(
+                            &settings,
+                            &section,
+                            clsid,
+                            &sim.entities[&member],
+                            rounds,
+                            ammo,
+                        )
+                        .map_err(squad_error)?;
+                        item.addon_flags = flags;
+                        item.online = sim.entities[&member].online;
+                        sim.register_server_item(item)
+                            .map_err(|e| squad_error(format!("{section}: {e:?}")))?;
+                    }
+                }
             }
             Ok(())
         })();
         if let Err(error) = populate {
             self.remove_scripted_squad(id)?;
             for member in members {
+                self.release_member_inventory(member)?;
                 self.scripts.destroy_server_object(member)?;
                 self.alife
                     .as_mut()
@@ -238,6 +265,23 @@ impl EngineRuntime {
             return Err(error);
         }
         Ok((id, members))
+    }
+
+    pub(super) fn release_member_inventory(&mut self, member: u16) -> Result<(), ScriptError> {
+        let sim = self
+            .alife
+            .as_mut()
+            .ok_or_else(|| squad_error("missing ALife world"))?;
+        let children = sim
+            .server_items()
+            .iter()
+            .filter_map(|(&id, item)| (item.parent_id == member).then_some(id))
+            .collect::<Vec<_>>();
+        for id in children {
+            sim.unregister_server_item(id, 0)
+                .map_err(|e| squad_error(format!("{e:?}")))?;
+        }
+        Ok(())
     }
 
     /// Release the board reservation and the corresponding ALife movement order.
@@ -352,6 +396,11 @@ mod tests {
             assert!(rt.cordon_population.is_some());
             return rt;
         }
+        if save.is_some() {
+            rt.establish_session_actor(&mut sim, false, None);
+            sim.build_items(rt.inventory.item_settings.as_deref().unwrap(), &rt.scripts)
+                .unwrap();
+        }
         rt.world = Some(WorldLoader::load_from_vfs(&vfs, &level).unwrap());
         sim.set_spatial_level(&level.level_dir, true);
         rt.alife = Some(sim);
@@ -382,6 +431,14 @@ mod tests {
         let (id, members) = spawn(&mut rt, origin);
         let member = members[0];
         rt.scripts.execute(format!("local n=alife():object({member}); assert(n:community()=='stalker' and n:rank()>=500 and n:character_name_str():find('name_stalker_') and n:profile_name():find('sim_default_stalker'))").as_bytes(),"@novice_profile").unwrap();
+        assert!(
+            rt.alife
+                .as_ref()
+                .unwrap()
+                .server_items()
+                .values()
+                .any(|item| item.parent_id == member && item.ammo_elapsed > 0)
+        );
         eprintln!("Initial squad contains {} members", members.len());
         // The origin is itself eligible. Exercise the stock lock so that the
         // travel test must traverse game graph edges, regardless of RNG.
@@ -418,6 +475,23 @@ mod tests {
         sim.set_host_camera_transform(far.position, 0., 0., [0.; 3]);
         sim.step(0.5);
         assert!(!sim.entities[&id].online);
+        let check_inventory = |world: &AlifeManager| {
+            let owner = &world.entities[&member];
+            let mut count = 0;
+            for item in world
+                .server_items()
+                .values()
+                .filter(|item| item.parent_id == member)
+            {
+                count += 1;
+                assert_eq!(item.online, owner.online);
+                assert_eq!(item.position, owner.position);
+                assert_eq!(item.game_vertex_id, owner.game_vertex_id);
+                assert_eq!(item.level_vertex_id, owner.level_vertex_id);
+            }
+            assert!(count > 0);
+        };
+        check_inventory(sim);
         let halfway = sim.entities[&id].position;
         assert_ne!(halfway, origin.position);
         let bytes = sim.export_to_scop(None).to_anomaly_scop_bytes().unwrap();
@@ -429,6 +503,7 @@ mod tests {
         assert_eq!(sim.squad_smart(id), Some(target));
         assert_eq!(sim.squad_destination(id), Some(smart.game_vertex_id));
         assert_eq!(sim.entities[&id].position, halfway);
+        check_inventory(sim);
         sim.step(2000.);
         assert_eq!(sim.squad_destination(id), None);
         assert_eq!(sim.entities[&member].game_vertex_id, smart.game_vertex_id);
@@ -440,6 +515,7 @@ mod tests {
         sim.set_host_camera_transform(smart.position, 0., 0., [0.; 3]);
         sim.step(0.1);
         assert!(sim.entities[&member].online && sim.entities[&id].online);
+        check_inventory(sim);
         assert_eq!(rt.plan_cordon_squad(id, 2.).unwrap(), target);
         rt.execute_script(format!("assert(alife_object({id}).current_action==1); SIMBOARD.smarts[{target}].smrt.locked=true").as_bytes(),"@change_task.script").unwrap();
         rt.cancel_cordon_task(id).unwrap();
@@ -480,6 +556,17 @@ mod tests {
         )
         .unwrap();
         for (index, mid) in members.iter().enumerate() {
+            let sim = rt.alife.as_ref().unwrap();
+            assert!(sim.server_items().values().any(|i| i.parent_id == *mid));
+            rt.release_member_inventory(*mid).unwrap();
+            assert!(
+                !rt.alife
+                    .as_ref()
+                    .unwrap()
+                    .entities
+                    .values()
+                    .any(|e| e.parent_id == *mid)
+            );
             rt.alife.as_mut().unwrap().remove_entity(*mid).unwrap();
             if index + 1 < members.len() {
                 rt.execute_script(
@@ -549,6 +636,41 @@ mod tests {
         };
         let initial_characters = identities(sim);
         assert!(!initial_characters.is_empty());
+        let inventory = |world: &AlifeManager| {
+            let actor = world.server_actor().unwrap();
+            world
+                .server_items()
+                .iter()
+                .filter_map(|(&id, item)| {
+                    if !initial_characters.contains_key(&item.parent_id) {
+                        return None;
+                    }
+                    assert!(item.attached && !actor.children.contains(&id));
+                    assert_eq!(world.entities[&id].parent_id, item.parent_id);
+                    Some((
+                        id,
+                        (
+                            item.parent_id,
+                            item.section.clone(),
+                            item.ammo_type,
+                            item.ammo_elapsed,
+                            item.addon_flags,
+                            item.cartridges.clone(),
+                        ),
+                    ))
+                })
+                .collect::<BTreeMap<_, _>>()
+        };
+        let equipment = inventory(sim);
+        eprintln!("Lua equipment {equipment:?}");
+        for id in initial_characters.keys() {
+            assert!(
+                equipment
+                    .values()
+                    .any(|(parent, _, _, rounds, _, _)| parent == id && *rounds > 0),
+                "unarmed stalker {id}"
+            );
+        }
         eprintln!("Initial autonomous groups {ids:?}");
         assert!(!ids.is_empty());
         for &id in &ids {
@@ -659,6 +781,7 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(identities(sim), initial_characters);
+        assert_eq!(inventory(sim), equipment);
         for (id, (data, _, _)) in &initial_characters {
             let code = format!(
                 "local n=alife():object({id}); assert(n:rank()=={} and n:reputation()=={})",
