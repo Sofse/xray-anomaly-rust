@@ -1,5 +1,11 @@
 # Reprise du portage Lua pour Anomaly 1.5.2 solo
 
+## Smart Terrain jobs
+
+When a Cordon squad arrives, Anomaly’s Lua scripts assign individual jobs to its stalkers. Online guards follow the level navigation graph to their posts. Saves retain the job and patrol waypoint.
+
+À l’arrivée d’une escouade au Cordon, les scripts Lua d’Anomaly attribuent des postes individuels aux stalkers. En ligne, les gardes rejoignent leur poste sur le graphe du niveau. La sauvegarde conserve le poste et le point de patrouille.
+
 ## Online combat
 
 Online squads keep their Smart Terrain reservation during combat. The [Cordon encounter](RAPPORT_NPC_COMBAT_AI.md) exercises pursuit, a timed bite and return to the Lua route. Stalkers use weapons and ammunition they already own. XML identities are active. New Cordon stalkers receive their initial equipment from `xrs_rnd_npc_loadout.script`.

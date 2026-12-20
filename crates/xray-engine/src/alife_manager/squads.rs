@@ -221,6 +221,7 @@ impl AlifeManager {
 
 // SWITCH_ONLINE is permission, not runtime state. Keep the latter and the
 // optional movement order in an extension, leaving native spawn flags intact.
+const JOB_CHUNK: u32 = u32::from_le_bytes(*b"JOB1");
 const SQUAD_CHUNK: u32 = u32::from_le_bytes(*b"SQD1");
 
 #[derive(Debug, Clone, Default)]
@@ -434,7 +435,11 @@ impl AlifeManager {
                 member.online = online;
                 if !online {
                     member.velocity = [0.; 3];
-                    let moved = (member.position, member.game_vertex_id, member.level_vertex_id) != location;
+                    let moved = (
+                        member.position,
+                        member.game_vertex_id,
+                        member.level_vertex_id,
+                    ) != location;
                     member.dirty_net_sync |= moved;
                     (
                         member.position,
@@ -454,6 +459,19 @@ impl AlifeManager {
 
     pub(super) fn squad_save_chunks(&self) -> Vec<(u32, Vec<u8>)> {
         let mut chunks = self.extra_chunks.clone();
+        let mut jobs = String::new();
+        for (id, job) in &self.local_jobs {
+            use std::fmt::Write;
+            writeln!(
+                jobs,
+                "{id} {} {} {} {}",
+                job.smart, job.point, job.section, job.path
+            )
+            .unwrap();
+        }
+        if !jobs.is_empty() {
+            chunks.push((JOB_CHUNK, jobs.into_bytes()));
+        }
         let mut bytes = Vec::new();
         for (&id, order) in &self.squad_sim.groups {
             bytes.extend(id.to_le_bytes());
@@ -474,6 +492,30 @@ impl AlifeManager {
 
     pub(super) fn restore_squads(&mut self) {
         self.extra_chunks.retain(|(tag, data)| {
+            if *tag == JOB_CHUNK {
+                for line in std::str::from_utf8(data).unwrap_or_default().lines() {
+                    let fields: Vec<_> = line.splitn(5, ' ').collect();
+                    if let [id, smart, point, section, path] = fields.as_slice()
+                        && let (Ok(id), Ok(smart), Ok(point)) =
+                            (id.parse::<u16>(), smart.parse(), point.parse())
+                        && self
+                            .entities
+                            .get(&id)
+                            .is_some_and(|e| e.role == EntityRole::Stalker && e.health > 0.)
+                    {
+                        self.local_jobs.insert(
+                            id,
+                            LocalJob {
+                                smart,
+                                point,
+                                section: section.to_string(),
+                                path: path.to_string(),
+                            },
+                        );
+                    }
+                }
+                return false;
+            }
             if *tag != SQUAD_CHUNK {
                 return true;
             }
@@ -543,6 +585,14 @@ impl AlifeManager {
         (target != INVALID_OBJECT_ID).then_some(target)
     }
     pub(crate) fn set_member_smart(&mut self, member: u16, target: u16, reached: bool) {
+        if !reached
+            || self
+                .local_jobs
+                .get(&member)
+                .is_some_and(|job| job.smart != target)
+        {
+            self.local_jobs.remove(&member);
+        }
         if let Some(packet) = self
             .entities
             .get_mut(&member)
@@ -559,10 +609,14 @@ impl AlifeManager {
         }
     }
 
-    pub(crate) fn cancel_smart_task(&mut self, id: u16) {
+    pub(crate) fn finish_smart_travel(&mut self, id: u16) {
         if let Some(slot) = self.squad_sim.groups.get_mut(&id) {
             *slot = None;
         }
+    }
+
+    pub(crate) fn cancel_smart_task(&mut self, id: u16) {
+        self.finish_smart_travel(id);
         if let Some(group) = self.entity(id).and_then(Self::squad_state) {
             for member in group.member_ids.clone() {
                 self.set_member_smart(member, INVALID_OBJECT_ID, false);

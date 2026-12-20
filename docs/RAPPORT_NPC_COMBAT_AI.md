@@ -1,5 +1,11 @@
 # NPC combat and ALife
 
+## Resident navigation
+
+An active combat action or target suspends local job movement. The job stays assigned while the member is alive and the group stays at the terrain. The route is rebuilt from the current AI cell once the member is idle. The [Cordon scenario](RAPPORT_ALIFE_LUA_TASKS.md) checks two guard assignments and movement to a guard cell. It does not exercise a firefight at that post.
+
+Une action de combat ou une cible suspend le déplacement vers le poste. Le poste reste attribué tant que le membre est vivant et que le groupe reste sur le terrain. Le chemin est recalculé au retour au calme. Le scénario vérifie deux affectations et le déplacement vers un poste, sans échange de tirs sur place.
+
 ## Cordon squad lifecycle
 
 The [ALife task integration](RAPPORT_ALIFE_LUA_TASKS.md) connects registered stalkers to the Lua squad and its Smart Terrain. Losing the last member cancels the route and releases the board reservation. Online stalkers and mutants use directed level links and avoid default spatial restrictions. A moving NPC with external velocity retains control of its movement. The stock monster registration callback gives the squad control of task selection. Each engaged member pauses its own route until the combat controller releases it.

@@ -847,6 +847,17 @@ void push_retained_server_object(lua_State *L, int id) {
 
 struct ScriptAlifeSimulator {
     void *host;
+    static luabind::object level_name(lua_State *L, ScriptAlifeSimulator *, int id) {
+        lua_getfield(L, LUA_REGISTRYINDEX, "xray.alife.level_names");
+        if (lua_istable(L, -1))
+            lua_rawgeti(L, -1, id);
+        else
+            lua_pushnil(L);
+        lua_remove(L, -2);
+        luabind::object result(L);
+        result.set();
+        return result;
+    }
     static luabind::object object(lua_State *L, ScriptAlifeSimulator *, int id) {
         push_retained_server_object(L, id);
         luabind::object result(L);
@@ -1007,6 +1018,7 @@ int register_ui(lua_State *L)
             .def("time_continual", &ScriptDevice::continual),
         class_<ScriptAlifeSimulator>("CALifeSimulator")
             .def("object", &ScriptAlifeSimulator::object, raw<1>())
+            .def("level_name", &ScriptAlifeSimulator::level_name, raw<1>())
             .def("create", &ScriptAlifeSimulator::create, raw<1>())
             .def("create", &ScriptAlifeSimulator::create_with_parent, raw<1>())
             .def("create", &ScriptAlifeSimulator::create_with_registration, raw<1>())
@@ -1538,6 +1550,10 @@ struct CseAlifeDynamicObject : CseAlifeObject {
     virtual void switch_offline() { m_bOnline = false; }
 };
 
+struct CseSmartCover : CseAlifeDynamicObject {
+    using CseAlifeDynamicObject::CseAlifeDynamicObject;
+};
+
 struct CseSmartZone : CseAlifeDynamicObject {
     using CseAlifeDynamicObject::CseAlifeDynamicObject;
 };
@@ -2023,6 +2039,8 @@ int register_entities(lua_State *L) {
             .def("use_ai_locations", &CseAlifeObject::use_ai_locations_set),
         class_<CseAlifeDynamicObject, CseDynamicWrapper<CseAlifeDynamicObject>, CseAlifeObject>("cse_alife_dynamic_object")
             REGISTER_CSE_DYNAMIC_METHODS(CseAlifeDynamicObject, CseDynamicWrapper<CseAlifeDynamicObject>),
+        class_<CseSmartCover, CseDynamicWrapper<CseSmartCover>, CseAlifeDynamicObject>("cse_smart_cover")
+            REGISTER_CSE_DYNAMIC_METHODS(CseSmartCover, CseDynamicWrapper<CseSmartCover>),
         class_<CseSmartZone, CseDynamicWrapper<CseSmartZone>, CseAlifeDynamicObject>("cse_alife_smart_zone")
             REGISTER_CSE_DYNAMIC_METHODS(CseSmartZone, CseDynamicWrapper<CseSmartZone>),
         class_<ScriptSchedulableObject>("ipure_schedulable_object"),

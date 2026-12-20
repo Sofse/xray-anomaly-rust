@@ -4,6 +4,9 @@
 
 ### Added
 
+- When a Cordon squad arrives, Anomaly’s Lua scripts assign individual jobs to its stalkers. Online guards follow the level navigation graph to their posts. Saves retain the job and patrol waypoint.
+- À l’arrivée d’une escouade au Cordon, les scripts Lua d’Anomaly attribuent des postes individuels aux stalkers. En ligne, les gardes rejoignent leur poste sur le graphe du niveau. La sauvegarde conserve le poste et le point de patrouille.
+
 - New Cordon stalkers receive equipment through the installed Lua loadout handler. Server items follow their owners across graph vertices and online changes and retain their IDs on reload.
 - Les nouveaux stalkers du Cordon reçoivent leur équipement via le script Lua installé. Les objets suivent leur propriétaire sur le graphe et lors des bascules en ligne. Ils conservent leurs identifiants au rechargement.
 

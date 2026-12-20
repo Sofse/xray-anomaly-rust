@@ -2,6 +2,8 @@
 
 [Version française](README.fr.md) · [Changelog](CHANGELOG.md)
 
+When a Cordon squad arrives, Anomaly’s Lua scripts assign individual jobs to its stalkers. Online guards follow the level navigation graph to their posts. Saves retain the job and patrol waypoint.
+
 New Cordon stalkers draw their identity, faction, model, rank, reputation and money from the installed character profiles. These values survive a save and reload. Anomaly’s Lua loadout script chooses their equipment. Saves preserve each item’s owner, ammunition and attachments.
 
 The host now populates the Cordon with common stalker and bandit squads and mutant packs through Anomaly’s Lua scripts. Online members walk the links in `level.ai`. Saves retain the terrain cooldowns and each group’s origin.

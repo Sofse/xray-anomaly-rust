@@ -2,6 +2,8 @@
 
 [English README](README.md) · [Journal des changements](CHANGELOG.md)
 
+À l’arrivée d’une escouade au Cordon, les scripts Lua d’Anomaly attribuent des postes individuels aux stalkers. En ligne, les gardes rejoignent leur poste sur le graphe du niveau. La sauvegarde conserve le poste et le point de patrouille.
+
 Les nouveaux stalkers du Cordon reçoivent leur identité, leur faction, leur modèle, leur rang, leur réputation et leur argent à partir des profils installés. Ils conservent ces valeurs après rechargement. Le script Lua d’Anomaly choisit leur équipement. La sauvegarde conserve le propriétaire, les munitions et les accessoires de chaque objet.
 
 Au Cordon, l’hôte utilise les scripts Lua d’Anomaly pour créer des groupes de stalkers, de bandits et de mutants. En ligne, les membres suivent les liens de `level.ai`. La sauvegarde conserve les délais de réapparition et l’origine de chaque groupe.

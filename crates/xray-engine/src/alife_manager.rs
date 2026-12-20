@@ -34,6 +34,13 @@ mod squads;
 mod online_routes;
 pub(crate) mod characters;
 pub mod cordon;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LocalJob {
+    pub smart: u16,
+    pub section: String,
+    pub path: String,
+    pub point: usize,
+}
 pub use squads::SquadRegistrationError;
 pub use spatial::{RestrictionKind, SpatialZone};
 
@@ -280,6 +287,8 @@ pub struct AlifeManager {
     pub actor_stats: ScopActorStats,
     pub graph_and_quests: ScopGraphAndQuests,
     pub(crate) character_catalog: Option<std::sync::Arc<characters::CharacterCatalog>>,
+    pub(crate) patrol_paths: std::sync::Arc<BTreeMap<String, xray_formats::spawns::PatrolPath>>,
+    pub(crate) local_jobs: BTreeMap<u16, LocalJob>,
     character_seed: u32,
     squad_sim: squads::SquadSimulation,
     online_routes: online_routes::OnlineRoutes,
@@ -322,6 +331,8 @@ impl Default for AlifeManager {
             actor_stats: ScopActorStats::default(),
             graph_and_quests: ScopGraphAndQuests::default(),
             character_catalog: None,
+            patrol_paths: Default::default(),
+            local_jobs: Default::default(),
             character_seed: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos(),
             squad_sim: Default::default(),
@@ -946,6 +957,8 @@ impl AlifeManager {
             actor_stats: scop.header.actor_stats.clone(),
             graph_and_quests: scop.graph_and_quests.clone(),
             character_catalog: None,
+            patrol_paths: Default::default(),
+            local_jobs: Default::default(),
             character_seed: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos(),
             squad_sim: Default::default(),

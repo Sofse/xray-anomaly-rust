@@ -47,6 +47,16 @@ impl ScriptEngine {
         {
             writeln!(src, "p.particles[{}]='{kind}'", lua_string(name)).unwrap();
         }
+        src.push_str("r['xray.alife.level_names']={}\n");
+        for entry in &graph.header.levels {
+            writeln!(
+                src,
+                "r['xray.alife.level_names'][{}]={}",
+                entry.id,
+                lua_string(&entry.name)
+            )
+            .unwrap();
+        }
         for (i, v) in graph
             .vertices
             .iter()
@@ -64,6 +74,44 @@ impl ScriptEngine {
         }
         self.execute(src.as_bytes(), "@xray/planning_graph.lua")
     }
+    pub fn bind_patrols(
+        &mut self,
+        paths: &std::collections::BTreeMap<String, xray_formats::spawns::PatrolPath>,
+    ) -> Result<(), ScriptError> {
+        let mut code = String::from("local p=debug.getregistry()['xray.alife.planning'].paths\n");
+        for (name, path) in paths {
+            write!(code, "p[{}]={{", lua_string(name)).unwrap();
+            for point in &path.points {
+                let [x, y, z] = point.pos;
+                write!(
+                    code,
+                    "{{{},{},{},{},{x},{y},{z}}},",
+                    point.game_vertex_id,
+                    point.level_vertex_id,
+                    point.flags,
+                    lua_string(&point.name)
+                )
+                .unwrap();
+            }
+            code.push_str("}\n");
+        }
+        self.execute(code.as_bytes(), "@xray/patrols.lua")
+    }
+    pub fn local_job(
+        &mut self,
+        smart: u16,
+        id: u16,
+        prior: &str,
+    ) -> Result<Option<(String, String)>, ScriptError> {
+        let row = self.planning_result(&format!(
+            "debug.getregistry()['xray.alife.planning'].job({smart},{id},{})",
+            lua_string(prior)
+        ))?;
+        Ok(row
+            .split_once(' ')
+            .map(|(section, path)| (section.into(), path.into())))
+    }
+
     pub fn register_planning_smart(&mut self, id: u16, cfg: &str) -> Result<(), ScriptError> {
         self.execute(
             format!(

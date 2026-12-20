@@ -24,12 +24,73 @@ function vertex:level_id() return self.level end
 function vertex:game_point() return vector():set(self.x,self.y,self.z) end
 function graph:vertex(id) return assert(self[id], "unmapped game vertex "..tostring(id)) end
 function game_graph() return graph end
-function CALifeSmartTerrainTask(gvid,lvid)
-    graph:vertex(gvid)
-    return {game_vertex_id=gvid,level_vertex_id=lvid}
+function graph:valid_vertex_id(id) return self[id]~=nil end
+local bridge = {smarts={},members={},monsters={},paths={},covers={}}
+local route={}
+route.__index=route
+function route:count() return #self end
+function route:game_vertex_id(i) return self[i+1][1] end
+function route:level_vertex_id(i) return self[i+1][2] end
+function route:flags(i) return self[i+1][3] end
+function route:name(i) return self[i+1][4] end
+function route:point(i)
+    local pt=self[i+1]
+    return vector():set(pt[5],pt[6],pt[7])
 end
-
-local bridge = {smarts={},members={},monsters={}}
+function level.patrol_path_exists(name) return bridge.paths[name]~=nil end
+function patrol(name) return setmetatable(assert(bridge.paths[name],name),route) end
+local task={}
+task.__index=task
+function task:game_vertex_id() return self.gvid end
+function task:level_vertex_id() return self.lvid end
+function task:position() return self.pos end
+function CALifeSmartTerrainTask(gvid,lvid,pos)
+    local path
+    if type(gvid)=="string" then
+        path=gvid
+        local p=patrol(path)
+        gvid,lvid,pos=p:game_vertex_id(0),p:level_vertex_id(0),p:point(0)
+    end
+    graph:vertex(gvid)
+    return setmetatable({gvid=gvid,lvid=lvid,pos=pos,path=path},task)
+end
+function bridge.cover(id)
+    local obj=assert(alife():object(id))
+    obj:on_before_register()
+    obj:on_register()
+    bridge.covers[id]=obj
+end
+function bridge.job(smart,id,prior)
+    registry["xray.alife.result"]=""
+    local obj=assert(alife():object(id))
+    local zone=assert(bridge.smarts[smart])
+    if not zone.ltx then
+        zone.is_on_actor_level=true
+        zone:load_jobs()
+    end
+    if zone.npc_to_register then zone.npc_to_register[id]=nil end
+    zone.arriving_npc[id]=nil
+    local info=zone.npc_info[id]
+    if not info then
+        info=assert(zone:fill_npc_info(obj))
+        zone.npc_info[id]=info
+        if prior~="" and not zone.npc_by_job_section[prior] then
+            for _,job in ipairs(zone.stalker_jobs) do
+                if job.section==prior then
+                    info.job=job
+                    zone.npc_by_job_section[prior]=id
+                    break
+                end
+            end
+        end
+    end
+    zone:select_npc_job(info,true)
+    local job=zone:getJob(id)
+    if job then
+        assert(zone.npc_by_job_section[job.section]==id)
+        registry["xray.alife.result"]=job.section.." "..(job.alife_task and job.alife_task.path or "")
+    end
+end
 function bridge.stalker(id,community,profile,name,rank,reputation)
     local obj=assert(alife():object(id))
     obj.community=function() return community end
@@ -98,9 +159,14 @@ function bridge.close()
     SIMBOARD.start_position_filled=nil
     bridge.end_resources()
     local servers=registry["xray.engine.server_objects"]
+    for id,obj in pairs(bridge.covers) do
+        obj:on_unregister()
+        if servers[id]==obj then servers[id]=nil end
+    end
     for _,obj in pairs(bridge.monsters) do obj:on_unregister() end
     for id,obj in pairs(bridge.smarts) do
         obj:on_unregister()
+        if obj.ltx and db.dynamic_ltx[obj:name()]==obj.ltx then db.dynamic_ltx[obj:name()]=nil end
         simulation_objects.available_by_id[id]=nil
         if servers[id]==obj then servers[id]=nil end
     end
@@ -109,6 +175,7 @@ function bridge.close()
     end
     registry["xray.alife.planning"]=nil
     registry["xray.alife.info"]=nil
+    registry["xray.alife.level_names"]=nil
 end
 function bridge.member(id,group)
     local obj=assert(alife():object(id))
@@ -132,12 +199,11 @@ function bridge.register(id,cfg)
     obj.faction_controlled = ini:r_string_ex(section,"faction_controlled")
     obj:on_before_register()
     bridge.smarts[id]=obj
-    -- The planning part of se_smart_terrain:on_register. Leave local job
-    -- creation deferred, like a terrain whose gulag is not loaded yet.
+    -- Local jobs are loaded when the first stalker arrives.
     cse_alife_smart_zone.on_register(obj)
     db.add_smart_terrain(obj)
     SendScriptCallback("server_entity_on_register",obj,"se_smart_terrain")
-    obj.smart_alife_task = CALifeSmartTerrainTask(obj.m_game_vertex_id,obj.m_level_vertex_id)
+    obj.smart_alife_task = CALifeSmartTerrainTask(obj.m_game_vertex_id,obj.m_level_vertex_id,obj.position)
     simulation_objects.register(obj)
     SIMBOARD:init_smart(obj)
 end
@@ -145,6 +211,7 @@ function bridge.release(group)
     local old = group.smart_id and SIMBOARD.smarts[group.smart_id]
     if old then
         for member in group:squad_members() do
+            old.smrt:clear_job(member.id,true)
             if old.smrt.npc_to_register then old.smrt.npc_to_register[member.id]=nil end
         end
         SIMBOARD:assign_squad_to_smart(group,nil)
@@ -176,12 +243,16 @@ function bridge.plan(id,restore)
         if pending then for m in group:squad_members() do pending[m.id]=nil end end
     end
     for m in group:squad_members() do
-        -- Local job assignment is deferred but the group reservation is live.
+        if old and (old~=target or group.current_action~=1) then
+            SIMBOARD.smarts[old].smrt:clear_job(m.id,true)
+        end
         m.object.m_smart_terrain_id=target
     end
     local task=assert(group:get_current_task())
-    assert(task.game_vertex_id==entry.smrt.m_game_vertex_id and task.level_vertex_id==entry.smrt.m_level_vertex_id)
-    registry["xray.alife.result"]=string.format("%d %d %d %d",target,task.game_vertex_id,task.level_vertex_id,group.current_action)
+    -- Once settled, the commander may already have an individual task.
+    if group.current_action==1 then task=entry.smrt:get_alife_task() end
+    assert(task:game_vertex_id()==entry.smrt.m_game_vertex_id and task:level_vertex_id()==entry.smrt.m_level_vertex_id)
+    registry["xray.alife.result"]=string.format("%d %d %d %d",target,task:game_vertex_id(),task:level_vertex_id(),group.current_action)
 end
 function bridge.detach(id,member,last)
     local group=alife():object(id)

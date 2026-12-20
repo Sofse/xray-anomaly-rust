@@ -63,7 +63,7 @@ impl AlifeManager {
         for vertex in archive
             .spawns
             .iter()
-            .filter(|s| s.spawn.section == "smart_terrain")
+            .filter(|s| matches!(s.spawn.section.as_str(), "smart_terrain" | "smart_cover"))
         {
             let mut spawn = vertex.spawn.clone();
             spawn.id = INVALID_OBJECT_ID;
@@ -84,6 +84,22 @@ impl AlifeManager {
                 continue;
             }
             let name = source.name().to_owned();
+            if matches!(source.payload, ScopAlifePayload::SmartCover(_)) {
+                if let Some(old) = self.entities.values().find(|e| e.name == name) {
+                    if old.role != EntityRole::SmartCover
+                        || old.game_vertex_id != game_vertex_id
+                        || old.level_vertex_id != source.level_vertex_id()
+                    {
+                        return Err(format!("invalid saved smart cover {name}"));
+                    }
+                } else {
+                    source.spawn.id = ids
+                        .allocate()
+                        .map_err(|e| format!("allocate {name}: {e:?}"))?;
+                    pending.push(LiveAlifeEntity::from_scop_entity(&source));
+                }
+                continue;
+            }
             let cfg = LtxDocument::parse(&source.alife().custom_data)
                 .read_str("smart_terrain", "cfg")
                 .ok_or_else(|| format!("{name}: missing cfg"))?
@@ -148,12 +164,32 @@ impl AlifeManager {
             return Err("no Cordon smart terrains".into());
         }
         let level_id = level.id;
+        let paths = archive
+            .patrol_paths
+            .iter()
+            .filter(|path| {
+                !path.points.is_empty()
+                    && path.points.iter().all(|pt| {
+                        pt.has_level_vertex()
+                            && graph
+                                .vertices
+                                .get(pt.game_vertex_id as usize)
+                                .is_some_and(|vertex| vertex.level_id == level_id)
+                    })
+            })
+            .map(|path| (path.name.clone(), path.clone()))
+            .collect();
         let missing_graph = self.game_graph.is_none().then(|| graph.clone());
+        self.patrol_paths = std::sync::Arc::new(paths);
         if let Some(graph) = missing_graph {
             self.attach_game_graph(graph);
         }
         self.new_game_server_ids = Some(ids);
         for entity in pending {
+            self.graph_objects
+                .entry(level_id)
+                .or_default()
+                .insert(entity.id);
             self.insert_entity(entity);
         }
         self.graph_objects

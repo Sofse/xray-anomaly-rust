@@ -3,11 +3,13 @@
 use super::*;
 use std::sync::Arc;
 use xray_formats::ai_graph::{AiSearchParams, AiSearchWorkspace, LevelAccessMask, LevelGraph};
+use xray_formats::spawns::PatrolPath;
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct OnlineRoutes {
     workspace: AiSearchWorkspace,
     paths: BTreeMap<u16, Route>,
+    patrol_seed: u32,
 }
 
 impl OnlineRoutes {
@@ -31,6 +33,44 @@ struct Route {
 
 fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2])
+}
+
+// Edges refer to vertex IDs, whereas a job stores a point array index.
+fn next_point(path: &PatrolPath, current: usize, seed: &mut u32) -> Option<usize> {
+    let from = path.points.get(current)?.vertex_id;
+    let edges = || {
+        path.outgoing_edges(from).filter_map(|edge| {
+            let weight = edge.probability;
+            if !weight.is_finite() || weight <= 0. {
+                return None;
+            }
+            let index = path.points.iter().position(|p| p.vertex_id == edge.to)?;
+            Some((index, weight as f64))
+        })
+    };
+    let total: f64 = edges().map(|(_, weight)| weight).sum();
+    if total == 0. {
+        return None;
+    }
+    // xrCore CRandom, independent of character and script rolls.
+    *seed = seed.wrapping_mul(214013).wrapping_add(2531011);
+    let mut draw = f64::from((*seed >> 16) & 0x7fff) / 32768. * total;
+    for (index, weight) in edges() {
+        if draw < weight {
+            return Some(index);
+        }
+        draw -= weight;
+    }
+    None
+}
+
+fn nearby_node(ai: &LevelGraph, position: [f32; 3]) -> Option<u32> {
+    ai.find_vertex_by_position(position)
+        .or_else(|| ai.nearest_vertex(position))
+        .filter(|&v| {
+            ai.vertex_position(v)
+                .is_some_and(|p| distance(p, position) <= ai.header.cell_size * 2.)
+        })
 }
 
 // Avoid scanning every node in the level for each dynamic restrictor. Mark
@@ -68,20 +108,68 @@ fn path(
 }
 
 impl Route {
+    fn prepare(
+        old: Option<Self>,
+        group: u16,
+        goal: u32,
+        ai: &LevelGraph,
+        position: [f32; 3],
+        dt: f32,
+        search: impl FnOnce(u32) -> Option<Arc<[u32]>>,
+    ) -> Self {
+        let mut route = old
+            .filter(|r| {
+                r.group == group
+                    && r.goal == goal
+                    && r.guid == ai.header.guid
+                    && r.position == position
+            })
+            .unwrap_or_else(|| Self {
+                group,
+                goal,
+                guid: ai.header.guid,
+                position,
+                nodes: Arc::from([]),
+                next: 0,
+                delay: 0.,
+                retry: 0.,
+                moved: false,
+            });
+        if route.nodes.is_empty() {
+            route.retry -= dt;
+            if route.retry <= 0. {
+                route.retry = 2.;
+                // Offline travel can leave the level vertex far behind the actual position.
+                if let Some(nodes) = nearby_node(ai, position).and_then(search) {
+                    route.nodes = nodes;
+                }
+            }
+        }
+        route
+    }
+
     fn walk(
         &mut self,
         ai: &LevelGraph,
         zones: &[SpatialZone<'_>],
         mut budget: f32,
         rank: usize,
+        endpoint: Option<[f32; 3]>,
     ) -> Option<(u32, bool)> {
         let delay = budget.min(self.delay);
         budget -= delay;
         self.delay -= delay;
         // Keep followers in a column behind the commander at the destination.
         let end = self.nodes.len().saturating_sub(rank * 2).max(1);
-        while self.next < end && budget > 0. {
-            let target = ai.vertex_position(self.nodes[self.next])?;
+        // A post can lie off-centre inside the final AI cell.
+        while budget > 0. {
+            let target = if self.next < end {
+                ai.vertex_position(self.nodes[self.next])?
+            } else if let Some(point) = endpoint {
+                point
+            } else {
+                break;
+            };
             let length = distance(target, self.position);
             let stop = if budget >= length {
                 target
@@ -94,7 +182,7 @@ impl Route {
                 return None;
             }
             self.position = stop;
-            if budget < length {
+            if budget < length || self.next >= end {
                 break;
             }
             self.next += 1;
@@ -108,7 +196,10 @@ impl Route {
         } else {
             current
         };
-        Some((node, self.next >= end))
+        Some((
+            node,
+            self.next >= end && endpoint.is_none_or(|p| self.position == p),
+        ))
     }
 }
 
@@ -124,7 +215,25 @@ impl AlifeManager {
         let mut moves = Vec::new();
         let mut groups = Vec::new();
         let mut zones = None;
+        let restrictions = || {
+            self.spatial_zones()
+                .filter(|z| {
+                    matches!(
+                        z.kind,
+                        RestrictionKind::DefaultIn | RestrictionKind::DefaultOut
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut unavailable = BTreeSet::new();
         for (&group, order) in &self.squad_sim.groups {
+            if !self.local_jobs.is_empty()
+                && let Some(g) = self.entity(group)
+                && (order.is_some() || !g.online || !self.entity_on_active_level(g))
+                && let Some(state) = Self::squad_state(g)
+            {
+                unavailable.extend(state.member_ids.iter().copied());
+            }
             let Some(order) = order else { continue };
             let Some(g) = self
                 .entity(group)
@@ -162,16 +271,7 @@ impl AlifeManager {
             let mut ids = state.member_ids.clone();
             ids.sort_unstable();
             let Some(&leader) = ids.first() else { continue };
-            let zones = zones.get_or_insert_with(|| {
-                self.spatial_zones()
-                    .filter(|z| {
-                        matches!(
-                            z.kind,
-                            RestrictionKind::DefaultIn | RestrictionKind::DefaultOut
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            });
+            let zones = zones.get_or_insert_with(restrictions);
             let mut shared = BTreeMap::new();
             let mut arrived = true;
             for (rank, id) in ids.into_iter().enumerate() {
@@ -188,58 +288,24 @@ impl AlifeManager {
                     arrived = false;
                     continue;
                 };
-                let mut route = old
-                    .remove(&id)
-                    .filter(|r| {
-                        r.group == group
-                            && r.goal == goal
-                            && r.guid == ai.header.guid
-                            && r.position == m.position
-                    })
-                    .unwrap_or_else(|| Route {
-                        group,
-                        goal,
-                        guid: ai.header.guid,
-                        position: m.position,
-                        nodes: Arc::from([]),
-                        next: 0,
-                        delay: 0.,
-                        retry: 0.,
-                        moved: false,
+                let mut fresh = false;
+                let mut route =
+                    Route::prepare(old.remove(&id), group, goal, ai, m.position, dt, |start| {
+                        fresh = true;
+                        shared
+                            .entry(start)
+                            .or_insert_with(|| path(ai, start, goal, &mut cache.workspace, zones))
+                            .clone()
                     });
                 if route.nodes.is_empty() {
-                    route.retry -= dt;
-                    if route.retry <= 0. {
-                        route.retry = 2.;
-                        // Offline travel interpolates between game vertices, so its
-                        // last level vertex can be far behind the actual position.
-                        let start = ai
-                            .find_vertex_by_position(m.position)
-                            .or_else(|| ai.nearest_vertex(m.position))
-                            .filter(|&v| {
-                                ai.vertex_position(v).is_some_and(|p| {
-                                    distance(p, m.position) <= ai.header.cell_size * 2.
-                                })
-                            });
-                        if let Some(start) = start
-                            && let Some(nodes) = shared
-                                .entry(start)
-                                .or_insert_with(|| {
-                                    path(ai, start, goal, &mut cache.workspace, zones)
-                                })
-                                .clone()
-                        {
-                            route.nodes = nodes;
-                            route.delay = rank as f32 * ai.header.cell_size * 2.;
-                        }
-                    }
-                    if route.nodes.is_empty() {
-                        cache.paths.insert(id, route);
-                        arrived = false;
-                        continue;
-                    }
+                    cache.paths.insert(id, route);
+                    arrived = false;
+                    continue;
                 }
-                let Some((node, done)) = route.walk(ai, zones, dt * order.speed, rank) else {
+                if fresh {
+                    route.delay = rank as f32 * ai.header.cell_size * 2.;
+                }
+                let Some((node, done)) = route.walk(ai, zones, dt * order.speed, rank, None) else {
                     arrived = false;
                     continue;
                 };
@@ -265,6 +331,110 @@ impl AlifeManager {
                 cache.paths.insert(id, route);
             }
             groups.push((group, leader, arrived));
+        }
+        // Jobs belong to individual residents. They must never steer the
+        // abstract squad or override a travel order, even a blocked one.
+        let mut progress = Vec::new();
+        for (&id, job) in &self.local_jobs {
+            if unavailable.contains(&id)
+                || self.npc_combat_state(id).is_some_and(|(action, target)| {
+                    action != NpcCombatAction::Idle || target.is_some()
+                })
+            {
+                continue;
+            }
+            let Some(m) = self.entity(id).filter(|m| {
+                m.online
+                    && m.role == EntityRole::Stalker
+                    && m.health > 0.
+                    && m.velocity == [0.; 3]
+                    && self.entity_on_active_level(m)
+            }) else {
+                continue;
+            };
+            let Some(ScopAlifePayload::Stalker(s)) = m.source_scop.as_ref().map(|p| &p.payload)
+            else {
+                continue;
+            };
+            if s.human.monster.smart_terrain_id != job.smart || !s.human.monster.task_reached {
+                continue;
+            }
+            let Some(patrol) = self.patrol_paths.get(&job.path) else {
+                continue;
+            };
+            let Some(point) = patrol.points.get(job.point) else {
+                continue;
+            };
+            let Some(game) = self.game_graph() else {
+                continue;
+            };
+            let Some(member_vertex) = game.vertices.get(m.game_vertex_id as usize) else {
+                continue;
+            };
+            let level = member_vertex.level_id;
+            let destination = game.vertices.get(point.game_vertex_id as usize);
+            if destination.is_some_and(|v| v.level_id != level)
+                || game
+                    .cross_table_for_level(level)
+                    .is_some_and(|t| t.header.level_guid != ai.header.guid)
+                || !point.pos.iter().all(|n| n.is_finite())
+            {
+                continue;
+            }
+            let Some(goal) = Some(point.level_vertex_id)
+                .filter(|&v| {
+                    ai.vertex_position(v)
+                        .is_some_and(|p| distance(p, point.pos) <= ai.header.cell_size * 2.)
+                })
+                .or_else(|| nearby_node(ai, point.pos))
+            else {
+                continue;
+            };
+            let endpoint = ai
+                .vertex_contains_xz(goal, point.pos[0], point.pos[2])
+                .then_some(point.pos);
+            let zones = zones.get_or_insert_with(restrictions);
+            let mut route = Route::prepare(
+                old.remove(&id),
+                job.smart,
+                goal,
+                ai,
+                m.position,
+                dt,
+                |start| path(ai, start, goal, &mut cache.workspace, zones),
+            );
+            if route.nodes.is_empty() {
+                cache.paths.insert(id, route);
+                continue;
+            }
+            if route.nodes.len() == 1 && endpoint.is_some() {
+                route.next = 1;
+            }
+            let Some((node, done)) = route.walk(ai, zones, dt * 1.4, 0, endpoint) else {
+                continue;
+            };
+            route.moved = route.position != m.position;
+            let vertex = if node == goal && destination.is_some() {
+                point.game_vertex_id
+            } else {
+                game.resolve_game_vertex_from_level(level, node)
+                    .map(|p| p.0)
+                    .or_else(|| {
+                        game.nearest_vertex_on_level(level, route.position)
+                            .map(|p| p.0)
+                    })
+                    .unwrap_or(m.game_vertex_id)
+            };
+            if route.moved || node != m.level_vertex_id || vertex != m.game_vertex_id {
+                moves.push((id, route.position, node, vertex));
+            }
+            if done && let Some(next) = next_point(patrol, job.point, &mut cache.patrol_seed) {
+                progress.push((id, next));
+            }
+            cache.paths.insert(id, route);
+        }
+        for (id, point) in progress {
+            self.local_jobs.get_mut(&id).unwrap().point = point;
         }
         self.online_routes = cache;
         for (id, pos, node, vertex) in moves {
@@ -298,6 +468,55 @@ impl AlifeManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use xray_formats::spawns::{PatrolEdge, PatrolPoint};
+
+    fn patrol(points: Vec<PatrolPoint>) -> PatrolPath {
+        PatrolPath {
+            name: "test_walk".into(),
+            level_override: None,
+            way_type: 0,
+            points,
+            edges: vec![PatrolEdge {
+                from: 50,
+                to: 11,
+                probability: 1.,
+            }],
+        }
+    }
+
+    #[test]
+    fn local_job_follows_directed_vertex_ids_and_stops_at_terminal() {
+        let point = |vertex_id| PatrolPoint {
+            vertex_id,
+            name: String::new(),
+            pos: [0.; 3],
+            flags: 0,
+            level_vertex_id: 0,
+            game_vertex_id: 0,
+        };
+        let mut path = patrol(vec![point(50), point(7), point(11)]);
+        path.edges.insert(
+            0,
+            PatrolEdge {
+                from: 50,
+                to: 7,
+                probability: 0.,
+            },
+        );
+        path.edges.insert(
+            0,
+            PatrolEdge {
+                from: 50,
+                to: 88,
+                probability: 1.,
+            },
+        );
+        let mut seed = 0;
+        assert_eq!(next_point(&path, 0, &mut seed), Some(2));
+        assert_eq!(next_point(&path, 2, &mut seed), None);
+        assert_eq!(next_point(&path, 3, &mut seed), None);
+    }
+
     #[test]
     fn online_routes_detour_around_forbidden_cells() {
         use xray_formats::ai_graph::{AiGraphHeader, AiVertex};
@@ -431,5 +650,32 @@ mod tests {
         assert_eq!(g.position, sim.entities[&members[0]].position);
         assert_ne!(g.position, sim.entities[&members[1]].position);
         assert_ne!(origin.position, sim.entities[&members[1]].position);
+
+        // A resident leaves the column for the installed guard post.
+        let member = members[1];
+        let base = g.position;
+        let path = "esc_smart_terrain_4_9_guard_1_walk";
+        let post = sim.patrol_paths[path].points[0].clone();
+        sim.set_member_smart(member, target.id, true);
+        sim.local_jobs.insert(
+            member,
+            LocalJob {
+                smart: target.id,
+                section: format!("logic@{path}"),
+                path: path.into(),
+                point: 0,
+            },
+        );
+        for _ in 0..400 {
+            let prev = sim.entities[&member].position;
+            sim.step_online_squads(0.1, &ai);
+            assert!(distance(prev, sim.entities[&member].position) <= 0.141);
+        }
+        let resident = &sim.entities[&member];
+        assert_eq!(resident.level_vertex_id, post.level_vertex_id);
+        assert!(distance(resident.position, post.pos) <= ai.header.cell_size);
+        assert_eq!(resident.game_vertex_id, post.game_vertex_id);
+        assert_eq!(sim.entities[&id].position, base);
+        assert!(!sim.online_routes.walking(member));
     }
 }

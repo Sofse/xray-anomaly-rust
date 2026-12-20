@@ -72,8 +72,11 @@ impl EngineRuntime {
             level,
             &manager.graph_and_quests.registries.info_portions,
         )?;
+        self.scripts.bind_patrols(&manager.patrol_paths)?;
         self.scripts.load_anomaly_namespace("xr_effects")?;
         self.scripts.load_anomaly_namespace("axr_companions")?;
+        // Installs the stock exclusive-job conditions for traders and technicians.
+        self.scripts.load_anomaly_namespace("axr_trade_manager")?;
         let managed = manager
             .extra_chunks
             .iter()
@@ -104,6 +107,25 @@ impl EngineRuntime {
                     .then_some((id, Some(target)))
             })
             .collect::<Vec<_>>();
+        let covers = manager
+            .entities
+            .values()
+            .filter(|e| {
+                e.role == crate::alife_manager::EntityRole::SmartCover
+                    && graph
+                        .vertices
+                        .get(e.game_vertex_id as usize)
+                        .is_some_and(|v| v.level_id == level)
+            })
+            .map(|e| e.id)
+            .collect::<Vec<_>>();
+        for id in covers {
+            self.bind_planning_object(id, "SMRT_C_S")?;
+            self.scripts.execute(
+                format!("debug.getregistry()['xray.alife.planning'].cover({id})").as_bytes(),
+                "@xray/cover.lua",
+            )?;
+        }
         for s in &smarts {
             self.bind_planning_object(s.id, "SMRTTRRN")?;
             self.scripts.register_planning_smart(s.id, &s.cfg)?;
@@ -121,14 +143,57 @@ impl EngineRuntime {
                 self.cancel_cordon_task(id)?;
                 return Err(squad_error("saved task and graph route disagree"));
             }
-            if sim.squad_destination(id).is_none() && sim.entities[&id].game_vertex_id == vertex {
+            // Lua also accepts arrival inside arrive_dist on a neighbouring graph vertex.
+            let had_job = self.script_squads[&id].members.iter().any(|mid| {
+                sim.local_jobs
+                    .get(mid)
+                    .is_some_and(|job| job.smart == target)
+            });
+            if sim.squad_destination(id).is_none()
+                && (had_job || sim.entities[&id].game_vertex_id == vertex)
+            {
                 self.scripts.execute(
-                    format!("alife():object({id}):generic_update()").as_bytes(),
+                    format!("local g=alife():object({id}); g:generic_update(); assert(g.current_action==1 and g.assigned_target_id=={target})").as_bytes(),
                     "@xray/resume_stay.lua",
                 )?;
+                self.assign_local_jobs(id, target)?;
             }
         }
         Ok(smarts)
+    }
+
+    fn assign_local_jobs(&mut self, group: u16, smart: u16) -> Result<(), ScriptError> {
+        let sim = self.alife.as_mut().unwrap();
+        for &id in &self.script_squads[&group].members {
+            if sim.entities[&id].role != crate::alife_manager::EntityRole::Stalker {
+                continue;
+            }
+            let prior = sim.local_jobs.get(&id).filter(|j| j.smart == smart);
+            let section = prior.map_or("", |j| j.section.as_str());
+            if let Some((section, path)) = self.scripts.local_job(smart, id, section)? {
+                let point = prior
+                    .filter(|j| j.section == section && j.path == path)
+                    .and_then(|j| {
+                        sim.patrol_paths
+                            .get(&path)
+                            .filter(|p| j.point < p.points.len())
+                            .map(|_| j.point)
+                    })
+                    .unwrap_or(0);
+                sim.local_jobs.insert(
+                    id,
+                    crate::alife_manager::LocalJob {
+                        smart,
+                        section,
+                        path,
+                        point,
+                    },
+                );
+            } else {
+                sim.local_jobs.remove(&id);
+            }
+        }
+        Ok(())
     }
 
     fn bind_creature(&mut self, member: u16) -> Result<(), ScriptError> {
@@ -328,10 +393,13 @@ impl EngineRuntime {
             return Err(squad_error("unreachable Lua task"));
         }
         if reached {
-            manager.cancel_smart_task(id);
+            manager.finish_smart_travel(id);
         }
         for &member in &self.script_squads[&id].members {
             manager.set_member_smart(member, target, reached);
+        }
+        if reached {
+            self.assign_local_jobs(id, target)?;
         }
         Ok(target)
     }
@@ -422,6 +490,21 @@ mod tests {
         assert!(world.level_spawn.is_some() && world.level_ai.is_some());
         let smarts = rt.start_cordon_planning(&vfs).unwrap();
         assert_eq!(smarts.len(), 21);
+        rt.scripts
+            .execute(
+                br#"
+            local bridge=debug.getregistry()['xray.alife.planning']
+            assert(next(bridge.covers))
+            assert(type(xr_conditions.npc_has_tech_items)=="function")
+            for _,zone in pairs(bridge.smarts) do
+                zone.is_on_actor_level=true
+                zone:load_jobs()
+                assert(zone.ltx and #zone.stalker_jobs>0,zone:name())
+            end
+        "#,
+                "@test/cordon_jobs",
+            )
+            .unwrap();
         let origin = smarts
             .iter()
             .find(|s| s.name == "esc_smart_terrain_2_12")
@@ -517,8 +600,45 @@ mod tests {
         assert!(sim.entities[&member].online && sim.entities[&id].online);
         check_inventory(sim);
         assert_eq!(rt.plan_cordon_squad(id, 2.).unwrap(), target);
+        let sim = rt.alife.as_mut().unwrap();
+        eprintln!("Assigned jobs {:?}", sim.local_jobs);
+        assert!(members.iter().all(|mid| sim.local_jobs.contains_key(mid)));
+        let jobs = sim.local_jobs.clone();
+        let unique = jobs.values().map(|j| &j.section).collect::<BTreeSet<_>>();
+        assert_eq!(unique.len(), members.len());
+        let (&guard, job) = jobs.iter().find(|(_, j)| !j.path.is_empty()).unwrap();
+        let post = sim.patrol_paths[&job.path].points[job.point].clone();
+        let start = sim.entities[&guard].position;
+        let ai = rt.world.as_ref().unwrap().level_ai.as_ref().unwrap();
+        for _ in 0..1200 {
+            sim.step_online_squads(0.1, ai);
+            if sim.entities[&guard].level_vertex_id == post.level_vertex_id {
+                break;
+            }
+        }
+        let resident = &sim.entities[&guard];
+        eprintln!(
+            "Resident {guard} moved from {start:?} to {:?} for {post:?}",
+            resident.position
+        );
+        assert_ne!(resident.position, start);
+        assert_eq!(resident.level_vertex_id, post.level_vertex_id);
+        check_inventory(sim);
+        let bytes = sim.export_to_scop(None).to_anomaly_scop_bytes().unwrap();
+        drop(rt);
+        let mut rt = runtime(vfs.clone(), Some(&bytes), false);
+        rt.start_cordon_planning(&vfs).unwrap();
+        assert_eq!(rt.alife.as_ref().unwrap().local_jobs, jobs);
         rt.execute_script(format!("assert(alife_object({id}).current_action==1); SIMBOARD.smarts[{target}].smrt.locked=true").as_bytes(),"@change_task.script").unwrap();
         rt.cancel_cordon_task(id).unwrap();
+        assert!(rt.alife.as_ref().unwrap().local_jobs.is_empty());
+        rt.scripts
+            .execute(
+                format!("assert(next(SIMBOARD.smarts[{target}].smrt.npc_by_job_section)==nil)")
+                    .as_bytes(),
+                "@test/release_jobs",
+            )
+            .unwrap();
         assert_eq!(rt.alife.as_ref().unwrap().squad_smart(id), None);
         let next = rt.plan_cordon_squad(id, 2.).unwrap();
         assert_ne!(target, next);

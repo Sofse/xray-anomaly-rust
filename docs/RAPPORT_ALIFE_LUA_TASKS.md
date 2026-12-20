@@ -20,7 +20,7 @@ The scenario uses the installed Cordon level, level AI and level spawn. Smart Te
 | --- | --- |
 | `class_registrator.script`, `sim_squad_scripted:on_register` | Lua factory creators for ON_OFF_S, SMRTTRRN and AI_STL_S. Server-only registration is used when the corresponding client class is unavailable. ALife owns IDs and membership. |
 | `sim_squad_scripted:create_npc` | The bridge applies the non-Warfare section rules for npc, npc_random and npc_in_squad. It registers typed stalkers at the supplied terrain and emits squad_on_add_npc. |
-| `smart_terrain.script`, `simulation_objects.script` | The planning portion of registration reads capacity and restrictions. Stock simulation_objects.register reads misc/simulation_objects_props.ltx and evaluates availability. Local NPC jobs stay queued for later registration. |
+| `smart_terrain.script`, `simulation_objects.script` | The planning portion of registration reads capacity and restrictions. Stock simulation_objects.register reads misc/simulation_objects_props.ltx and evaluates availability. The first stalker to arrive triggers local job generation. |
 | `sim_squad_scripted:generic_update`, `sim_board:get_squad_target` | The installed scripts evaluate faction, availability, capacity and priority, including distance between global game points via utils_obj.graph_distance. The board keeps up to five candidates and chooses randomly or by priority. |
 | `se_smart_terrain:on_reach_target`, `simulation_board:assign_squad_to_smart` | The original board owns population and emits entry and leave callbacks. A group reserves one slot even when it has several members. |
 | `src/xrGame/alife_online_offline_group_brain.cpp`, `CALifeOnlineOfflineGroupBrain::update` | The bridge reads get_current_task, checks both vertex IDs against the registered terrain and passes the game vertex to the existing Rust graph traversal. |
@@ -70,11 +70,21 @@ After joining a group, each new stalker runs the installed `xrs_rnd_npc_loadout.
 
 The autonomous test compares item IDs, parents, sections, ammunition types and counts, attachment flags and shell order after reloading. One installed run produced 17 items for 16 human members across 17 groups including mutant packs. Equipment rolls consume Lua random numbers, so group composition and destination choices can differ from earlier runs. The travel test checks the item position, graph vertices and online state against the owner and removes owned items before destroying the member.
 
+## Resident jobs and patrols
+
+The host registers Cordon smart covers through the server side of `SMRT_C_S` and publishes patrol points from `all.spawn`. It filters points against the installed level and game graph. `se_smart_terrain:load_jobs` calls `gulag_general.load_job`, builds a dynamic LTX in memory and resolves tasks through `CALifeSmartTerrainTask`. The bridge calls `fill_npc_info` and `select_npc_job` for stalkers on arrival. The installed Lua tables own priority, preconditions and section occupancy. A squad reservation and an individual job are separate.
+
+A path job uses directed `level.ai` links and the patrol graph’s weighted outgoing edges. The current walking speed is 1.4 m/s. Individual movement leaves the squad anchor in place and yields to combat, travel orders and offline simulation. The optional `JOB1` save chunk records the member, terrain, section, path and waypoint index. Lua checks restored assignments against the installed jobs. Reassignment releases the old section.
+
+The installed test `stock_lua_cordon_planning` loaded jobs for all 21 terrains. Two novices received `guard_1_walk` and `guard_3_walk` at `esc_smart_terrain_4_9`. The first reached level vertex 196748. A second reload preserved both assignments. Cancellation cleared both the Rust jobs and Lua section owners before the board selected another target. The test covers server jobs and navigation. Client animations, sleeping, trading, and non-path schemes at campfires and covers remain open.
+
 ## Scope
 
-Automatic creation covers common groups without a scripted target in the Cordon. Story roles, faction-controlled respawn tables, tactical navigation, crowd collisions, patrol paths, individual gulag jobs, Warfare and inter-level simulation remain outside this scenario. The particle and sound resources needed by xr_effects and surge_manager are resolved at script load. Playback is outside the scenario. An interactive game session was not exercised.
+Automatic creation covers common groups without a scripted target in the Cordon. Story roles, faction-controlled respawn tables, tactical navigation, crowd collisions, Warfare and inter-level simulation remain outside this scenario. The particle and sound resources needed by xr_effects and surge_manager are resolved at script load. Playback is outside the scenario. An interactive game session was not exercised.
 
 ## Résumé français
+
+Les 21 terrains du Cordon chargent leurs postes via `gulag_general`. À l’arrivée, `select_npc_job` choisit les postes disponibles. Le test a attribué deux gardes à `esc_smart_terrain_4_9` et vérifié le déplacement du premier PNJ vers la cellule 196748. Les postes et le point courant sont sauvegardés dans `JOB1`. Une nouvelle affectation libère les anciens postes. La marche utilise une vitesse fixe de 1,4 m/s. Les animations, le sommeil, les échanges et les activités sans chemin aux feux de camp ou aux abris restent à intégrer.
 
 À la création, ALife lit les profils XML du jeu, écarte les variantes déjà utilisées et applique le choix par défaut prévu par le C++ si nécessaire. Les clés de nom, la communauté, l’équipe, le modèle, le rang, la réputation et l’argent sont enregistrés dans la sauvegarde native. La restauration réutilise ces données sans nouveau tirage. Les anciens profils vides restent inchangés. La création appelle directement le gestionnaire `on_creation` de `xrs_rnd_npc_loadout`. Le script choisit les objets et le moteur les rattache au PNJ avec un chargeur plein. Les tests contrôlent le trajet, les bascules en ligne et la restauration des identifiants, des propriétaires, des munitions et des accessoires. Les autres abonnés à `se_stalker_on_spawn` et le butin des corps restent hors de ce scénario.
 

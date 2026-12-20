@@ -563,6 +563,14 @@ impl ScriptEngine {
             self.finish_call("fs_registrator and DLL_Pure", status)?;
         }
         self.execute(br#"
+            -- Generated job LTX uses the same in-memory Rust document and
+            -- Lua-owned ini_file userdata as inline CSE spawn data.
+            local inline_ini = ini_file
+            function create_ini_file(text)
+                assert(type(text) == "string", "expected LTX text")
+                assert(not text:find(string.char(0), 1, true), "embedded NUL in LTX text")
+                return inline_ini({custom_data=text})
+            end
             local read = system_ini().r_line
             function ini_file:r_line(section,index,key,value)
                 local ok,k,v=read(self,section,index,key,value)
@@ -574,6 +582,10 @@ impl ScriptEngine {
                 -- C++ CInifile::w_string accepts an optional comment; stock Anomaly relies on this
                 -- (e.g. ui_mm_faction_select.script:1754 passes string.gsub's match count as arg 4).
                 assert(write(self,section,key,value), "INI write rejected (readonly, duplicate or system)")
+            end
+            function FS:exist(alias,suffix)
+                local path=suffix and (alias.."/"..suffix) or alias
+                if xray_vfs_read(path) then return path end
             end
             function FS:update_path(alias,suffix)
                 local path=expand(self,alias,suffix)
@@ -717,6 +729,7 @@ impl ScriptEngine {
         // creator is resolved. Register the server side via the stock registrar.
         if self.has_factory_class("ON_OFF_S") {
             for (id, creator, label) in [
+                ("SMRT_C_S", "se_smart_cover.se_smart_cover", "smartcover_s"),
                 ("SMRTTRRN", "smart_terrain.se_smart_terrain", "smart_terrain"),
                 ("AI_STL_S", "se_stalker.se_stalker", "script_stalker"),
             ] {
@@ -2301,6 +2314,39 @@ mod tests {
                 "@detached_level",
             )
             .unwrap();
+    }
+
+    #[test]
+    fn create_ini_file_reads_generated_job_sections_in_memory() {
+        let _guard = serial_lua_test();
+        let root = TempRoot::new();
+        let configs = root.0.join("gamedata/configs");
+        fs::create_dir_all(&configs).unwrap();
+        fs::write(configs.join("system.ltx"), b"[system]\nx=1\n").unwrap();
+        fs::write(configs.join("script.ltx"), b"[common]\nscript = _G\n").unwrap();
+        let mut engine = ScriptEngine::new_anomaly().unwrap();
+        engine.attach_vfs(test_vfs(&root));
+        engine.prepare_anomaly_bootstrap("").unwrap();
+        engine.execute(br#"
+            local lines = {
+                "[defaults]", "priority = 12",
+                "[logic@guard]:defaults", "active = walker@guard",
+                "[walker@guard]", "meet = {=is_wounded} nil, meet@guard",
+            }
+            local ini = create_ini_file(table.concat(lines, "\n"))
+            lines = nil
+            collectgarbage("collect")
+            assert(ini:section_exist("logic@guard"))
+            assert(ini:r_s32("logic@guard", "priority") == 12)
+            assert(ini:line_count("logic@guard") == 2)
+            local ok, key, value = ini:r_line("logic@guard", 0, "", "")
+            assert(ok and key == "active" and value == "walker@guard")
+            assert(ini:r_string(value, "meet") == "{=is_wounded} nil, meet@guard")
+            assert(not create_ini_file(""):section_exist("logic@guard"))
+            assert(not pcall(create_ini_file, {}))
+            assert(not pcall(create_ini_file, "[bad]" .. string.char(0)))
+        "#, "@generated_job_ini.lua").unwrap();
+        assert_eq!(fs::read_dir(configs).unwrap().count(), 2);
     }
 
     #[test]
