@@ -3,13 +3,15 @@ use super::*;
 use crate::alife_manager::cordon::CordonSmart;
 use xray_vfs::VirtualFileSystem;
 
+const RETRY_MS: u64 = 10_000;
+
 pub(super) const POPULATION_CHUNK: u32 = u32::from_le_bytes(*b"CP01");
 
 #[derive(Default)]
 pub(in crate::game_loop) struct CordonPopulation {
     smarts: BTreeMap<u16, CordonSmart>,
     groups: BTreeSet<u16>,
-    retry: BTreeMap<u16, u64>,
+    pub(super) retry: BTreeMap<u16, u64>,
     next_update: u64,
     next_respawn: u64,
 }
@@ -77,6 +79,20 @@ impl EngineRuntime {
                     .parse::<u64>()
                     .unwrap_or(0)
                     .min(now.saturating_add(10000));
+            }
+            // The Lua snapshot ignores R records. Older saves have none.
+            for line in data.lines().filter_map(|line| line.strip_prefix("R ")) {
+                let Some((id, due)) = line.split_once(' ') else {
+                    continue;
+                };
+                if let (Ok(id), Ok(due)) = (id.parse::<u16>(), due.parse::<u64>())
+                    && population.groups.contains(&id)
+                    && due > now
+                {
+                    population
+                        .retry
+                        .insert(id, due.min(now.saturating_add(RETRY_MS)));
+                }
             }
             self.scripts.population_state(
                 &population.groups.iter().copied().collect::<Vec<_>>(),
@@ -187,8 +203,8 @@ impl EngineRuntime {
                 "current_level_going_speed",
                 cfg.read_f32(&member.section, "going_speed", 0.),
             );
-            if let Err(e) = self.plan_cordon_squad(id, speed) {
-                pop.retry.insert(id, now.saturating_add(10000));
+            if let Err(e) = self.update_cordon_order(id, speed) {
+                pop.retry.insert(id, now.saturating_add(RETRY_MS));
                 if e.source != "sim_board.get_squad_target" {
                     eprintln!("[alife] group {id}: {e}");
                 }
@@ -198,11 +214,16 @@ impl EngineRuntime {
         match self.scripts.population_state(&ids, None) {
             Ok(data) => {
                 let chunks = &mut self.alife.as_mut().unwrap().extra_chunks;
-                chunks.retain(|(tag, _)| *tag != POPULATION_CHUNK);
-                chunks.push((
-                    POPULATION_CHUNK,
-                    format!("N {} {}\n{data}", pop.next_update, pop.next_respawn).into_bytes(),
-                ));
+                chunks.retain(|(tag, _)| *tag != POPULATION_CHUNK && *tag != planning::STAY_CHUNK);
+                use std::fmt::Write;
+                let mut records = format!("N {} {}\n", pop.next_update, pop.next_respawn);
+                pop.retry
+                    .retain(|id, due| pop.groups.contains(id) && *due > now);
+                for (id, due) in &pop.retry {
+                    writeln!(records, "R {id} {due}").unwrap();
+                }
+                records.push_str(&data);
+                chunks.push((POPULATION_CHUNK, records.into_bytes()));
             }
             Err(e) => eprintln!("[alife] population state: {e}"),
         }

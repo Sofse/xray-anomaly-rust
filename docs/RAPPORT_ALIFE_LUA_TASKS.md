@@ -8,6 +8,14 @@ World loading starts the scheduler when the actor, Lua factory, settings and bot
 
 The optional Rust save chunk `CP01` records the next checks, terrain timestamps, group IDs, origin sections, idle durations and stay times. Restoring those fields also rebuilds the Lua spawn counts. Online routes are computed again from the current member positions. The route cache uses directed A* and rejects paths through default restriction zones. A member too far from a valid cell waits for a new route.
 
+### Restoring a stay or a pending search
+
+The server member packet’s `task_reached` flag distinguishes an accepted arrival from a route that has just reached its final vertex. When no travel order is active, restoration replays `se_smart_terrain:on_after_reach` for an accepted arrival. The next `generic_update` evaluates the original stay clock. A pack needs no individual jobs for this to work.
+
+The scheduler stores pending search deadlines as optional `R` rows in `CP01`. Only known groups with a future deadline are restored, with a ten-second upper bound. The standalone planner uses `CST1` for group clock records when there is no scheduler. Loading an older standalone save with no timestamp starts the stay at load time.
+
+In `stock_cordon_pack_stay`, a dog pack leaves `esc_smart_terrain_1_11` and Lua accepts arrival at `esc_smart_terrain_4_11` from vertex 504, 24.49 metres from the terrain on vertex 383. The test saves one game minute later and restores the reservation in a fresh runtime. It checks the original deadline one second before expiry and again at expiry. The test advances the game clock for these checks.
+
 ### Manual integration test
 
 For an isolated runtime without the automatic world loader, use the following API. After attaching the installed VFS, bootstrapping Anomaly and loading the Cordon world, actor and system settings, call `EngineRuntime::start_cordon_planning` once for the session. Pick a registered spawn terrain and call `spawn_cordon_squad("stalker_sim_squad_novice", origin)`. Pass the returned group ID and a positive speed in metres per simulation second to `plan_cordon_squad`. The caller decides when to request a planning update. The existing ALife step advances the route. Call the planning method again to process arrival or a later assignment. `cancel_cordon_task` releases the slot and stops the order.
@@ -34,7 +42,7 @@ Run from the repository root in PowerShell with a local Anomaly 1.5.2 installati
 
 ```powershell
 $env:XRAY_ANOMALY_ROOT = "C:\Games\Anomaly"
-cargo test --manifest-path crates/Cargo.toml -p xray-engine --lib -- stock_autonomous_cordon stock_online_routes online_routes_detour --include-ignored --test-threads=1
+cargo test --manifest-path crates/Cargo.toml -p xray-engine --lib -- stock_cordon_pack_stay stock_autonomous_cordon stock_online_routes online_routes_detour --include-ignored --test-threads=1
 cargo test --manifest-path crates/Cargo.toml -p xray-engine --lib -- stock_lua_cordon_planning stock_factory_squad stock_cordon_smart --ignored --nocapture --test-threads=1
 cargo test --manifest-path crates/Cargo.toml -p xray-script --test anomaly_bootstrap_probe inspect_stock_anomaly_bootstrap_inputs
 cargo test --manifest-path crates/Cargo.toml -p xray-engine --test world_alife_integration -- squad_lifecycle live_registry test_alife_manager_scop_scoc_and_coop_runtime_loop
@@ -111,6 +119,8 @@ To include a hidden DX12 frame, set `$env:XRAY_GUARD_DX12="1"` with the installe
 Automatic creation covers common groups without a scripted target in the Cordon. Story roles, faction-controlled respawn tables, tactical navigation, crowd collisions, Warfare and inter-level simulation remain outside this scenario. The particle and sound resources needed by xr_effects and surge_manager are resolved at script load. Playback is outside the scenario. An interactive game session was not exercised.
 
 ## Résumé français
+
+Le moteur relit `task_reached` dans le paquet serveur du membre. À 24,49 mètres de `esc_smart_terrain_4_11`, Lua accepte la meute sur le sommet 504, bien que le terrain soit sur le sommet 383. Le test sauvegarde une minute de jeu plus tard, recharge la réservation puis avance l’horloge pour vérifier le séjour une seconde avant son terme et à l’échéance. Le planificateur autonome conserve les délais de nouvelle recherche dans les lignes `R` de `CP01`. L’API utilisée sans planificateur enregistre les horloges dans `CST1`. Une ancienne sauvegarde sans horodatage redémarre le séjour au chargement.
 
 Les deux postes ont donné des postures différentes selon les actions Lua. Le test compare la marche et la garde sur le modèle installé et retrouve les mêmes sommets après restauration au même instant d’échantillonnage. L’horloge d’animation reste propre à la session. DX12 a soumis quatre dessins animés dans une fenêtre masquée. Le TT-33 du garde suit sa main et retrouve sa transformation après restauration au même instant. DX12 a soumis un dessin supplémentaire pour cette arme. Le deuxième garde porte son LR-300 en bandoulière à son arrivée au poste. Après restauration, DX12 a soumis cinq dessins pour cette arme. Les quatre paramètres de sangle sont nécessaires. Si un paramètre manque, l’arme reste en main. La transition est immédiate. Son animation reste à intégrer. Le [rapport de combat](RAPPORT_NPC_COMBAT_AI.md) décrit le test séparé du PM. La vérification visuelle interactive reste à faire.
 

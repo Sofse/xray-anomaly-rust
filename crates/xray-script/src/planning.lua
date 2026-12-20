@@ -355,6 +355,16 @@ function bridge.plan(id,restore)
     assert(task:game_vertex_id()==entry.smrt.m_game_vertex_id and task:level_vertex_id()==entry.smrt.m_level_vertex_id)
     registry["xray.alife.result"]=string.format("%d %d %d %d",target,task:game_vertex_id(),task:level_vertex_id(),group.current_action)
 end
+-- Resume a completed arrival without running another selection or
+-- testing the current distance of a patrolling commander.
+function bridge.resume_stay(id,target)
+    local group=assert(alife():object(id))
+    local zone=assert(bridge.smarts[target])
+    assert(group.assigned_target_id==target and group.smart_id==target)
+    zone:on_after_reach(group)
+    group.current_action=1
+    group.stay_time=game.get_game_time()
+end
 function bridge.detach(id,member,last)
     local group=alife():object(id)
     local old=group.smart_id and SIMBOARD.smarts[group.smart_id]

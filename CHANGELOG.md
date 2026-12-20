@@ -4,6 +4,8 @@
 
 ### Added
 
+- Cordon squads now keep their arrival time across saves even when Lua accepts a nearby graph vertex. Squads waiting for a free destination also retain their next retry time.
+- Au Cordon, les escouades conservent leur heure d’arrivée après rechargement, même si Lua a accepté un sommet voisin. Les groupes qui attendent une destination libre gardent aussi la date de leur prochaine tentative.
 - On multi-point Cordon patrols, stalkers can stop, face a Lua-selected target and resume their route when the wait ends. Reloading preserves the waypoint and remaining wait.
 - Sur les patrouilles à plusieurs points du Cordon, les stalkers peuvent s’arrêter, regarder une cible choisie par Lua puis reprendre leur trajet. Le rechargement conserve le point de passage et la durée restante.
 - When Lua reassigns a seated stalker, the stalker stands up before walking to the new destination. A save made mid-motion preserves the pose and the new order.

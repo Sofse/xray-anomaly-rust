@@ -619,15 +619,23 @@ impl AlifeManager {
 
 impl AlifeManager {
     pub fn squad_smart(&self, id: u16) -> Option<u16> {
+        self.squad_task(id).map(|(target, _)| target)
+    }
+
+    /// The group can stop within the Lua arrival radius on a neighbouring
+    /// vertex. The server packet records this even for packs with no jobs.
+    pub(crate) fn squad_task(&self, id: u16) -> Option<(u16, bool)> {
         let members = &Self::squad_state(self.entity(id)?)?.member_ids;
         let member = self.entity(*members.first()?)?;
-        let target = match &member.source_scop.as_ref()?.payload {
-            ScopAlifePayload::Stalker(s) => s.human.monster.smart_terrain_id,
-            ScopAlifePayload::Mutant(s) => s.monster.smart_terrain_id,
+        let monster = match &member.source_scop.as_ref()?.payload {
+            ScopAlifePayload::Stalker(s) => &s.human.monster,
+            ScopAlifePayload::Mutant(s) => &s.monster,
             _ => return None,
         };
-        (target != INVALID_OBJECT_ID).then_some(target)
+        (monster.smart_terrain_id != INVALID_OBJECT_ID)
+            .then_some((monster.smart_terrain_id, monster.task_reached))
     }
+
     pub(crate) fn set_member_smart(&mut self, member: u16, target: u16, reached: bool) {
         if !reached
             || self

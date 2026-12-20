@@ -2,6 +2,10 @@ use super::*;
 use crate::alife_manager::cordon::CordonSmart;
 use xray_vfs::VirtualFileSystem;
 
+// Direct users of the planning API have no population scheduler to
+// snapshot Lua clocks. Keep their timer records separate from CP01.
+pub(super) const STAY_CHUNK: u32 = u32::from_le_bytes(*b"CST1");
+
 pub(super) fn sync_clock(
     scripts: &mut ScriptEngine,
     manager: &AlifeManager,
@@ -105,7 +109,7 @@ impl EngineRuntime {
             .entities
             .keys()
             .filter_map(|&id| {
-                let Some(target) = manager.squad_smart(id) else {
+                let Some((target, reached)) = manager.squad_task(id) else {
                     let state = AlifeManager::squad_state(manager.entity(id)?)?;
                     return (managed.contains(&id) && !state.member_ids.is_empty())
                         .then_some((id, None));
@@ -113,7 +117,7 @@ impl EngineRuntime {
                 smarts
                     .iter()
                     .any(|s| s.id == target)
-                    .then_some((id, Some(target)))
+                    .then_some((id, Some((target, reached))))
             })
             .collect::<Vec<_>>();
         let covers = manager
@@ -143,34 +147,42 @@ impl EngineRuntime {
             self.bind_planning_object(s.id, "SMRTTRRN")?;
             self.scripts.register_planning_smart(s.id, &s.cfg)?;
         }
+        let mut planned = Vec::new();
         for (id, target) in saved {
             self.bind_planning_object(id, "ON_OFF_S")?;
             let cls = self.scripts.script_clsid_index("ON_OFF_S").unwrap();
             self.publish_script_squad(id, cls)?;
             self.scripts.register_server_squad(id)?;
             self.bind_squad_members(id)?;
-            let Some(target) = target else { continue };
+            let Some((target, reached)) = target else {
+                continue;
+            };
+            planned.push(id);
             let (_, vertex, _, _) = self.scripts.plan_squad(id, Some(target))?;
             let sim = self.alife.as_ref().unwrap();
             if sim.squad_destination(id).is_some_and(|v| v != vertex) {
                 self.cancel_cordon_task(id)?;
                 return Err(squad_error("saved task and graph route disagree"));
             }
-            // Lua also accepts arrival inside arrive_dist on a neighbouring graph vertex.
-            let had_job = self.script_squads[&id].members.iter().any(|mid| {
-                sim.local_jobs
-                    .get(mid)
-                    .is_some_and(|job| job.smart == target)
-            });
-            if sim.squad_destination(id).is_none()
-                && (had_job || sim.entities[&id].game_vertex_id == vertex)
-            {
+            if reached && sim.squad_destination(id).is_none() {
                 self.scripts.execute(
-                    format!("local g=alife():object({id}); g:generic_update(); assert(g.current_action==1 and g.assigned_target_id=={target})").as_bytes(),
+                    format!(
+                        "debug.getregistry()['xray.alife.planning'].resume_stay({id},{target})"
+                    )
+                    .as_bytes(),
                     "@xray/resume_stay.lua",
                 )?;
                 self.assign_local_jobs(id, target)?;
             }
+        }
+        let sim = self.alife.as_ref().unwrap();
+        if let Some(data) = sim
+            .extra_chunks
+            .iter()
+            .find(|(tag, _)| *tag == STAY_CHUNK)
+            .and_then(|(_, data)| std::str::from_utf8(data).ok())
+        {
+            self.scripts.population_state(&planned, Some(data))?;
         }
         self.alife.as_mut().unwrap().restore_departures(vfs);
         Ok(smarts)
@@ -497,6 +509,28 @@ impl EngineRuntime {
 
     /// Run Anomaly's generic_update and consume the same task as the C++ group brain.
     pub fn plan_cordon_squad(&mut self, id: u16, speed: f32) -> Result<u16, ScriptError> {
+        let target = self.update_cordon_order(id, speed)?;
+        if self.cordon_population.is_none() {
+            let sim = self.alife.as_mut().unwrap();
+            let ids = self
+                .script_squads
+                .keys()
+                .copied()
+                .filter(|&id| sim.squad_smart(id).is_some())
+                .collect::<Vec<_>>();
+            let data = self.scripts.population_state(&ids, None)?;
+            let records = data
+                .lines()
+                .filter(|row| row.starts_with("G "))
+                .collect::<Vec<_>>()
+                .join("\n");
+            sim.extra_chunks.retain(|(tag, _)| *tag != STAY_CHUNK);
+            sim.extra_chunks.push((STAY_CHUNK, records.into_bytes()));
+        }
+        Ok(target)
+    }
+
+    pub(super) fn update_cordon_order(&mut self, id: u16, speed: f32) -> Result<u16, ScriptError> {
         if !speed.is_finite() || speed <= 0. {
             return Err(squad_error("invalid travel speed"));
         }
@@ -1432,6 +1466,8 @@ mod tests {
                 .1
                 .clone()
         };
+        let retries = rt.cordon_population.as_ref().unwrap().retry.clone();
+        assert!(!retries.is_empty());
         let before = state(sim);
         let snapshot = String::from_utf8(before).unwrap();
         eprintln!("{snapshot}");
@@ -1465,9 +1501,15 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(String::from_utf8(state(sim)).unwrap(), snapshot);
+        assert_eq!(rt.cordon_population.as_ref().unwrap().retry, retries);
         assert_eq!(
             rt.scripts.population_state(&ids, None).unwrap(),
-            snapshot.split_once('\n').unwrap().1
+            snapshot
+                .lines()
+                .skip(1)
+                .filter(|row| !row.starts_with("R "))
+                .collect::<Vec<_>>()
+                .join("\n")
         );
         rt.scripts.execute(format!("local g=alife():object({victim}); local s=alife():object(g.respawn_point_id); assert(s.already_spawned[g.respawn_point_prop_section].num==1)").as_bytes(),"@restored_counter").unwrap();
         assert_eq!(rt.script_squads[&id].members, members);
@@ -1529,6 +1571,113 @@ mod tests {
         assert!(rt.script_squads.len() >= ids.len());
         rt.retire_script_squads();
         rt.scripts.execute(b"assert(next(SIMBOARD.smarts)==nil and next(SIMBOARD.squads)==nil and not debug.getregistry()['xray.alife.planning'])","@retire_population").unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires stock Anomaly 1.5.2 archives"]
+    fn stock_cordon_pack_stay() {
+        let (_overlay, vfs) =
+            stock_overlay::StockOverlay::mount(std::env::var_os("XRAY_ANOMALY_ROOT").unwrap())
+                .unwrap();
+        let vfs = Arc::new(vfs);
+        let mut rt = runtime(vfs.clone(), None, false);
+        let smarts = rt.start_cordon_planning(&vfs).unwrap();
+        let origin = smarts
+            .iter()
+            .find(|s| s.name == "esc_smart_terrain_1_11")
+            .unwrap();
+        let lock = format!(
+            "math.randomseed(152); SIMBOARD.smarts[{}].smrt.locked=true",
+            origin.id
+        );
+        rt.execute_script(lock.as_bytes(), "@test/leave_origin")
+            .unwrap();
+        let (group, members) = rt.spawn_cordon_squad("simulation_dog", origin).unwrap();
+        let target = rt.plan_cordon_squad(group, 3.).unwrap();
+        let smart = smarts.iter().find(|s| s.id == target).unwrap();
+        let sim = rt.alife.as_mut().unwrap();
+        let ai = rt.world.as_ref().unwrap().level_ai.as_ref().unwrap();
+        let distance = |pos: [f32; 3]| {
+            (0..3)
+                .map(|i| (pos[i] - smart.position[i]).powi(2))
+                .sum::<f32>()
+                .sqrt()
+        };
+        let far = smarts
+            .iter()
+            .max_by(|a, b| distance(a.position).total_cmp(&distance(b.position)))
+            .unwrap();
+        sim.move_actor_graph_vertex(far.game_vertex_id, far.level_vertex_id);
+        sim.set_host_camera_transform(far.position, 0., 0., [0.; 3]);
+        for _ in 0..4000 {
+            sim.step(0.25);
+            sim.step_online_squads(0.25, ai);
+            if distance(sim.entities[&group].position) <= 25. {
+                break;
+            }
+        }
+        let g = &sim.entities[&group];
+        eprintln!(
+            "{} at {}m on {} vs {}",
+            smart.name,
+            distance(g.position),
+            g.game_vertex_id,
+            smart.game_vertex_id
+        );
+        assert!(distance(g.position) <= 25.);
+        assert_ne!(g.game_vertex_id, smart.game_vertex_id);
+        assert_eq!(sim.squad_task(group), Some((target, false)));
+        assert_eq!(rt.plan_cordon_squad(group, 3.).unwrap(), target);
+        let sim = rt.alife.as_mut().unwrap();
+        assert_eq!(sim.squad_task(group), Some((target, true)));
+        assert!(sim.squad_destination(group).is_none());
+        assert!(members.iter().all(|id| !sim.local_jobs.contains_key(id)));
+        let snapshot = rt.scripts.population_state(&[group], None).unwrap();
+        let arrival = sim.game_time_ms;
+        let idle = snapshot
+            .lines()
+            .find(|line| line.starts_with("G "))
+            .unwrap()
+            .split_whitespace()
+            .nth(4)
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        let deadline = arrival + idle * 1000;
+        sim.game_time_ms += 60000;
+        let bytes = sim.export_to_scop(None).to_anomaly_scop_bytes().unwrap();
+        drop(rt);
+        let mut rt = runtime(vfs.clone(), Some(&bytes), false);
+        rt.start_cordon_planning(&vfs).unwrap();
+        assert_eq!(
+            rt.scripts.population_state(&[group], None).unwrap(),
+            snapshot
+        );
+        let check = format!(
+            "local g=alife():object({group}); assert(g.current_action==1 and g.current_target_id=={target} and g.assigned_target_id=={target}); assert(game.get_game_time():diffSec(g.stay_time)>=59); assert(SIMBOARD.smarts[{target}].population==1)"
+        );
+        rt.execute_script(check.as_bytes(), "@test/restored_stay")
+            .unwrap();
+        assert_eq!(rt.plan_cordon_squad(group, 3.).unwrap(), target);
+        assert_eq!(
+            rt.scripts.population_state(&[group], None).unwrap(),
+            snapshot
+        );
+        rt.alife.as_mut().unwrap().game_time_ms = deadline - 1000;
+        assert_eq!(rt.plan_cordon_squad(group, 3.).unwrap(), target);
+        assert_eq!(
+            rt.alife.as_ref().unwrap().squad_task(group),
+            Some((target, true))
+        );
+        rt.alife.as_mut().unwrap().game_time_ms = deadline;
+        let next = rt.plan_cordon_squad(group, 3.).unwrap();
+        let sim = rt.alife.as_ref().unwrap();
+        assert_eq!(sim.squad_task(group), Some((next, false)));
+        assert_eq!(
+            sim.squad_destination(group),
+            Some(sim.entities[&next].game_vertex_id)
+        );
+        eprintln!("Lua completed a {idle}s stay on terrain {target} and selected {next}");
     }
 
     #[test]
