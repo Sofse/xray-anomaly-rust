@@ -1048,8 +1048,18 @@ impl OmfMotions {
         cycles: &[(&str, &str)],
         seconds: f32,
     ) -> Result<Vec<XRayMatrix>, FormatError> {
+        self.evaluate_partition_times(skeleton, cycles, |_| seconds)
+    }
+
+    /// Keep locomotion continuous while one-shot upper-body motions restart.
+    pub fn evaluate_partition_times(
+        &self,
+        skeleton: &OgfSkeleton,
+        cycles: &[(&str, &str)],
+        clock: impl Fn(&str) -> f32,
+    ) -> Result<Vec<XRayMatrix>, FormatError> {
         let invalid = FormatError::InvalidValue;
-        if cycles.len() != self.partitions.len() || !seconds.is_finite() {
+        if cycles.len() != self.partitions.len() {
             return Err(invalid("invalid partition cycle set"));
         }
         let remap = self.map_bones_to_skeleton(skeleton)?;
@@ -1063,6 +1073,10 @@ impl OmfMotions {
             let clip = self.clips.get(usize::from(def.motion))
                 .filter(|clip| clip.tracks.len() == remap.len() && clip.frame_count > 0)
                 .ok_or(invalid("invalid partition clip"))?;
+            let seconds = clock(&part.name);
+            if !seconds.is_finite() {
+                return Err(invalid("invalid partition time"));
+            }
             let time = (seconds * def.speed).rem_euclid(clip.duration_seconds());
             for bone in &part.bones {
                 let track = bone.motion_bone_index as usize;
@@ -1593,6 +1607,13 @@ mod tests {
         ).unwrap();
         assert!((pose[0][3][1] - 4.).abs() < 1e-4);
         assert!((pose[1][3][1] - 10.).abs() < 1e-4);
+        let cycles = [("legs", "step"), ("default", "idle_0")];
+        let restarted = layered.evaluate_partition_times(&skel, &cycles, |part| {
+            if part == "legs" { SAMPLE_SPF / 1.5 } else { 0. }
+        }).unwrap();
+        assert_eq!(pose[0], restarted[0]);
+        assert_ne!(pose[1], restarted[1]);
+        assert!(layered.evaluate_partition_times(&skel, &cycles, |_| f32::NAN).is_err());
         assert!(layered.evaluate_partition_cycles(
             &skel, &[("legs", "idle_0"), ("default", "step")], 0.,
         ).is_err());

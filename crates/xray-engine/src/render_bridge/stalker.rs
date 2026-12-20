@@ -1,5 +1,6 @@
-//! Free standing and forward walking from CStalkerAnimationManager.
+//! Stalker locomotion, combat and weapon attachment from CStalkerAnimationManager.
 use super::*;
+use crate::alife_manager::{NpcCombatAction, StalkerWeaponMotion};
 use xray_formats::{
     ogf::BonePoseMatrices,
     omf::OmfMotions,
@@ -46,6 +47,8 @@ pub(crate) struct PoseCache {
 
 #[derive(PartialEq)]
 pub(crate) struct StalkerPose {
+    #[cfg(test)]
+    pub torso: String,
     pub surfaces: Vec<SkinnedMeshPart>,
     pub weapon: Option<WeaponModel>,
 }
@@ -61,6 +64,7 @@ pub(crate) struct WeaponModel {
 // Keep the right axis unscaled by normalization, as in the original matrix.
 fn weapon_model(
     strapped: bool,
+    reloading: bool,
     inventory: &InventoryManager,
     owner: &str,
     section: &str,
@@ -78,7 +82,7 @@ fn weapon_model(
             "strap_position",
         )
     } else {
-        let aim = if cfg.read_i32(section, "hand_dependence", 0) == 1 {
+        let aim = if reloading || cfg.read_i32(section, "hand_dependence", 0) == 1 {
             "weapon_bone2"
         } else {
             "weapon_bone1"
@@ -135,6 +139,53 @@ fn can_strap(cfg: &xray_core::ltx_loader::OwnedLtxDocument, section: &str) -> bo
     .all(|key| cfg.read_str(section, key).is_some_and(|s| !s.is_empty()))
 }
 
+fn direction([x, _, z]: [f32; 3], yaw: f32) -> &'static str {
+    let (sin, cos) = yaw.sin_cos();
+    let forward = x * sin + z * cos;
+    let right = x * cos - z * sin;
+    if forward >= right.abs() {
+        "fwd"
+    } else if forward < -right.abs() {
+        "back"
+    } else if right > 0. {
+        "rs"
+    } else {
+        "ls"
+    }
+}
+
+// CStalkerAnimationManager::weapon_animation. Attack is restarted only
+// after ALife consumes a round. Reload spans the controller's transfer timer.
+fn combat_torso(
+    motions: &OmfMotions,
+    body: &str,
+    slot: i32,
+    motion: StalkerWeaponMotion,
+    running: bool,
+    now: f32,
+) -> (String, f32) {
+    let index = if running { 3 } else { 0 };
+    let aim = || (format!("{body}_torso_{slot}_aim_{index}"), now);
+    let name = match motion {
+        StalkerWeaponMotion::Aim => return aim(),
+        StalkerWeaponMotion::Shot(_) => format!("{body}_torso_{slot}_attack_{index}"),
+        StalkerWeaponMotion::Reload(_) => format!("{body}_torso_{slot}_reload_0"),
+    };
+    let Some((_, def)) = motions.find_def(&name).filter(|(_, d)| d.speed > 0.) else {
+        return aim();
+    };
+    let Some(clip) = motions.clips.get(usize::from(def.motion)) else {
+        return aim();
+    };
+    let last =
+        clip.frame_count.saturating_sub(1) as f32 * xray_formats::omf::SAMPLE_SPF / def.speed;
+    match motion {
+        StalkerWeaponMotion::Shot(t) if t <= last => (name, t),
+        StalkerWeaponMotion::Reload(progress) => (name, last * progress),
+        _ => aim(),
+    }
+}
+
 impl PoseCache {
     pub(crate) fn pose(
         &mut self,
@@ -144,8 +195,17 @@ impl PoseCache {
         inventory: &InventoryManager,
         now: f32,
     ) -> Option<StalkerPose> {
-        let (walking, posture) = alife.stalker_gait(id)?;
-        let visual = alife.entity(id)?.visual_name.as_deref()?;
+        let entity = alife.entity(id)?;
+        let combat = alife.stalker_weapon_motion(id, now);
+        let (walking, posture) = if combat.is_some() {
+            (
+                entity.velocity[0].hypot(entity.velocity[2]) > 0.01,
+                WeaponPosture::InHand,
+            )
+        } else {
+            alife.stalker_gait(id)?
+        };
+        let visual = entity.visual_name.as_deref()?;
         let rig = self
             .rigs
             .entry(visual.to_owned())
@@ -156,7 +216,9 @@ impl PoseCache {
             .entry(rig.reference.clone())
             .or_insert_with(|| load_omf_from_vfs(vfs, &rig.reference).ok())
             .as_ref()?;
-        let weapon = if posture != WeaponPosture::Hidden {
+        let weapon = if combat.is_some() {
+            Some(alife.server_items().get(&alife.npc_weapon(id)?)?)
+        } else if posture != WeaponPosture::Hidden {
             let equipped = alife.npc_weapon(id);
             alife
                 .server_items()
@@ -181,32 +243,60 @@ impl PoseCache {
             .map_or(0, |(item, cfg)| {
                 cfg.read_i32(&item.section, "animation_slot", 0)
             });
-        let (legs, action) = if walking {
-            ("norm_walk_fwd_1", "walk")
+        let (legs, torso, torso_time) = if let Some(motion) = combat {
+            let cover = alife.npc_combat_state(id)?.0 == NpcCombatAction::Cover;
+            let body = if cover { "cr" } else { "norm" };
+            let cfg = inventory.item_settings.as_ref()?;
+            let condition = cfg
+                .read_str(&entity.section, "condition_sect")
+                .unwrap_or("");
+            let limping = entity.health < cfg.read_f32(condition, "limping_threshold", 0.);
+            let legs = if walking {
+                let gait = if limping { "walk" } else { "run" };
+                let dir = direction(entity.velocity, entity.angle[1]);
+                format!("{body}_{gait}_{dir}_0")
+            } else {
+                format!("{body}_idle_0")
+            };
+            let (torso, time) = combat_torso(motions, body, slot, motion, walking && !limping, now);
+            (legs, torso, time)
         } else {
-            ("norm_idle_1", "idle")
+            let (legs, action) = if walking {
+                ("norm_walk_fwd_1", "walk")
+            } else {
+                ("norm_idle_1", "idle")
+            };
+            (
+                legs.to_owned(),
+                format!("norm_torso_{slot}_{action}_1"),
+                now,
+            )
         };
-        let torso = format!("norm_torso_{slot}_{action}_1");
         let cycles = [
-            ("legs", legs),
+            ("legs", legs.as_str()),
             ("torso", torso.as_str()),
             ("head", "head_idle_0"),
         ];
         let pose = motions
-            .evaluate_partition_cycles(rig.model.skeleton.as_ref()?, &cycles, now)
+            .evaluate_partition_times(rig.model.skeleton.as_ref()?, &cycles, |part| {
+                if part == "torso" { torso_time } else { now }
+            })
             .ok()?;
         let palette = BonePalette::from_model_transforms_with_bind(&rig.bind, &pose).ok()?;
         let weapon = weapon.and_then(|item| {
             weapon_model(
                 strapped,
+                torso.contains("_reload_"),
                 inventory,
-                &alife.entity(id)?.section,
+                &entity.section,
                 &item.section,
                 rig.model.skeleton.as_ref()?,
                 &pose,
             )
         });
         Some(StalkerPose {
+            #[cfg(test)]
+            torso,
             surfaces: skin_ogf_hierarchy(&rig.model, &palette).ok()?,
             weapon,
         })
@@ -216,6 +306,15 @@ impl PoseCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn combat_steps_are_relative_to_aim_yaw() {
+        let yaw = std::f32::consts::FRAC_PI_2;
+        assert_eq!(direction([1., 0., 0.], yaw), "fwd");
+        assert_eq!(direction([-1., 0., 0.], yaw), "back");
+        assert_eq!(direction([0., 0., 1.], yaw), "ls");
+        assert_eq!(direction([0., 0., -1.], yaw), "rs");
+    }
 
     #[test]
     fn strap_requires_both_bones_and_both_offsets() {

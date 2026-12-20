@@ -27,6 +27,13 @@ pub enum NpcCombatAction {
     Reload,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum StalkerWeaponMotion {
+    Aim,
+    Shot(f32),
+    Reload(f32),
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct NpcContact {
     pub id: u16,
@@ -52,7 +59,7 @@ struct Brain {
     goal: Option<u32>,
     cover_search: Option<CoverSearch>,
     detour_observation: Option<(u16, f32)>,
-    reload: Option<(u16, f32)>,
+    reload: Option<(u16, std::ops::Range<f32>)>,
     enemy_weapon: Option<(u16, u32)>,
     controller: Option<StalkerController>,
     monster: Option<monster::MonsterState>,
@@ -451,6 +458,26 @@ impl AlifeManager {
     pub fn npc_combat_state(&self, npc: u16) -> Option<(NpcCombatAction, Option<NpcContact>)> {
         let brain = self.combat.brains.get(&npc)?;
         Some((brain.action, brain.target))
+    }
+
+    pub(crate) fn stalker_weapon_motion(&self, id: u16, now: f32) -> Option<StalkerWeaponMotion> {
+        let gun = self.npc_weapon(id)?;
+        let brain = self.combat.brains.get(&id)?;
+        if brain.action == NpcCombatAction::Idle && brain.target.is_none() {
+            return None;
+        }
+        if brain.action == NpcCombatAction::Reload
+            && let Some((weapon, interval)) = &brain.reload
+            && *weapon == gun
+        {
+            return Some(StalkerWeaponMotion::Reload(
+                ((now - interval.start) / (interval.end - interval.start)).clamp(0., 1.),
+            ));
+        }
+        if let Some(shot) = self.npc_weapons.get(&id)?.last_shot.filter(|t| *t <= now) {
+            return Some(StalkerWeaponMotion::Shot(now - shot));
+        }
+        Some(StalkerWeaponMotion::Aim)
     }
 
     pub(crate) fn npc_posed_surfaces(

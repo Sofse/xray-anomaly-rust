@@ -28,7 +28,7 @@ pub(crate) use items::{hand_grenade,throwable};
 mod npc_combat;
 mod npc_weapons;
 pub use npc_combat::{NpcCombatAction, NpcContact};
-pub(crate) use npc_combat::{CombatFrame, CombatOrder};
+pub(crate) use npc_combat::{CombatFrame, CombatOrder, StalkerWeaponMotion};
 mod spatial;
 mod squads;
 mod online_routes;

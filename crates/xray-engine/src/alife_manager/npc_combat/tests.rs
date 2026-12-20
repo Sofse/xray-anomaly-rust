@@ -391,7 +391,28 @@ fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
     actor_entity.position = pair.1;
     actor_entity.health = 1.;
     actor_entity.online = true;
-    let stalker = stock_stalker(manager.host_actor().unwrap(), pair.0, pair.1, 5);
+    let mut stalker = stock_stalker(manager.host_actor().unwrap(), pair.0, pair.1, 5);
+    let catalog =
+        crate::alife_manager::characters::CharacterCatalog::load(&vfs, &settings).unwrap();
+    let profile = settings
+        .read_str("sim_default_bandit_0", "character_profile")
+        .unwrap();
+    stalker.visual_name = Some(catalog.select(profile, &[], &mut |_| 0).unwrap().visual);
+    let node = world
+        .level_ai
+        .as_ref()
+        .unwrap()
+        .find_vertex_by_position(pair.0)
+        .unwrap();
+    let game_vertex = world
+        .level_gct
+        .as_ref()
+        .and_then(|cross| cross.game_vertex_for_level_vertex(node))
+        .map(|cell| cell.game_vertex_id)
+        .or_else(|| manager.resolve_local_game_vertex(node))
+        .expect("Cordon vertex should map through the stock game graph");
+    stalker.level_vertex_id = node;
+    stalker.game_vertex_id = game_vertex;
     let npc = manager.register_constructed_server_entity(stalker).unwrap();
     manager.level_spawn_origins.insert(
         npc,
@@ -501,6 +522,8 @@ fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
     let mut rt = EngineRuntime::new(config, dx12).unwrap();
     rt.inventory.item_settings = Some(settings.clone());
     rt.alife = Some(manager);
+    let mut poses = crate::render_bridge::stalker::PoseCache::default();
+    let mut reload_pose = None;
     let mut saw_reload = false;
     let mut saw_shot = false;
     for tick in 0..30 {
@@ -523,6 +546,16 @@ fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
             &mut cover_workspace,
             &mut orders,
         );
+        if let Some(StalkerWeaponMotion::Reload(_)) = mgr.stalker_weapon_motion(npc, rt.elapsed_sec)
+        {
+            let pose = poses
+                .pose(&vfs, mgr, npc, &rt.inventory, rt.elapsed_sec)
+                .expect("reload");
+            assert!(pose.torso.contains("_reload_"), "{}", pose.torso);
+            let held = pose.weapon.unwrap();
+            assert!(!held.strapped);
+            reload_pose.get_or_insert(held.transform);
+        }
         for order in orders {
             match order {
                 CombatOrder::Reload(id) => {
@@ -534,7 +567,39 @@ fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
                 }
                 CombatOrder::Fire(id, origin, aim) => {
                     assert_eq!(id, npc);
+                    let aiming = poses
+                        .pose(
+                            &vfs,
+                            rt.alife.as_ref().unwrap(),
+                            id,
+                            &rt.inventory,
+                            rt.elapsed_sec,
+                        )
+                        .expect("aim");
+                    assert!(aiming.torso.contains("_aim_"));
                     saw_shot = rt.fire_npc_weapon(id, origin, aim).unwrap();
+                    let manager = rt.alife.as_ref().unwrap();
+                    let firing = poses
+                        .pose(&vfs, manager, id, &rt.inventory, rt.elapsed_sec)
+                        .expect("fire");
+                    assert!(firing.torso.contains("_attack_"));
+                    let recoil = poses
+                        .pose(&vfs, manager, id, &rt.inventory, rt.elapsed_sec + 0.05)
+                        .unwrap();
+                    assert_ne!(reload_pose.unwrap(), aiming.weapon.unwrap().transform);
+                    assert_ne!(
+                        firing.weapon.unwrap().transform,
+                        recoil.weapon.unwrap().transform
+                    );
+                    assert!(firing.surfaces != recoil.surfaces);
+                    let end = poses
+                        .pose(&vfs, manager, id, &rt.inventory, rt.elapsed_sec + 1.)
+                        .unwrap();
+                    assert_eq!(end.torso, aiming.torso);
+                    eprintln!(
+                        "Combat poses {} -> {} -> {}",
+                        aiming.torso, firing.torso, end.torso
+                    );
                     assert!(saw_shot);
                     assert_eq!(rt.client_item(gun).unwrap().rounds, 7);
                 }
@@ -637,7 +702,7 @@ fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
     // Online groups are updated by the level. Only offline groups enter
     // the ALife schedule, and members never run as independent agents there.
     assert!(mgr.entities[&group].online);
-    for id in [group,npc,ally] {
+    for id in [group, npc, ally] {
         assert!(!mgr.scheduled_objects.contains(&id));
     }
     assert_eq!(
@@ -847,6 +912,9 @@ fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
     rt.world = Some(world);
     rt.alife = Some(loop_manager);
     rt.physics = StalkerController::new(pair.1);
+    let look = delta(pair.1, pair.0);
+    rt.camera.yaw = look[0].atan2(look[2]);
+    rt.camera.pitch = -0.1;
     let observe_until = std::time::Instant::now() + std::time::Duration::from_millis(650);
     while std::time::Instant::now() < observe_until {
         assert!(rt.step_frame().unwrap());
@@ -864,8 +932,40 @@ fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
     )
     .unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    let mut last_action = None;
+    let mut rendered_reload = false;
+    let mut rendered_shot = false;
     while std::time::Instant::now() < deadline {
         assert!(rt.step_frame().unwrap());
+        if let Some(bridge) = &rt.render_bridge {
+            let sim = rt.alife.as_ref().unwrap();
+            let action = sim.npc_combat_state(npc).map(|s| s.0);
+            if action != last_action {
+                last_action = action;
+                eprintln!(
+                    "Bandit {action:?} at {:?}, camera {:?}, animated {} held {}",
+                    sim.entities[&npc].position,
+                    rt.camera.position,
+                    bridge.last_stats.gbuffer_animated_draws,
+                    bridge.last_stats.gbuffer_held_weapon_draws
+                );
+            }
+        }
+        if let Some(bridge) = &rt.render_bridge
+            && bridge.last_stats.gbuffer_animated_draws > 0
+            && bridge.last_stats.gbuffer_held_weapon_draws > 0
+        {
+            match rt
+                .alife
+                .as_ref()
+                .unwrap()
+                .stalker_weapon_motion(npc, rt.elapsed_sec)
+            {
+                Some(StalkerWeaponMotion::Reload(_)) => rendered_reload = true,
+                Some(StalkerWeaponMotion::Shot(t)) if t < 0.05 => rendered_shot = true,
+                _ => {}
+            }
+        }
         if rt.alife.as_ref().unwrap().entities[&actor].health < 1. {
             break;
         }
@@ -878,6 +978,10 @@ fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
         manager.npc_combat_state(npc)
     );
     assert!(rt.client_item(gun).is_some_and(|item| item.rounds < 8));
+    if dx12 {
+        eprintln!("Bandit and PM DX12 reload={rendered_reload} shot={rendered_shot}");
+        assert!(rendered_reload && rendered_shot);
+    }
     let rounds = rt.client_item(gun).unwrap().rounds;
     rt.execute_script(
         b"relation_registry.set_community_relation('bandit', 'actor_stalker', -2000)",
@@ -901,21 +1005,7 @@ fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
     let look = delta(pair.1, pair.0);
     rt.camera.yaw = look[0].atan2(look[2]);
     rt.camera.pitch = -0.18;
-    let world = rt.world.as_ref().unwrap();
-    let node = world
-        .level_ai
-        .as_ref()
-        .unwrap()
-        .find_vertex_by_position(pair.0)
-        .unwrap();
     let manager = rt.alife.as_mut().unwrap();
-    let game_vertex = world
-        .level_gct
-        .as_ref()
-        .and_then(|cross| cross.game_vertex_for_level_vertex(node))
-        .map(|cell| cell.game_vertex_id)
-        .or_else(|| manager.resolve_local_game_vertex(node))
-        .expect("Cordon vertex should map through the stock game graph");
     manager.entities.get_mut(&npc).unwrap().online = false;
     manager.entities.get_mut(&actor).unwrap().health = 1.;
     let visual = settings.read_str("boar_normal", "visual").unwrap();

@@ -4,6 +4,9 @@
 
 ### Added
 
+- Armed stalkers use their weapon’s animation slot to aim, fire and reload. Recoil starts when a shot consumes a round.
+- Les stalkers armés utilisent les animations de visée, de tir et de rechargement de leur arme. Le recul commence quand le tir consomme une cartouche.
+
 - At fixed posts, Lua can also tell the guard to sling a compatible weapon or leave it out of view.
 - À un poste fixe, Lua peut aussi demander au garde de porter une arme compatible en bandoulière ou de garder les mains libres sans afficher d’arme.
 

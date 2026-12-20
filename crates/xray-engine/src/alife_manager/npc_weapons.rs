@@ -7,6 +7,7 @@ use crate::{hud_weapon::WeaponSpec, ui_inventory::InventoryManager};
 pub(super) struct NpcWeapon {
     pub id: u16,
     pub next_shot: f32,
+    pub last_shot: Option<f32>,
 }
 
 impl AlifeManager {
@@ -28,8 +29,13 @@ impl AlifeManager {
         }
         self.npc_weapons
             .entry(npc)
-            .and_modify(|s| s.id = id)
-            .or_insert(NpcWeapon { id, next_shot: 0. });
+            .and_modify(|s| {
+                if s.id != id {
+                    s.id = id;
+                    s.last_shot = None;
+                }
+            })
+            .or_insert(NpcWeapon { id, next_shot: 0., last_shot: None });
         true
     }
 
@@ -184,7 +190,9 @@ impl AlifeManager {
         item.cartridges.pop();
         item.jammed = roll < op.jam_probability();
         item.condition = (item.condition - op.wear[0]).clamp(0., 1.);
-        self.npc_weapons.get_mut(&npc)?.next_shot = now + spec.fire_interval_sec();
+        let weapon = self.npc_weapons.get_mut(&npc)?;
+        weapon.next_shot = now + spec.fire_interval_sec();
+        weapon.last_shot = Some(now);
         self.publish_item(id);
         Some(spec)
     }

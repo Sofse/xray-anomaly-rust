@@ -133,14 +133,15 @@ impl AlifeManager {
             let gun_id = weapon.unwrap();
             let finish = brain
                 .reload
+                .as_ref()
                 .filter(|(id, _)| *id == gun_id)
-                .map(|(_, time)| time);
+                .map(|(_, time)| time.end);
             if finish.is_some_and(|time| frame.now >= time) {
                 orders.push(CombatOrder::Reload(id));
                 brain.reload = None;
             } else if finish.is_none() {
                 let duration = spec.as_ref().unwrap().reload_duration_sec.max(THINK_PERIOD);
-                brain.reload = Some((gun_id, frame.now + duration));
+                brain.reload = Some((gun_id, frame.now..frame.now + duration));
             }
         } else {
             brain.reload = None;

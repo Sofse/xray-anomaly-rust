@@ -4,6 +4,8 @@
 
 À l’arrivée d’une escouade au Cordon, les scripts Lua d’Anomaly attribuent des postes individuels aux stalkers. En ligne, les gardes rejoignent leur poste sur le graphe du niveau. La sauvegarde conserve le poste et le point de patrouille. À un poste de garde fixe, le stalker se tourne vers le point de regard choisi par le gestionnaire de déplacement Lua d’Anomaly. Les stalkers en ligne utilisent désormais les animations squelettiques installées pour marcher et monter la garde à un poste fixe. Quand un stalker tient son arme en main, le modèle de l’arme suit les os animés pendant la marche et la garde. À un poste fixe, Lua peut aussi demander au garde de porter une arme compatible en bandoulière ou de garder les mains libres sans afficher d’arme.
 
+Les stalkers armés utilisent les animations de visée, de tir et de rechargement de leur arme. Le recul commence quand le tir consomme une cartouche.
+
 Les nouveaux stalkers du Cordon reçoivent leur identité, leur faction, leur modèle, leur rang, leur réputation et leur argent à partir des profils installés. Ils conservent ces valeurs après rechargement. Le script Lua d’Anomaly choisit leur équipement. La sauvegarde conserve le propriétaire, les munitions et les accessoires de chaque objet.
 
 Au Cordon, l’hôte utilise les scripts Lua d’Anomaly pour créer des groupes de stalkers, de bandits et de mutants. En ligne, les membres suivent les liens de `level.ai`. La sauvegarde conserve les délais de réapparition et l’origine de chaque groupe.
