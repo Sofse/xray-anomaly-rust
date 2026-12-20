@@ -86,6 +86,8 @@ For a single walk point, the bridge resolves `path_look` from the active job sec
 
 The selected look waypoint’s action goes through `xr_logic.pick_section_from_condlist` and `state_lib.states`. At the two guard posts the installed scripts selected different weapon postures. The renderer evaluates the original free-movement cycles for the legs, torso and head. A restored guard produced the same skinned vertices at the same sample time. The animation clock itself is session-local.
 
+The renderer uses the same owned weapon for the torso cycle and the world model. Following `CObjectHandler::weapon_bones`, `CAI_Stalker::g_WeaponBones` and `CWeapon::UpdateXForm`, the grip starts at `weapon_bone0` and points toward `weapon_bone2` for one-handed weapons or `weapon_bone1` for two-handed weapons. The renderer applies the section’s position and HPB orientation before transforming into world space. Missing bones and degenerate axes suppress the weapon draw. The installed TT-33 moved between animation samples and recovered its transform after reload. The hidden DX12 test counted one held weapon draw in addition to four animated character draws. Combat and strapped models are outside this test.
+
 To include a hidden DX12 frame, set `$env:XRAY_GUARD_DX12="1"` with the installed game root and run `cargo test --manifest-path crates/Cargo.toml -p xray-engine --lib stock_lua_cordon_planning -- --ignored --nocapture`. The test observed four animated G-buffer draws. This checks submission. Interactive visual review is pending.
 
 ## Scope
@@ -94,7 +96,7 @@ Automatic creation covers common groups without a scripted target in the Cordon.
 
 ## Résumé français
 
-Les deux postes ont donné des postures différentes selon les actions Lua. Le test compare la marche et la garde sur le modèle installé et retrouve les mêmes sommets après restauration au même instant d’échantillonnage. L’horloge d’animation reste propre à la session. DX12 a soumis quatre dessins animés dans une fenêtre masquée. La vérification visuelle interactive reste à faire.
+Les deux postes ont donné des postures différentes selon les actions Lua. Le test compare la marche et la garde sur le modèle installé et retrouve les mêmes sommets après restauration au même instant d’échantillonnage. L’horloge d’animation reste propre à la session. DX12 a soumis quatre dessins animés dans une fenêtre masquée. Le TT-33 du garde suit sa main et retrouve sa transformation après restauration au même instant. DX12 a soumis un dessin supplémentaire pour cette arme. Les armes rangées et les animations de combat restent à intégrer. La vérification visuelle interactive reste à faire.
 
 À un poste fixe, le gestionnaire Lua sélectionne un point de regard selon les indicateurs et les poids de `path_look`. Le garde se tourne vers ce point à son arrivée. Le chemin de regard et son indice sont conservés dans la sauvegarde. Les changements de pose et le balayage périodique restent à intégrer.
 

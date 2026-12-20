@@ -8,9 +8,9 @@ At a fixed guard post, the stalker faces the look point chosen by Anomaly’s Lu
 
 ## Stalker movement cycles
 
-The renderer samples `norm_walk_fwd_1` or `norm_idle_1`, the matching `norm_torso` cycle and `head_idle_0` from the model’s stalker animation library. It composes local bone transforms before skinning. The torso uses the equipped weapon’s `animation_slot`, falling back to the first owned firearm when no active weapon has been selected. A strapped weapon uses slot zero. Combat suspends these free-movement poses. Attached weapon rendering, gestures and stalker combat cycles remain open.
+The renderer samples `norm_walk_fwd_1` or `norm_idle_1`, the matching `norm_torso` cycle and `head_idle_0` from the model’s stalker animation library. It composes local bone transforms before skinning. The torso uses the equipped weapon’s `animation_slot`, falling back to the first owned firearm when no active weapon has been selected. A strapped weapon uses slot zero. Combat suspends these free-movement poses. When a stalker carries a weapon in hand, its world model follows the animated hand bones while walking or standing guard. Strapped models, gestures and stalker combat cycles remain open.
 
-Le moteur compose les mouvements des jambes, du torse et de la tête avant de déformer le maillage. Il choisit le cycle du torse selon l’arme équipée ou, à défaut, la première arme à feu possédée. Une arme rangée utilise le cycle sans arme. Le combat interrompt ces poses. L’affichage de l’arme attachée, les gestes et les cycles de combat des stalkers restent à intégrer.
+Le moteur compose les mouvements des jambes, du torse et de la tête avant de déformer le maillage. Il choisit le cycle du torse selon l’arme équipée ou, à défaut, la première arme à feu possédée. Une arme rangée utilise le cycle sans arme. Le combat interrompt ces poses. Quand un stalker tient son arme en main, le modèle de l’arme suit les os animés pendant la marche et la garde. Les armes rangées, les gestes et les cycles de combat restent à intégrer.
 
 ## Cordon squad lifecycle
 

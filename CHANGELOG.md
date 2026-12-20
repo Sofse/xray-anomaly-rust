@@ -4,6 +4,9 @@
 
 ### Added
 
+- When a stalker carries a weapon in hand, its world model follows the animated hand bones while walking or standing guard.
+- Quand un stalker tient son arme en main, le modèle de l’arme suit les os animés pendant la marche et la garde.
+
 - Online stalkers now use installed skeletal animation cycles for forward walking and relaxed standing at fixed guard posts.
 - Les stalkers en ligne utilisent désormais les animations squelettiques installées pour marcher et monter la garde à un poste fixe.
 

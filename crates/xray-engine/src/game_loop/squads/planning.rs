@@ -635,7 +635,7 @@ mod tests {
         let walk = poses
             .pose(&vfs, sim, guard, &rt.inventory, 0.1)
             .expect("walking pose");
-        assert!(walk.iter().any(|mesh| !mesh.indices.is_empty()));
+        assert!(walk.surfaces.iter().any(|mesh| !mesh.indices.is_empty()));
         for _ in 0..1200 {
             sim.step_online_squads(0.1, ai);
             if sim.entities[&guard].level_vertex_id == post.level_vertex_id
@@ -650,11 +650,21 @@ mod tests {
             .pose(&vfs, sim, guard, &rt.inventory, 0.1)
             .expect("guard pose");
         let later = poses.pose(&vfs, sim, guard, &rt.inventory, 0.45).unwrap();
-        assert!(idle != walk && idle != later);
+        assert!(idle.surfaces != walk.surfaces && idle.surfaces != later.surfaces);
         assert!(
-            idle.iter()
+            idle.surfaces
+                .iter()
                 .flat_map(|mesh| &mesh.vertices)
                 .all(|v| v.position.iter().all(|x| x.is_finite()))
+        );
+        let held = idle.held.as_ref().expect("ready guard weapon");
+        eprintln!("Guard weapon {held:?}");
+        assert_ne!(held.transform, later.held.as_ref().unwrap().transform);
+        assert!(
+            sim.server_items()
+                .values()
+                .any(|item| item.parent_id == guard
+                    && rt.inventory.world_visual_for_section(&item.section) == Some(&held.visual))
         );
         let resident = &sim.entities[&guard];
         eprintln!(
@@ -694,6 +704,14 @@ mod tests {
                 .gbuffer_animated_draws;
             eprintln!("Restored guard animated DX12 draws {draws}");
             assert!(draws > 0);
+            let held = rt
+                .render_bridge
+                .as_ref()
+                .unwrap()
+                .last_stats
+                .gbuffer_held_weapon_draws;
+            eprintln!("Restored held weapon DX12 draws {held}");
+            assert!(held > 0);
         }
         rt.execute_script(format!("assert(alife_object({id}).current_action==1); SIMBOARD.smarts[{target}].smrt.locked=true").as_bytes(),"@change_task.script").unwrap();
         rt.cancel_cordon_task(id).unwrap();

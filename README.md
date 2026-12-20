@@ -2,7 +2,7 @@
 
 [Version française](README.fr.md) · [Changelog](CHANGELOG.md)
 
-When a Cordon squad arrives, Anomaly’s Lua scripts assign individual jobs to its stalkers. Online guards follow the level navigation graph to their posts. Saves retain the job and patrol waypoint. At a fixed guard post, the stalker faces the look point chosen by Anomaly’s Lua movement manager. Online stalkers now use installed skeletal animation cycles for forward walking and relaxed standing at fixed guard posts.
+When a Cordon squad arrives, Anomaly’s Lua scripts assign individual jobs to its stalkers. Online guards follow the level navigation graph to their posts. Saves retain the job and patrol waypoint. At a fixed guard post, the stalker faces the look point chosen by Anomaly’s Lua movement manager. Online stalkers now use installed skeletal animation cycles for forward walking and relaxed standing at fixed guard posts. When a stalker carries a weapon in hand, its world model follows the animated hand bones while walking or standing guard.
 
 New Cordon stalkers draw their identity, faction, model, rank, reputation and money from the installed character profiles. These values survive a save and reload. Anomaly’s Lua loadout script chooses their equipment. Saves preserve each item’s owner, ammunition and attachments.
 

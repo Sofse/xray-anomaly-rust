@@ -169,6 +169,7 @@ pub struct FrameRenderStats {
     pub gbuffer_static_draws: u32,
     pub gbuffer_dynamic_draws: u32,
     pub gbuffer_animated_draws: u32,
+    pub gbuffer_held_weapon_draws: u32,
     pub csm_cascade_draws: [u32; 3],
     pub combine_light_count: u32,
     pub combine_csm_active: bool,
@@ -229,11 +230,13 @@ struct GpuOgfSubMesh {
 struct DynamicDrawInstance {
     submeshes: Arc<[GpuOgfSubMesh]>,
     animated: bool,
+    held_weapon: bool,
     transform_index: u32,
     transform: [[f32; 4]; 4],
     visibility: DynamicVisibility,
 }
 
+#[derive(Clone, Copy)]
 struct DynamicVisibility {
     camera: bool,
     shadows: [bool; 3],
@@ -1214,8 +1217,13 @@ impl RenderBridge {
                 continue;
             }
             let mut animated = false;
+            let mut held = None;
             let surfaces = if ent.role == EntityRole::Stalker {
                 vfs.and_then(|fs| self.stalkers.pose(fs, alife, ent.id, inventory?, elapsed_sec))
+                    .map(|pose| {
+                        held = pose.held;
+                        pose.surfaces
+                    })
             } else {
                 alife.npc_posed_surfaces(ent.id, elapsed_sec)
             };
@@ -1232,10 +1240,26 @@ impl RenderBridge {
             draws.push(DynamicDrawInstance {
                 submeshes,
                 animated,
+                held_weapon: false,
                 transform_index: tf_idx,
                 transform: xf,
                 visibility,
             });
+            if animated && let Some(weapon) = held {
+                let submeshes = self.ensure_dynamic_ogf_cached(renderer, vfs, &weapon.visual, world, false)?;
+                if !submeshes.is_empty() {
+                    let transform = matrix_mul_43(&xf, &weapon.transform);
+                    draws.push(DynamicDrawInstance {
+                        submeshes,
+                        animated: false,
+                        held_weapon: true,
+                        transform_index: matrices.len() as u32,
+                        transform,
+                        visibility,
+                    });
+                    matrices.push(transform);
+                }
+            }
         }
 
         // Connected co-op peers (`RemotePeerAvatar`)
@@ -1256,6 +1280,7 @@ impl RenderBridge {
             draws.push(DynamicDrawInstance {
                 submeshes,
                 animated: false,
+                held_weapon: false,
                 transform_index: tf_idx,
                 transform: xf,
                 visibility,
@@ -2211,6 +2236,7 @@ impl RenderBridge {
                 )?;
                 stats.gbuffer_dynamic_draws += 1;
                 stats.gbuffer_animated_draws += u32::from(inst.animated);
+                stats.gbuffer_held_weapon_draws += u32::from(inst.held_weapon);
             }
         }
         if self.config.render_details
