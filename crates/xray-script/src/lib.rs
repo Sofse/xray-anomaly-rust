@@ -860,7 +860,7 @@ impl ScriptEngine {
             "CWeaponAmmo".to_owned()
         } else {
             let class = self.host.script_factory_classes.iter()
-                .find(|class| class.clsid.trim_end() == id.trim_end())
+                .find(|class| class.clsid.trim_end() == id.trim_end() && class.creator_refs[0] >= 0)
                 .ok_or_else(|| ScriptError {
                     source: clsid.into(),
                     message: "client creator not registered".into(),
@@ -1059,6 +1059,8 @@ impl ScriptEngine {
             local registry = debug.getregistry()
             local servers = registry['xray.engine.server_objects']
             if not servers or servers[{key}] == nil then return end
+            local planning = registry['xray.alife.planning']
+            if planning then planning.unregister_member({key}) end
             servers[{key}] = nil
             registry['xray.engine.last_destroyed'] = true
             "#
@@ -1132,7 +1134,7 @@ impl ScriptEngine {
             .host
             .script_factory_classes
             .iter()
-            .find(|class| class.clsid.trim_end() == id.trim_end())
+            .find(|class| class.clsid.trim_end() == id.trim_end() && class.creator_refs[0] >= 0)
             .ok_or_else(|| ScriptError {
                 source: clsid.into(),
                 message: "client creator not registered".into(),

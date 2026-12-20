@@ -5,8 +5,8 @@ use crate::server_ids::ServerIds;
 use xray_core::{LtxDocument, ltx_loader::OwnedLtxDocument};
 use xray_formats::spawns::{
     AlifeCreatureAbstractState, AlifeDynamicVisualState, AlifeHumanAbstractState,
-    AlifeHumanStalkerState, AlifeMonsterAbstractState, AlifeTraderAbstractState,
-    ServerPhSkeletonState, ServerVisualState,
+    AlifeHumanStalkerState, AlifeMonsterAbstractState, AlifeMonsterBaseState,
+    AlifeTraderAbstractState, ServerPhSkeletonState, ServerVisualState,
 };
 use xray_formats::vfs_bridge::load_ltx_tree_from_vfs;
 
@@ -171,22 +171,44 @@ impl AlifeManager {
         section: &str,
         origin: &CordonSmart,
     ) -> Result<u16, String> {
-        let smart = self
-            .entities
-            .get(&origin.id)
-            .filter(|e| e.role == EntityRole::SmartTerrain && e.name == origin.name)
-            .ok_or("unknown spawn terrain")?;
         if settings.read_str(section, "class") != Some("AI_STL_S")
             || classify_alife_section(INVALID_OBJECT_ID, section) != ScopAlifeKind::Stalker
         {
             return Err(format!("unsupported stalker section {section}"));
         }
-        let profile = settings
-            .read_str(section, "character_profile")
-            .ok_or("missing stalker profile")?;
+        self.register_cordon_member(settings, section, origin)
+    }
+
+    /// Build the native creature payload for a member selected by the stock squad.
+    /// The class and section must agree with the decoder used on native save reload.
+    pub fn register_cordon_member(
+        &mut self,
+        settings: &OwnedLtxDocument,
+        section: &str,
+        origin: &CordonSmart,
+    ) -> Result<u16, String> {
+        let kind = classify_alife_section(INVALID_OBJECT_ID, section);
+        match (kind, settings.read_str(section, "class")) {
+            (ScopAlifeKind::Stalker, Some("AI_STL_S")) => (),
+            // class_registrator.script maps these to se_monster.se_monster.
+            (
+                ScopAlifeKind::Mutant,
+                Some(
+                    "SM_BLOOD" | "SM_BOARW" | "SM_DOG_S" | "SM_FLESH" | "SM_P_DOG" | "SM_BURER"
+                    | "SM_CAT_S" | "SM_CHIMS" | "SM_CONTR" | "SM_IZLOM" | "SM_POLTR" | "SM_GIANT"
+                    | "SM_ZOMBI" | "SM_SNORK" | "SM_TUSHK" | "SM_RAT" | "SM_DOG_P" | "SM_DOG_F",
+                ),
+            ) => (),
+            _ => return Err(format!("unsupported squad member {section}")),
+        }
+        let smart = self
+            .entities
+            .get(&origin.id)
+            .filter(|e| e.role == EntityRole::SmartTerrain && e.name == origin.name)
+            .ok_or("unknown spawn terrain")?;
         let visual = settings
             .read_str(section, "visual")
-            .ok_or("missing stalker visual")?;
+            .ok_or("missing creature visual")?;
         let alife = AlifeObjectState {
             game_vertex_id: smart.game_vertex_id,
             level_vertex_id: smart.level_vertex_id,
@@ -217,18 +239,6 @@ impl AlifeManager {
             game_death_time: 0,
             trailing: vec![],
         };
-        let trader = AlifeTraderAbstractState {
-            money: settings.read_i32(section, "money", 0).max(0) as u32,
-            specific_character: String::new(),
-            trader_flags: 0,
-            character_profile: profile.into(),
-            community_index: -1,
-            rank: -i32::MAX,
-            reputation: -i32::MAX,
-            character_name: String::new(),
-            deadbody_can_take: true,
-            deadbody_closed: false,
-        };
         let monster = AlifeMonsterAbstractState {
             creature,
             out_space_restrictors: String::new(),
@@ -237,18 +247,44 @@ impl AlifeManager {
             task_reached: false,
             trailing: vec![],
         };
-        let human = AlifeHumanAbstractState {
-            trader,
-            monster,
-            equipment_prefs: vec![],
-            main_weapon_prefs: vec![],
-            trailing: vec![],
+        let payload = if kind == ScopAlifeKind::Mutant {
+            // CSE_ALifeMonsterBase::STATE_Write appends the physics skeleton and
+            // the special object ID after CSE_ALifeMonsterAbstract.
+            ScopAlifePayload::Mutant(AlifeMonsterBaseState {
+                monster,
+                skeleton: ServerPhSkeletonState::default(),
+                spec_object_id: INVALID_OBJECT_ID,
+                trailing: vec![],
+            })
+        } else {
+            let profile = settings
+                .read_str(section, "character_profile")
+                .ok_or("missing stalker profile")?;
+            let trader = AlifeTraderAbstractState {
+                money: settings.read_i32(section, "money", 0).max(0) as u32,
+                specific_character: String::new(),
+                trader_flags: 0,
+                character_profile: profile.into(),
+                community_index: -1,
+                rank: -i32::MAX,
+                reputation: -i32::MAX,
+                character_name: String::new(),
+                deadbody_can_take: true,
+                deadbody_closed: false,
+            };
+            let human = AlifeHumanAbstractState {
+                trader,
+                monster,
+                equipment_prefs: vec![],
+                main_weapon_prefs: vec![],
+                trailing: vec![],
+            };
+            ScopAlifePayload::Stalker(AlifeHumanStalkerState {
+                human,
+                skeleton: ServerPhSkeletonState::default(),
+                trailing: vec![],
+            })
         };
-        let payload = ScopAlifePayload::Stalker(AlifeHumanStalkerState {
-            human,
-            skeleton: ServerPhSkeletonState::default(),
-            trailing: vec![],
-        });
         let source = ScopAlifeEntity::new(
             INVALID_OBJECT_ID,
             section,
@@ -326,6 +362,49 @@ mod tests {
                 .unwrap()
                 .member_ids,
             [member]
+        );
+    }
+
+    #[test]
+    #[ignore = "requires XRAY_ANOMALY_ROOT with original Anomaly 1.5.2 archives"]
+    fn stock_cordon_dog_weak_survives_native_save() {
+        let vfs =
+            VirtualFileSystem::mount_game_root(std::env::var_os("XRAY_ANOMALY_ROOT").unwrap())
+                .unwrap();
+        let mut sim = AlifeManager::load_new_game_spawn_context(&vfs, "all").unwrap();
+        sim.set_spatial_level("l01_escape", true);
+        let settings = load_ltx_tree_from_vfs(&vfs, "configs/system.ltx", &[]).unwrap();
+        let smarts = sim.register_cordon_smarts(&vfs).unwrap();
+        let origin = smarts
+            .iter()
+            .find(|s| s.name == "esc_smart_terrain_1_11")
+            .unwrap();
+        let section = "dog_weak";
+        assert_eq!(settings.read_str(section, "class"), Some("SM_DOG_S"));
+        assert!(
+            sim.register_cordon_stalker(&settings, section, origin)
+                .is_err()
+        );
+        let dog = sim
+            .register_cordon_member(&settings, section, origin)
+            .unwrap();
+        let bytes = sim.export_to_scop(None).to_anomaly_scop_bytes().unwrap();
+        let restored = AlifeManager::from_scop_bytes(&bytes).unwrap();
+        let member = &restored.entities[&dog];
+        assert_eq!(member.role, EntityRole::Mutant);
+        assert_eq!(member.position, origin.position);
+        assert_eq!(member.game_vertex_id, origin.game_vertex_id);
+        assert_eq!(member.level_vertex_id, origin.level_vertex_id);
+        let ScopAlifePayload::Mutant(state) = &member.source_scop.as_ref().unwrap().payload else {
+            panic!("missing mutant payload")
+        };
+        assert_eq!(state.spec_object_id, INVALID_OBJECT_ID);
+        assert_eq!(
+            state.monster.creature.base.visual.visual_name,
+            settings
+                .read_str(section, "visual")
+                .unwrap()
+                .trim_end_matches(".ogf")
         );
     }
 }

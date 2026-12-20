@@ -2,9 +2,9 @@
 
 ## Cordon squad planning
 
-The [installed-data test](RAPPORT_ALIFE_LUA_TASKS.md) covers the original squad factory, Lua task selection, competing reservations, offline travel and restart. Earlier notes about a missing `cse_alife_online_offline_group` describe previous builds. The host now populates the Cordon with common stalker and bandit squads through Anomaly’s Lua scripts. Online members walk the links in `level.ai`. Saves retain the terrain cooldowns and each group’s origin. Local jobs and simulation across levels remain open.
+The [installed-data test](RAPPORT_ALIFE_LUA_TASKS.md) covers the original squad factory, Lua task selection, competing reservations, offline travel and restart. Earlier notes about a missing `cse_alife_online_offline_group` describe previous builds. The host now populates the Cordon with common stalker and bandit squads and mutant packs through Anomaly’s Lua scripts. Online members walk the links in `level.ai`. Saves retain the terrain cooldowns and each group’s origin. Local jobs and simulation across levels remain open.
 
-Au Cordon, l’hôte utilise les scripts Lua d’Anomaly pour créer des escouades ordinaires de stalkers et de bandits. En ligne, les membres suivent les liens de `level.ai`. La sauvegarde conserve les délais de réapparition et l’origine de chaque groupe. La sélection des tâches Lua fonctionne sur les 21 Smart Terrains du Cordon. Le test redémarre le moteur pendant le déplacement et vérifie la réservation après reprise. Les anciennes mentions de l’échec d’import de `sim_squad_scripted` décrivent les versions précédentes.
+Au Cordon, l’hôte utilise les scripts Lua d’Anomaly pour créer des groupes de stalkers, de bandits et de mutants. En ligne, les membres suivent les liens de `level.ai`. La sauvegarde conserve les délais de réapparition et l’origine de chaque groupe. La sélection des tâches Lua fonctionne sur les 21 Smart Terrains du Cordon. Le test redémarre le moteur pendant le déplacement et vérifie la réservation après reprise. Les anciennes mentions de l’échec d’import de `sim_squad_scripted` décrivent les versions précédentes.
 
 [Feuille de route des priorités stratégiques du portage](ROADMAP_PRIORITES_STRATEGIQUES.md) — 18 décembre 2026.
 

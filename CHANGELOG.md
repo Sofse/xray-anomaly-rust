@@ -4,6 +4,9 @@
 
 ### Added
 
+- Cordon terrain scripts now spawn mutant packs through the Anomaly server factory. Members retain their class, visual, Smart Terrain and movement order across saves.
+- Au Cordon, les scripts des terrains créent des meutes via la fabrique serveur d’Anomaly. La reprise conserve les classes, les modèles, la destination et le trajet.
+
 - The host now populates the Cordon with common stalker and bandit squads through Anomaly’s Lua scripts. Online members walk the links in `level.ai`. Saves retain the terrain cooldowns and each group’s origin.
 - Au Cordon, l’hôte utilise les scripts Lua d’Anomaly pour créer des escouades ordinaires de stalkers et de bandits. En ligne, les membres suivent les liens de `level.ai`. La sauvegarde conserve les délais de réapparition et l’origine de chaque groupe.
 

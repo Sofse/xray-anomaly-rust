@@ -170,7 +170,7 @@ impl AlifeManager {
             for (rank, id) in ids.into_iter().enumerate() {
                 let Some(m) = self.entity(id).filter(|m| {
                     m.online
-                        && m.role == EntityRole::Stalker
+                        && matches!(m.role, EntityRole::Stalker | EntityRole::Mutant)
                         && m.health > 0.
                         && self.entity_on_active_level(m)
                         && m.velocity == [0.; 3]

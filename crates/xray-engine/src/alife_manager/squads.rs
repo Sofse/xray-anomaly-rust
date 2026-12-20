@@ -530,10 +530,11 @@ impl AlifeManager {
     pub fn squad_smart(&self, id: u16) -> Option<u16> {
         let members = &Self::squad_state(self.entity(id)?)?.member_ids;
         let member = self.entity(*members.first()?)?;
-        let ScopAlifePayload::Stalker(s) = &member.source_scop.as_ref()?.payload else {
-            return None;
+        let target = match &member.source_scop.as_ref()?.payload {
+            ScopAlifePayload::Stalker(s) => s.human.monster.smart_terrain_id,
+            ScopAlifePayload::Mutant(s) => s.monster.smart_terrain_id,
+            _ => return None,
         };
-        let target = s.human.monster.smart_terrain_id;
         (target != INVALID_OBJECT_ID).then_some(target)
     }
     pub(crate) fn set_member_smart(&mut self, member: u16, target: u16, reached: bool) {
@@ -541,10 +542,14 @@ impl AlifeManager {
             .entities
             .get_mut(&member)
             .and_then(|e| e.source_scop.as_mut())
-            && let ScopAlifePayload::Stalker(s) = &mut packet.payload
         {
-            s.human.monster.smart_terrain_id = target;
-            s.human.monster.task_reached = reached;
+            let monster = match &mut packet.payload {
+                ScopAlifePayload::Stalker(s) => &mut s.human.monster,
+                ScopAlifePayload::Mutant(s) => &mut s.monster,
+                _ => return,
+            };
+            monster.smart_terrain_id = target;
+            monster.task_reached = reached;
             packet.sync_state_payload();
         }
     }

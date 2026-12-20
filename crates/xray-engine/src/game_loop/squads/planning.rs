@@ -121,6 +121,30 @@ impl EngineRuntime {
         Ok(smarts)
     }
 
+    fn bind_creature(&mut self, member: u16) -> Result<(), ScriptError> {
+        let entity = self
+            .alife
+            .as_ref()
+            .and_then(|sim| sim.entity(member))
+            .ok_or_else(|| squad_error("missing creature"))?;
+        let settings = self
+            .inventory
+            .item_settings
+            .clone()
+            .ok_or_else(|| squad_error("missing system.ltx"))?;
+        let class = settings
+            .read_str(&entity.section, "class")
+            .ok_or_else(|| squad_error("missing creature class"))?;
+        self.bind_planning_object(member, class)?;
+        if class.starts_with("SM_") {
+            self.scripts.execute(
+                format!("debug.getregistry()['xray.alife.planning'].monster({member})").as_bytes(),
+                "@xray/monster.lua",
+            )?;
+        }
+        Ok(())
+    }
+
     pub(super) fn bind_squad_members(&mut self, id: u16) -> Result<(), ScriptError> {
         let members = self
             .script_squads
@@ -129,7 +153,7 @@ impl EngineRuntime {
             .members
             .clone();
         for member in members {
-            self.bind_planning_object(member, "AI_STL_S")?;
+            self.bind_creature(member)?;
             self.scripts.execute(
                 format!("debug.getregistry()['xray.alife.planning'].member({member},{id})")
                     .as_bytes(),
@@ -139,7 +163,7 @@ impl EngineRuntime {
         Ok(())
     }
 
-    /// Populate a non-Warfare stalker squad from its stock section at the smart.
+    /// Populate a non-Warfare squad from its stock section at the smart.
     pub fn spawn_cordon_squad(
         &mut self,
         section: &str,
@@ -164,10 +188,10 @@ impl EngineRuntime {
                     .alife
                     .as_mut()
                     .unwrap()
-                    .register_cordon_stalker(&settings, &profile, origin)
+                    .register_cordon_member(&settings, &profile, origin)
                     .map_err(squad_error)?;
                 members.push(member);
-                self.bind_planning_object(member, "AI_STL_S")?;
+                self.bind_creature(member)?;
                 let join = format!(
                     r#"local g,n=alife():object({id}),alife():object({member})
                     g:register_member(n.id)
@@ -465,13 +489,63 @@ mod tests {
         assert!(!ids.is_empty());
         for &id in &ids {
             eprintln!("{} -> {:?}", sim.entities[&id].section, sim.squad_smart(id));
-            assert!(sim.squad_smart(id).is_some());
+            if sim.squad_smart(id).is_none() {
+                // A full board can leave a newly spawned group waiting for a slot.
+                assert!(sim.squad_destination(id).is_none());
+                rt.scripts.execute(format!("local g=alife():object({id}); assert(not g.assigned_target_id and not g.smart_id); for _,s in pairs(SIMBOARD.smarts) do assert(not s.squads[g.id]) end").as_bytes(),"@waiting").unwrap();
+            }
         }
-
-        let id = *ids
+        let mutants = ids
             .iter()
-            .find(|&&id| sim.squad_destination(id).is_some())
+            .copied()
+            .filter(|id| {
+                rt.script_squads[id]
+                    .members
+                    .iter()
+                    .all(|m| sim.entities[m].role == crate::alife_manager::EntityRole::Mutant)
+            })
+            .collect::<Vec<_>>();
+        assert!(!mutants.is_empty() && mutants.len() < ids.len());
+        // Find an actual Cordon trip with enough room to cross the installed
+        // switch distance. A pack near the centre can see the entire map.
+        let mut trips = Vec::new();
+        for &id in &mutants {
+            let g = &sim.entities[&id];
+            if rt.script_squads[&id].members.len() < 2
+                || !sim
+                    .squad_destination(id)
+                    .is_some_and(|goal| goal != g.game_vertex_id)
+            {
+                continue;
+            }
+            for far in sim
+                .entities
+                .values()
+                .filter(|e| e.role == crate::alife_manager::EntityRole::SmartTerrain)
+            {
+                let d = far
+                    .position
+                    .into_iter()
+                    .zip(g.position)
+                    .map(|(a, b)| (a - b).powi(2))
+                    .sum::<f32>()
+                    .sqrt();
+                trips.push((d, id, far.id));
+            }
+        }
+        let (distance, id, far_id) = trips
+            .into_iter()
+            .max_by(|a, b| a.0.total_cmp(&b.0))
             .unwrap();
+        eprintln!(
+            "{} at {distance}m from {}",
+            sim.entities[&id].section, sim.entities[&far_id].name
+        );
+        let members = rt.script_squads[&id].members.clone();
+        let verify_pack = format!(
+            "local g=alife():object({id}); assert(is_squad_monster[g.player_id]); for m in g:squad_members() do local n=m.object; assert(n.group_id==g.id and n:smart_terrain_id()==g.assigned_target_id and n:brain().independent_tasks==false and db.offline_objects[n.id]) end"
+        );
+        rt.scripts.execute(verify_pack.as_bytes(), "@pack").unwrap();
         let start = sim.entities[&id].position;
         let g = &sim.entities[&id];
         let (gv, lv) = (g.game_vertex_id, g.level_vertex_id);
@@ -484,6 +558,11 @@ mod tests {
         }
         assert!(sim.entities[&id].online);
         assert_ne!(sim.entities[&id].position, start);
+        assert_eq!(
+            sim.entities[&members[0]].position,
+            sim.entities[&id].position
+        );
+        eprintln!("Traveling mutant group {id} members {members:?}");
         rt.tick_cordon_population();
         let sim = rt.alife.as_ref().unwrap();
         let state = |sim: &AlifeManager| {
@@ -497,16 +576,9 @@ mod tests {
         let before = state(sim);
         let snapshot = String::from_utf8(before).unwrap();
         eprintln!("{snapshot}");
-        let victim = snapshot
-            .lines()
-            .filter(|l| l.starts_with("G "))
-            .find(|l| l.split_whitespace().nth(2) != Some("0"))
-            .unwrap()
-            .split_whitespace()
-            .nth(1)
-            .unwrap()
-            .parse::<u16>()
-            .unwrap();
+        let victim = id;
+        let saved_position = sim.entities[&id].position;
+        let destination = sim.squad_destination(id).unwrap();
         let targets = ids
             .iter()
             .map(|&id| sim.squad_smart(id))
@@ -528,7 +600,30 @@ mod tests {
             snapshot.split_once('\n').unwrap().1
         );
         rt.scripts.execute(format!("local g=alife():object({victim}); local s=alife():object(g.respawn_point_id); assert(s.already_spawned[g.respawn_point_prop_section].num==1)").as_bytes(),"@restored_counter").unwrap();
-        for m in rt.script_squads[&victim].members.clone() {
+        assert_eq!(rt.script_squads[&id].members, members);
+        rt.scripts
+            .execute(verify_pack.as_bytes(), "@restored_pack")
+            .unwrap();
+        assert_eq!(sim.entities[&id].position, saved_position);
+        assert_eq!(sim.squad_destination(id), Some(destination));
+        let far = &sim.entities[&far_id];
+        let (gv, lv, pos) = (far.game_vertex_id, far.level_vertex_id, far.position);
+        sim.move_actor_graph_vertex(gv, lv);
+        sim.set_host_camera_transform(pos, 0., 0., [0.; 3]);
+        sim.step(0.25);
+        assert!(!sim.entities[&id].online);
+        assert_ne!(sim.entities[&id].position, saved_position);
+        for &m in &members {
+            assert!(!sim.entities[&m].online);
+            assert_eq!(sim.entities[&m].position, sim.entities[&id].position);
+        }
+        let target = sim.squad_smart(id).unwrap();
+        sim.remove_entity(members[0]).unwrap();
+        rt.tick_cordon_population();
+        rt.scripts.execute(format!("local g=alife():object({id}); assert(g:commander_id()=={} and SIMBOARD.smarts[{target}].squads[g.id])", members[1]).as_bytes(),"@new_commander").unwrap();
+        let sim = rt.alife.as_mut().unwrap();
+        assert_eq!(sim.squad_destination(id), Some(destination));
+        for &m in &members[1..] {
             sim.remove_entity(m).unwrap();
         }
         sim.game_time_ms += 1100;
@@ -548,10 +643,21 @@ mod tests {
                 "@released_counter",
             )
             .unwrap();
+        for m in members {
+            rt.scripts
+                .execute(
+                    format!("assert(not alife():object({m}) and not db.offline_objects[{m}])")
+                        .as_bytes(),
+                    "@released_monster",
+                )
+                .unwrap();
+        }
         assert!(!rt.script_squads.contains_key(&victim));
         assert_eq!(rt.script_squads.len(), ids.len() - 1);
         rt.alife.as_mut().unwrap().game_time_ms += 86_401_000;
         rt.tick_cordon_population();
         assert!(rt.script_squads.len() >= ids.len());
+        rt.retire_script_squads();
+        rt.scripts.execute(b"assert(next(SIMBOARD.smarts)==nil and next(SIMBOARD.squads)==nil and not debug.getregistry()['xray.alife.planning'])","@retire_population").unwrap();
     }
 }

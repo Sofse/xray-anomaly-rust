@@ -2,7 +2,7 @@
 
 [Version française](README.fr.md) · [Changelog](CHANGELOG.md)
 
-The host now populates the Cordon with common stalker and bandit squads through Anomaly’s Lua scripts. Online members walk the links in `level.ai`. Saves retain the terrain cooldowns and each group’s origin.
+The host now populates the Cordon with common stalker and bandit squads and mutant packs through Anomaly’s Lua scripts. Online members walk the links in `level.ai`. Saves retain the terrain cooldowns and each group’s origin.
 
 The Rust ALife API can register a squad, bind living members and accept a destination through `order_squad_travel`. Online groups follow their commander. Offline groups move between vertices on one level of `game.graph`. A save retains the current position, destination and speed. Run `cargo test --manifest-path crates/Cargo.toml -p xray-engine --test world_alife_integration squad_lifecycle` for the synthetic two-member scenario. The [Cordon ALife scenario](docs/RAPPORT_ALIFE_LUA_TASKS.md) runs Anomaly’s Lua target selection against 21 installed Smart Terrains and restores the reservation in a fresh runtime.
 

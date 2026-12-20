@@ -319,8 +319,9 @@ public:
         if (result == 0)
             return;
         lua_getfield(L, LUA_REGISTRYINDEX, "xray.factory.creators");
-        luaL_unref(L, -1, client);
-        if (server != client)
+        if (client >= 0)
+            luaL_unref(L, -1, client);
+        if (server >= 0 && server != client)
             luaL_unref(L, -1, server);
         lua_pop(L, 1);
         luaL_error(L, "object_factory.register: %s", result == 2 ? "duplicate CLSID" :
@@ -330,7 +331,9 @@ public:
     static void register_classes(lua_State *L, XrayScriptObjectFactory *self, const char *client, const char *server, const char *clsid, const char *script_clsid)
     {
         int c = resolve_script_userdata(L, client);
-        if (c < 0)
+        // The offline monster factory can construct a real server object even
+        // when this runtime has no matching client-side creature class.
+        if (c < 0 && (!server || std::strcmp(server, "se_monster.se_monster") != 0))
         {
             xray_rust_object_factory_missing(self->m_host, client, "");
             return;
@@ -338,9 +341,12 @@ public:
         int s = resolve_script_userdata(L, server);
         if (s < 0)
         {
-            lua_getfield(L, LUA_REGISTRYINDEX, "xray.factory.creators");
-            luaL_unref(L, -1, c);
-            lua_pop(L, 1);
+            if (c >= 0)
+            {
+                lua_getfield(L, LUA_REGISTRYINDEX, "xray.factory.creators");
+                luaL_unref(L, -1, c);
+                lua_pop(L, 1);
+            }
             xray_rust_object_factory_missing(self->m_host, "", server);
             return;
         }
@@ -1679,11 +1685,33 @@ struct CseAlifeCreatureAbstract : CseAlifeDynamicObjectVisual {
     ScriptRotation *o_torso() { return &o_torso_rot; }
 };
 
-struct CseHumanStalker : CseAlifeCreatureAbstract {
+// se_monster:on_register disables independent task choice before SIMBOARD
+// takes over. Keep that switch on the monster, not in global Lua state.
+struct ScriptMonsterBrain {
+    bool independent_tasks = true;
+    void can_choose_alife_tasks(bool enabled) { independent_tasks = enabled; }
+};
+
+struct CseAlifeMonsterAbstract : CseAlifeCreatureAbstract, CseAlifeSchedulable {
     using CseAlifeCreatureAbstract::CseAlifeCreatureAbstract;
+    ScriptMonsterBrain monster_brain;
     uint16_t group_id = 0xffff;
     uint16_t smart_id = 0xffff;
+    bool task_reached = false;
+
+    ScriptMonsterBrain *brain() { return &monster_brain; }
+    uint16_t smart_terrain_id() const { return smart_id; }
     void clear_smart_terrain() { smart_id = 0xffff; }
+    void smart_terrain_task_activate() { task_reached = true; }
+    void smart_terrain_task_deactivate() { task_reached = false; }
+};
+
+struct CseAlifeMonsterBase : CseAlifeMonsterAbstract, CsePhSkeleton {
+    using CseAlifeMonsterAbstract::CseAlifeMonsterAbstract;
+};
+
+struct CseHumanStalker : CseAlifeMonsterAbstract, CsePhSkeleton {
+    using CseAlifeMonsterAbstract::CseAlifeMonsterAbstract;
 };
 
 struct CseAlifeTraderAbstract {
@@ -2020,11 +2048,23 @@ int register_entities(lua_State *L) {
             .def("g_squad", &CseAlifeCreatureAbstract::g_squad)
             .def("g_group", &CseAlifeCreatureAbstract::g_group)
             .def("o_torso", &CseAlifeCreatureAbstract::o_torso),
-        class_<CseHumanStalker, CseDynamicWrapper<CseHumanStalker>, CseAlifeCreatureAbstract>("cse_alife_human_stalker")
-            REGISTER_CSE_DYNAMIC_METHODS(CseHumanStalker, CseDynamicWrapper<CseHumanStalker>)
-            .def_readwrite("group_id", &CseHumanStalker::group_id)
-            .def_readwrite("m_smart_terrain_id", &CseHumanStalker::smart_id)
-            .def("clear_smart_terrain", &CseHumanStalker::clear_smart_terrain),
+        class_<ScriptMonsterBrain>("CALifeMonsterBrain")
+            .def("can_choose_alife_tasks", &ScriptMonsterBrain::can_choose_alife_tasks)
+            .def_readonly("independent_tasks", &ScriptMonsterBrain::independent_tasks),
+        class_<CseAlifeMonsterAbstract, CseDynamicWrapper<CseAlifeMonsterAbstract>, bases<CseAlifeCreatureAbstract, CseAlifeSchedulable>>("cse_alife_monster_abstract")
+            REGISTER_CSE_DYNAMIC_METHODS(CseAlifeMonsterAbstract, CseDynamicWrapper<CseAlifeMonsterAbstract>)
+            .def("brain", &CseAlifeMonsterAbstract::brain)
+            .def("on_death", &CseAlifeCreatureAbstract::on_death)
+            .def_readwrite("group_id", &CseAlifeMonsterAbstract::group_id)
+            .def_readwrite("m_smart_terrain_id", &CseAlifeMonsterAbstract::smart_id)
+            .def("smart_terrain_id", &CseAlifeMonsterAbstract::smart_terrain_id)
+            .def("clear_smart_terrain", &CseAlifeMonsterAbstract::clear_smart_terrain)
+            .def("smart_terrain_task_activate", &CseAlifeMonsterAbstract::smart_terrain_task_activate)
+            .def("smart_terrain_task_deactivate", &CseAlifeMonsterAbstract::smart_terrain_task_deactivate),
+        class_<CseAlifeMonsterBase, CseDynamicWrapper<CseAlifeMonsterBase>, bases<CseAlifeMonsterAbstract, CsePhSkeleton>>("cse_alife_monster_base")
+            REGISTER_CSE_DYNAMIC_METHODS(CseAlifeMonsterBase, CseDynamicWrapper<CseAlifeMonsterBase>),
+        class_<CseHumanStalker, CseDynamicWrapper<CseHumanStalker>, bases<CseAlifeMonsterAbstract, CsePhSkeleton>>("cse_alife_human_stalker")
+            REGISTER_CSE_DYNAMIC_METHODS(CseHumanStalker, CseDynamicWrapper<CseHumanStalker>),
         class_<CseAlifeTraderAbstract>("cse_alife_trader_abstract")
             .def("community", &CseAlifeTraderAbstract::community)
             .def("profile_name", &CseAlifeTraderAbstract::profile_name)

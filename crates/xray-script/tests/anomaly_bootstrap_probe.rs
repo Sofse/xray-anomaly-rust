@@ -81,6 +81,22 @@ fn inspect_stock_anomaly_bootstrap_inputs() {
     for (id, label) in [("SMRTTRRN","smart_terrain"), ("AI_STL_S","script_stalker")] {
         assert!(report.factory_entries.iter().any(|(key,name)|key==id && name==label));
     }
+    assert!(report.loaded_namespaces.iter().any(|name| name=="se_monster"));
+    for (class, section) in [("SM_DOG_S","dog_weak"), ("SM_BOARW","boar_normal"), ("SM_FLESH","flesh_01a_weak")] {
+        assert!(scripts.has_factory_class(class));
+        let cls = scripts.create_server_object(class, section, 246).unwrap();
+        scripts.sync_server_object(246,246,u16::MAX,cls,section,[0.;3],[0.;3]).unwrap();
+        scripts.execute(br#"
+            local n=debug.getregistry()["xray.engine.server_objects"][246]
+            assert(n.id==246 and n.group_id==65535 and n:smart_terrain_id()==65535)
+            n:on_before_register()
+            n:on_register()
+            assert(not n:brain().independent_tasks and db.offline_objects[246])
+            n:on_unregister()
+            assert(not db.offline_objects[246])
+        "#, "@stock_monster.script").unwrap();
+        assert!(scripts.destroy_server_object(246).unwrap());
+    }
     let squad = 248;
     let section = "monolith_sim_squad_novice";
     scripts

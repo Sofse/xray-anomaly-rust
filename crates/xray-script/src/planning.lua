@@ -4,6 +4,13 @@ function game.get_game_time()
     t:set(unpack(registry["xray.alife.clock"]))
     return t
 end
+function level.get_start_time()
+    local day,month,year=ini_sys:r_string_ex("alife","start_date"):match("(%d+)%.(%d+)%.(%d+)")
+    local hour,minute,second=ini_sys:r_string_ex("alife","start_time"):match("(%d+):(%d+):(%d+)")
+    local start=game.CTime()
+    start:set(tonumber(year),tonumber(month),tonumber(day),tonumber(hour),tonumber(minute),tonumber(second),0)
+    return start
+end
 function level.get_time_hours() return registry["xray.alife.clock"][4] end
 function vector:distance_to_sqr(other)
     local x,y,z=self.x-other.x,self.y-other.y,self.z-other.z
@@ -22,11 +29,27 @@ function CALifeSmartTerrainTask(gvid,lvid)
     return {game_vertex_id=gvid,level_vertex_id=lvid}
 end
 
-local bridge = {smarts={},members={}}
+local bridge = {smarts={},members={},monsters={}}
+function bridge.monster(id)
+    local obj=assert(alife():object(id))
+    if bridge.monsters[id]==obj then return end
+    obj:on_before_register()
+    obj:on_register()
+    bridge.monsters[id]=obj
+end
+function bridge.unregister_member(id)
+    local obj=bridge.monsters[id]
+    if obj then
+        obj:on_unregister()
+        bridge.monsters[id]=nil
+    end
+    bridge.members[id]=nil
+end
 function bridge.close()
     SIMBOARD.start_position_filled=nil
     bridge.end_resources()
     local servers=registry["xray.engine.server_objects"]
+    for _,obj in pairs(bridge.monsters) do obj:on_unregister() end
     for id,obj in pairs(bridge.smarts) do
         obj:on_unregister()
         simulation_objects.available_by_id[id]=nil
@@ -159,8 +182,7 @@ end
 -- factors. Collect the requests first, then construct the objects outside the
 -- INI iterator so registration callbacks cannot re-enter it.
 local function supported(section)
-    local faction=ini_sys:r_string_ex(section,"faction")
-    return ini_sys:r_bool_ex(section,"common") and not is_squad_monster[faction]
+    return ini_sys:r_bool_ex(section,"common")
         and ini_sys:r_string_ex(section,"class")=="ON_OFF_S"
         and not ini_sys:r_string_ex(section,"target_smart")
 end
@@ -190,7 +212,7 @@ function bridge.created(id,origin)
     end
 end
 
--- Bind the generic stalker entries of each terrain's respawn table. The Lua
+-- Bind the common squad entries of each terrain's respawn table. The Lua
 -- terrain evaluates the condlists, radius, cooldown and population factors.
 function bridge.prepare_population()
     SIMBOARD.start_position_filled=true

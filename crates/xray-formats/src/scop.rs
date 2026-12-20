@@ -952,7 +952,13 @@ pub fn classify_alife_section(object_id: u16, section: &str) -> ScopAlifeKind {
     if s == "smart_cover" || s.starts_with("smart_cover") {
         return ScopAlifeKind::SmartCover;
     }
-    if s == "online_offline_group" || s.starts_with("sim_squad") || s.contains("_squad") {
+    // Anomaly's generic mutant squads use simulation_* without a squad suffix.
+    // The helicopter sections in that namespace are individual vehicles.
+    if s == "online_offline_group"
+        || s.starts_with("sim_squad")
+        || s.contains("_squad")
+        || (s.starts_with("simulation_") && !s.contains("helicopter"))
+    {
         return ScopAlifeKind::OnlineOfflineGroup;
     }
     if s == "m_trader" || s.ends_with("_trader") {
@@ -1031,6 +1037,7 @@ fn is_mutant_section(s: &str) -> bool {
         "gigant_",
         "m_izlom",
         "m_karlik",
+        "lurker_",
         "m_poltergeist",
         "poltergeist_",
         "m_pseudodog",
@@ -2324,6 +2331,15 @@ mod tests {
             },
             extra_chunks: Vec::new(),
         }
+    }
+
+    #[test]
+    fn test_scop_monster_squad_sections() {
+        for section in ["simulation_dog","simulation_mix_boar_flesh","simulation_lurker_1_2"] {
+            assert_eq!(classify_alife_section(42, section), ScopAlifeKind::OnlineOfflineGroup);
+        }
+        assert_eq!(classify_alife_section(42, "lurker_1_weak"), ScopAlifeKind::Mutant);
+        assert_ne!(classify_alife_section(42, "simulation_army_helicopter_weak"), ScopAlifeKind::OnlineOfflineGroup);
     }
 
     #[test]
