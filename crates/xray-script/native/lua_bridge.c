@@ -39,6 +39,39 @@ int xray_lua_exec_buffer(lua_State *L, const char *source, size_t source_len, co
     return lua_cpcall(L, protected_load_and_run, &call);
 }
 
+typedef struct xray_squad_spawn {
+    const char *section;
+    float x, y, z;
+    uint32_t level_vertex;
+    uint16_t game_vertex;
+    uint16_t *id;
+} xray_squad_spawn;
+
+static int protected_spawn_squad(lua_State *L)
+{
+    xray_squad_spawn *spawn = (xray_squad_spawn *)lua_touserdata(L, 1);
+    lua_getfield(L, LUA_REGISTRYINDEX, "xray.engine.create_squad");
+    lua_pushstring(L, spawn->section);
+    lua_pushnumber(L, spawn->x);
+    lua_pushnumber(L, spawn->y);
+    lua_pushnumber(L, spawn->z);
+    lua_pushnumber(L, spawn->level_vertex);
+    lua_pushinteger(L, spawn->game_vertex);
+    lua_call(L, 6, 1);
+    if (lua_isnil(L, -1))
+        return luaL_error(L, "ALife could not create squad '%s'", spawn->section);
+    lua_getfield(L, -1, "id");
+    *spawn->id = (uint16_t)luaL_checkinteger(L, -1);
+    return 0;
+}
+
+int xray_lua_spawn_squad(lua_State *L, const char *section, float x, float y, float z,
+                        uint32_t level_vertex, uint16_t game_vertex, uint16_t *id)
+{
+    xray_squad_spawn spawn = {section, x, y, z, level_vertex, game_vertex, id};
+    return lua_cpcall(L, protected_spawn_squad, &spawn);
+}
+
 static int protected_call_global(lua_State *L)
 {
     const char *name = (const char *)lua_touserdata(L, 1);

@@ -551,7 +551,7 @@ fn main() {
         let object = out_dir.join(format!("{name}.obj"));
         compat_objects.push(object.clone());
         let language = if cpp {
-            "/TP /std:c++17 /EHs-c- /DLUABIND_NO_EXCEPTIONS /DLUABIND_BUILDING"
+            "/TP /bigobj /std:c++17 /EHs-c- /DLUABIND_NO_EXCEPTIONS /DLUABIND_BUILDING"
         } else {
             "/TC"
         };

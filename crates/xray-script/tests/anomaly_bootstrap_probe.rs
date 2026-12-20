@@ -58,21 +58,85 @@ fn inspect_stock_anomaly_bootstrap_inputs() {
     assert!(report.factory_entries.iter().any(|(_, name)| name == "wpn_pm_s"));
     assert!(report.factory_entries.iter().any(|(_, name)| name == "wpn_auto_shotgun_s"));
     assert!(report.factory_entries.iter().any(|(id, _)| id == "WP_ASHTG"));
-    assert_eq!(report.loaded_namespaces.last().unwrap(), "game_registrator");
+    for namespace in ["game_registrator", "smart_terrain", "se_stalker"] {
+        assert!(report.loaded_namespaces.iter().any(|name|name==namespace));
+    }
     assert_eq!(
         report.missing_object_factory_classes[0],
         "Cannot register class ce_smart_zone"
     );
-    assert!(report.namespace_failures.iter().any(|diagnostic| {
+    assert!(!report.namespace_failures.iter().any(|diagnostic| {
         diagnostic.starts_with("sim_squad_scripted:")
-            && diagnostic.contains("sim_squad_scripted.script:33")
+    }));
+    assert!(report.loaded_namespaces.iter().any(|name| name == "sim_squad_scripted"));
+    assert!(report.factory_entries.iter().any(|(id, name)| {
+        id == "ON_OFF_S" && name == "online_offline_group_s"
     }));
     assert!(
-        !report
+        report
             .globals_before_scripts
             .iter()
             .any(|export| { export.starts_with("cse_alife_online_offline_group:") })
     );
+    for (id, label) in [("SMRTTRRN","smart_terrain"), ("AI_STL_S","script_stalker")] {
+        assert!(report.factory_entries.iter().any(|(key,name)|key==id && name==label));
+    }
+    let squad = 248;
+    let section = "monolith_sim_squad_novice";
+    scripts
+        .create_server_object("ON_OFF_S", section, squad)
+        .expect("construct stock scripted squad through the registered factory");
+    scripts
+        .sync_server_object(squad, squad, u16::MAX, scripts.script_clsid_index("ON_OFF_S").unwrap(),
+                            section, [0.; 3], [0.; 3])
+        .unwrap();
+    scripts.set_alife_active(true);
+    scripts.execute(br#"
+        local group = alife_object(248)
+        assert(group == debug.getregistry()['xray.engine.server_objects'][248])
+        assert(alife():object(65535) == nil and alife():object(247) == nil)
+        assert(group.id == 248 and group:section_name() == 'monolith_sim_squad_novice')
+        assert(group.player_id == 'monolith', group.player_id)
+        assert(group:npc_count() == 0 and group:commander_id() == 65535)
+        assert(not group:used_ai_locations())
+        for member in group:squad_members() do error(member.id) end
+    "#, "@verify_stock_squad_factory.script").unwrap();
+    scripts.register_server_squad(squad).unwrap();
+    scripts.execute(b"assert(sim_board.get_sim_board().squads[248])", "@test_stock_sim_board.script").unwrap();
+    let mut group_state = xray_formats::spawns::AlifeOnlineOfflineGroupState {
+        alife: xray_formats::spawns::AlifeObjectState {
+            game_vertex_id: 0,
+            distance: 0.,
+            direct_control: true,
+            level_vertex_id: 0,
+            flags: 0,
+            custom_data: String::new(),
+            story_id: u32::MAX,
+            spawn_story_id: u32::MAX,
+            subclass_payload: Vec::new(),
+        },
+        member_ids: vec![402, 317],
+        trailing: Vec::new(),
+    };
+    scripts.sync_server_squad(squad, &group_state).unwrap();
+    scripts.execute(br#"
+        local group = debug.getregistry()['xray.engine.server_objects'][248]
+        assert(group:npc_count() == 2 and group:commander_id() == 317)
+        assert(group:used_ai_locations())
+        local ids = {}
+        for member in group:squad_members() do ids[#ids+1] = member.id end
+        assert(ids[1] == 317 and ids[2] == 402 and ids[3] == nil)
+    "#, "@verify_stock_squad_members.script").unwrap();
+    group_state.member_ids.clear();
+    scripts.sync_server_squad(squad, &group_state).unwrap();
+    scripts.execute(br#"
+        local group = debug.getregistry()['xray.engine.server_objects'][248]
+        assert(group:npc_count() == 0 and group:commander_id() == 65535 and not group:used_ai_locations())
+    "#, "@verify_stock_squad_members_removed.script").unwrap();
+    scripts.unregister_server_squad(squad).unwrap();
+    assert!(scripts.destroy_server_object(squad).unwrap());
+    scripts.execute(b"assert(alife_object(248) == nil and sim_board.get_sim_board().squads[248] == nil)", "@verify_stock_squad_lookup_after_release.script").unwrap();
+    scripts.set_alife_active(false);
     let destination = vfs.update_path("$game_config$", "axr_options.ltx").unwrap();
     let written = std::fs::read(&destination).expect("bootstrap persists options in the overlay");
     assert_eq!(vfs.read_bytes(path).unwrap(), written);

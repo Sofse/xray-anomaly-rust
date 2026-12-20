@@ -28,6 +28,7 @@ pub(crate) use items::{hand_grenade,throwable};
 mod npc_weapons;
 mod spatial;
 mod squads;
+pub mod cordon;
 pub use squads::SquadRegistrationError;
 pub use spatial::{RestrictionKind, SpatialZone};
 

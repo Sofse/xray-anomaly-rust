@@ -1,0 +1,409 @@
+use super::*;
+use crate::alife_manager::cordon::CordonSmart;
+use xray_vfs::VirtualFileSystem;
+
+fn sync_clock(scripts: &mut ScriptEngine, manager: &AlifeManager) -> Result<(), ScriptError> {
+    let d = manager.game_date_time();
+    scripts.execute(
+        format!(
+            "debug.getregistry()['xray.alife.clock']={{{},{},{},{},{},{},{}}}",
+            d.year, d.month, d.day, d.hour, d.minute, d.second, d.millisecond
+        )
+        .as_bytes(),
+        "@xray/clock.lua",
+    )
+}
+
+impl EngineRuntime {
+    fn bind_planning_object(&mut self, id: u16, class: &str) -> Result<(), ScriptError> {
+        let e = self
+            .alife
+            .as_ref()
+            .and_then(|m| m.entity(id))
+            .ok_or_else(|| squad_error("missing ALife object"))?;
+        let cls = if self.scripts.has_server_object(id)? {
+            self.scripts
+                .script_clsid_index(class)
+                .ok_or_else(|| squad_error(class))?
+        } else {
+            self.scripts.create_server_object(class, &e.section, id)?
+        };
+        self.scripts
+            .sync_server_object(id, id, e.parent_id, cls, &e.name, e.position, e.angle)?;
+        self.scripts.sync_server_location(
+            id,
+            e.online,
+            e.level_vertex_id,
+            e.game_vertex_id,
+            e.story_id,
+        )
+    }
+
+    /// Install the Cordon planning registry after loading the world or a save.
+    pub fn start_cordon_planning(
+        &mut self,
+        vfs: &VirtualFileSystem,
+    ) -> Result<Vec<CordonSmart>, ScriptError> {
+        let manager = self
+            .alife
+            .as_mut()
+            .ok_or_else(|| squad_error("missing ALife world"))?;
+        let smarts = manager.register_cordon_smarts(vfs).map_err(squad_error)?;
+        let graph = manager
+            .game_graph()
+            .ok_or_else(|| squad_error("missing game.graph"))?;
+        let level = graph.vertices[smarts[0].game_vertex_id as usize].level_id;
+        sync_clock(&mut self.scripts, manager)?;
+        self.scripts.bind_planning_graph(
+            graph,
+            level,
+            &manager.graph_and_quests.registries.info_portions,
+        )?;
+        self.scripts.load_anomaly_namespace("xr_effects")?;
+        self.scripts.load_anomaly_namespace("axr_companions")?;
+        let saved = manager
+            .entities
+            .keys()
+            .filter_map(|&id| {
+                let target = manager.squad_smart(id)?;
+                smarts
+                    .iter()
+                    .any(|s| s.id == target)
+                    .then_some((id, target))
+            })
+            .collect::<Vec<_>>();
+        for s in &smarts {
+            self.bind_planning_object(s.id, "SMRTTRRN")?;
+            self.scripts.register_planning_smart(s.id, &s.cfg)?;
+        }
+        for (id, target) in saved {
+            self.bind_planning_object(id, "ON_OFF_S")?;
+            let cls = self.scripts.script_clsid_index("ON_OFF_S").unwrap();
+            self.publish_script_squad(id, cls)?;
+            self.scripts.register_server_squad(id)?;
+            self.bind_squad_members(id)?;
+            let (_, vertex, _, _) = self.scripts.plan_squad(id, Some(target))?;
+            let sim = self.alife.as_ref().unwrap();
+            if sim.squad_destination(id).is_some_and(|v| v != vertex) {
+                self.cancel_cordon_task(id)?;
+                return Err(squad_error("saved task and graph route disagree"));
+            }
+            if sim.squad_destination(id).is_none() && sim.entities[&id].game_vertex_id == vertex {
+                self.scripts.execute(
+                    format!("alife():object({id}):generic_update()").as_bytes(),
+                    "@xray/resume_stay.lua",
+                )?;
+            }
+        }
+        Ok(smarts)
+    }
+
+    fn bind_squad_members(&mut self, id: u16) -> Result<(), ScriptError> {
+        let members = self
+            .script_squads
+            .get(&id)
+            .ok_or_else(|| squad_error("unregistered squad"))?
+            .members
+            .clone();
+        for member in members {
+            self.bind_planning_object(member, "AI_STL_S")?;
+            self.scripts.execute(
+                format!("debug.getregistry()['xray.alife.planning'].member({member},{id})")
+                    .as_bytes(),
+                "@xray/member.lua",
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Populate a non-Warfare stalker squad from its stock section at the smart.
+    pub fn spawn_cordon_squad(
+        &mut self,
+        section: &str,
+        origin: &CordonSmart,
+    ) -> Result<(u16, Vec<u16>), ScriptError> {
+        let settings = self
+            .inventory
+            .item_settings
+            .clone()
+            .ok_or_else(|| squad_error("missing system.ltx"))?;
+        let profiles = self.scripts.squad_profiles(section)?;
+        let id = self.spawn_scripted_squad(
+            section,
+            origin.position,
+            origin.level_vertex_id,
+            origin.game_vertex_id,
+        )?;
+        let mut members = Vec::new();
+        let populate = (|| -> Result<(), ScriptError> {
+            for profile in profiles {
+                let member = self
+                    .alife
+                    .as_mut()
+                    .unwrap()
+                    .register_cordon_stalker(&settings, &profile, origin)
+                    .map_err(squad_error)?;
+                members.push(member);
+                self.bind_planning_object(member, "AI_STL_S")?;
+                let join = format!(
+                    r#"local g,n=alife():object({id}),alife():object({member})
+                    g:register_member(n.id)
+                    debug.getregistry()['xray.alife.planning'].member(n.id,g.id)
+                    SendScriptCallback('squad_on_add_npc',g,n,n:section_name(),n.position,n.m_level_vertex_id,n.m_game_vertex_id)"#
+                );
+                self.execute_script(join.as_bytes(), "@xray/join.lua")?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = populate {
+            self.remove_scripted_squad(id)?;
+            for member in members {
+                self.scripts.destroy_server_object(member)?;
+                self.alife
+                    .as_mut()
+                    .unwrap()
+                    .remove_constructed_server_entity(member, 0)
+                    .map_err(|e| squad_error(format!("{e:?}")))?;
+            }
+            return Err(error);
+        }
+        Ok((id, members))
+    }
+
+    /// Release the board reservation and the corresponding ALife movement order.
+    pub fn cancel_cordon_task(&mut self, id: u16) -> Result<(), ScriptError> {
+        if !self.script_squads.contains_key(&id) {
+            return Err(squad_error("unknown squad"));
+        }
+        self.scripts.execute(
+            format!("debug.getregistry()['xray.alife.planning'].release(alife():object({id}))")
+                .as_bytes(),
+            "@xray/release.lua",
+        )?;
+        self.alife
+            .as_mut()
+            .ok_or_else(|| squad_error("missing ALife world"))?
+            .cancel_smart_task(id);
+        Ok(())
+    }
+
+    /// Run Anomaly's generic_update and consume the same task as the C++ group brain.
+    pub fn plan_cordon_squad(&mut self, id: u16, speed: f32) -> Result<u16, ScriptError> {
+        if !speed.is_finite() || speed <= 0. {
+            return Err(squad_error("invalid travel speed"));
+        }
+        self.refresh_script_squads();
+        self.bind_squad_members(id)?;
+        sync_clock(&mut self.scripts, self.alife.as_ref().unwrap())?;
+        let (target, gvid, lvid, reached) = match self.scripts.plan_squad(id, None) {
+            Ok(task) => task,
+            Err(error) => {
+                self.cancel_cordon_task(id)?;
+                return Err(error);
+            }
+        };
+        let manager = self.alife.as_mut().unwrap();
+        if !manager
+            .entity(target)
+            .is_some_and(|e| e.game_vertex_id == gvid && e.level_vertex_id == lvid)
+            || (!reached
+                && manager.squad_destination(id) != Some(gvid)
+                && !manager.order_squad_travel(id, gvid, speed))
+        {
+            self.cancel_cordon_task(id)?;
+            return Err(squad_error("unreachable Lua task"));
+        }
+        if reached {
+            manager.cancel_smart_task(id);
+        }
+        for &member in &self.script_squads[&id].members {
+            manager.set_member_smart(member, target, reached);
+        }
+        Ok(target)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        EngineConfig,
+        world_loader::{LevelLoadConfig, WorldLoader},
+    };
+    use xray_formats::vfs_bridge::load_ltx_tree_from_vfs;
+    fn runtime(vfs: Arc<VirtualFileSystem>, save: Option<&[u8]>) -> EngineRuntime {
+        let mut config = EngineConfig::default();
+        config.window.visible = false;
+        let mut rt = EngineRuntime::new(config, false).unwrap();
+        rt.scripts.attach_vfs(vfs.clone());
+        rt.scripts.bootstrap_anomaly("-fsltx stock").unwrap();
+        rt.scripts.set_alife_active(true);
+        rt.inventory.item_settings = Some(Arc::new(
+            load_ltx_tree_from_vfs(&vfs, "configs/system.ltx", &[]).unwrap(),
+        ));
+        let level = LevelLoadConfig {
+            resolve_visual_meshes: false,
+            resolve_textures: false,
+            load_weather: false,
+            ..Default::default()
+        };
+        rt.world = Some(WorldLoader::load_from_vfs(&vfs, &level).unwrap());
+        let mut sim = if let Some(bytes) = save {
+            let mut sim = AlifeManager::from_scop_bytes(bytes).unwrap();
+            sim.restore_game_graph(&vfs);
+            sim
+        } else {
+            let mut sim = AlifeManager::load_new_game_spawn_context(&vfs, "all").unwrap();
+            sim.instantiate_new_game_actor_from_archive(
+                *b"S_ACTOR ",
+                rt.scripts.script_clsid_index("S_ACTOR").unwrap(),
+            )
+            .unwrap();
+            sim.finalize_new_game_registration();
+            sim
+        };
+        sim.set_spatial_level(&level.level_dir, true);
+        rt.alife = Some(sim);
+        rt
+    }
+    fn spawn(rt: &mut EngineRuntime, origin: &CordonSmart) -> (u16, Vec<u16>) {
+        rt.spawn_cordon_squad("stalker_sim_squad_novice", origin)
+            .unwrap()
+    }
+    #[test]
+    #[ignore = "requires original Anomaly archives in XRAY_ANOMALY_ROOT"]
+    fn stock_lua_cordon_planning() {
+        let (_overlay, vfs) =
+            stock_overlay::StockOverlay::mount(std::env::var_os("XRAY_ANOMALY_ROOT").unwrap())
+                .unwrap();
+        let vfs = Arc::new(vfs);
+        let mut rt = runtime(vfs.clone(), None);
+        let world = rt.world.as_ref().unwrap();
+        assert!(world.level_spawn.is_some() && world.level_ai.is_some());
+        let smarts = rt.start_cordon_planning(&vfs).unwrap();
+        assert_eq!(smarts.len(), 21);
+        let origin = smarts
+            .iter()
+            .find(|s| s.name == "esc_smart_terrain_2_12")
+            .unwrap();
+        rt.execute_script(b"math.randomseed(152)", "@seed.script")
+            .unwrap();
+        let (id, members) = spawn(&mut rt, origin);
+        let member = members[0];
+        eprintln!("Initial squad contains {} members", members.len());
+        // The origin is itself eligible. Exercise the stock lock so that the
+        // travel test must traverse game graph edges, regardless of RNG.
+        rt.execute_script(
+            format!("SIMBOARD.smarts[{}].smrt.locked=true", origin.id).as_bytes(),
+            "@lock_origin.script",
+        )
+        .unwrap();
+        let target = rt.plan_cordon_squad(id, 2.).unwrap();
+        let smart = smarts.iter().find(|s| s.id == target).unwrap();
+        assert_ne!(smart.game_vertex_id, origin.game_vertex_id);
+        eprintln!("Lua selected {} at {}", smart.name, smart.game_vertex_id);
+        assert_eq!(
+            rt.alife.as_ref().unwrap().squad_destination(id),
+            Some(smart.game_vertex_id)
+        );
+
+        let sim = rt.alife.as_mut().unwrap();
+        assert_eq!(sim.squad_smart(id), Some(target));
+        let far = smarts
+            .iter()
+            .max_by_key(|s| {
+                let d = |other: &CordonSmart| {
+                    s.position
+                        .iter()
+                        .zip(other.position)
+                        .map(|(x, y)| (x - y).powi(2))
+                        .sum::<f32>() as u32
+                };
+                d(origin).min(d(smart))
+            })
+            .unwrap();
+        sim.move_actor_graph_vertex(far.game_vertex_id, far.level_vertex_id);
+        sim.set_host_camera_transform(far.position, 0., 0., [0.; 3]);
+        sim.step(0.5);
+        assert!(!sim.entities[&id].online);
+        let halfway = sim.entities[&id].position;
+        assert_ne!(halfway, origin.position);
+        let bytes = sim.export_to_scop(None).to_anomaly_scop_bytes().unwrap();
+        drop(rt);
+        let mut rt = runtime(vfs.clone(), Some(&bytes));
+        assert_eq!(rt.start_cordon_planning(&vfs).unwrap(), smarts);
+        rt.execute_script(format!("local e=SIMBOARD.smarts[{target}]; assert(e.population==1 and e.squads[{id}]); assert(alife_object({id}).assigned_target_id=={target})").as_bytes(),"@saved_task.script").unwrap();
+        let sim = rt.alife.as_mut().unwrap();
+        assert_eq!(sim.squad_smart(id), Some(target));
+        assert_eq!(sim.squad_destination(id), Some(smart.game_vertex_id));
+        assert_eq!(sim.entities[&id].position, halfway);
+        sim.step(2000.);
+        assert_eq!(sim.squad_destination(id), None);
+        assert_eq!(sim.entities[&member].game_vertex_id, smart.game_vertex_id);
+        assert_eq!(
+            sim.entities[&id].position,
+            sim.game_graph().unwrap().vertices[smart.game_vertex_id as usize].local_point
+        );
+        sim.move_actor_graph_vertex(smart.game_vertex_id, smart.level_vertex_id);
+        sim.set_host_camera_transform(smart.position, 0., 0., [0.; 3]);
+        sim.step(0.1);
+        assert!(sim.entities[&member].online && sim.entities[&id].online);
+        assert_eq!(rt.plan_cordon_squad(id, 2.).unwrap(), target);
+        rt.execute_script(format!("assert(alife_object({id}).current_action==1); SIMBOARD.smarts[{target}].smrt.locked=true").as_bytes(),"@change_task.script").unwrap();
+        rt.cancel_cordon_task(id).unwrap();
+        assert_eq!(rt.alife.as_ref().unwrap().squad_smart(id), None);
+        let next = rt.plan_cordon_squad(id, 2.).unwrap();
+        assert_ne!(target, next);
+        eprintln!(
+            "Lua reassigned to {}",
+            smarts.iter().find(|s| s.id == next).unwrap().name
+        );
+        rt.execute_script(format!("assert(SIMBOARD.smarts[{target}].population==0); assert(SIMBOARD.smarts[{next}].population==1)").as_bytes(),"@change_occupancy.script").unwrap();
+        let mut counts = BTreeMap::from([(next, 1)]);
+        let mut others = Vec::new();
+        // Keep real reservations until one stock terrain is full.
+        let full = loop {
+            let (other, _) = spawn(&mut rt, origin);
+            others.push(other);
+            let current = rt.plan_cordon_squad(other, 2.).unwrap();
+            let count = counts.entry(current).or_insert(0);
+            *count += 1;
+            let terrain = smarts.iter().find(|s| s.id == current).unwrap();
+            assert!(*count <= terrain.max_population);
+            if *count == terrain.max_population {
+                break terrain;
+            }
+        };
+        eprintln!("Full {} with {} squads", full.name, full.max_population);
+        let (other, _) = spawn(&mut rt, origin);
+        rt.execute_script(format!("local s=SIMBOARD.smarts[{}]; assert(s.population==s.smrt.max_population); assert(not s.smrt:target_precondition(alife_object({other})))",full.id).as_bytes(),"@capacity.script").unwrap();
+        assert_ne!(rt.plan_cordon_squad(other, 2.).unwrap(), full.id);
+        others.push(other);
+        for other in others {
+            rt.remove_scripted_squad(other).unwrap();
+        }
+        rt.execute_script(
+            format!("assert(SIMBOARD.smarts[{next}].population==1)").as_bytes(),
+            "@remaining.script",
+        )
+        .unwrap();
+        for (index, mid) in members.iter().enumerate() {
+            rt.alife.as_mut().unwrap().remove_entity(*mid).unwrap();
+            if index + 1 < members.len() {
+                rt.execute_script(
+                    format!("assert(SIMBOARD.smarts[{next}].population==1)").as_bytes(),
+                    "@survivors.script",
+                )
+                .unwrap();
+            }
+        }
+        rt.execute_script(format!("for _,e in pairs(SIMBOARD.smarts) do assert(e.population==0) end; assert(SIMBOARD.smarts[{next}].population==0); assert(alife_object({id}):npc_count()==0)").as_bytes(),"@release.script").unwrap();
+        rt.remove_scripted_squad(id).unwrap();
+        rt.retire_script_squads();
+        rt.execute_script(
+            b"assert(next(SIMBOARD.smarts)==nil and simulation_objects.object_registry_size==0)",
+            "@verify_close.script",
+        )
+        .unwrap();
+    }
+}

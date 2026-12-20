@@ -2,7 +2,7 @@
 
 [English README](README.md) · [Journal des changements](CHANGELOG.md)
 
-L’API Rust d’ALife permet de créer une escouade, d’y inscrire des membres vivants et de fixer une destination avec `order_squad_travel`. En ligne, le groupe suit son chef. Hors ligne, il se déplace entre les sommets d’un même niveau de `game.graph`. La sauvegarde conserve sa position, sa destination et sa vitesse. La commande `cargo test --manifest-path crates/Cargo.toml -p xray-engine --test world_alife_integration squad_lifecycle` reproduit le scénario synthétique à deux membres. Le choix automatique des tâches par les scripts Anomaly reste à intégrer.
+L’API Rust d’ALife permet de créer une escouade, d’y inscrire des membres vivants et de fixer une destination avec `order_squad_travel`. En ligne, le groupe suit son chef. Hors ligne, il se déplace entre les sommets d’un même niveau de `game.graph`. La sauvegarde conserve sa position, sa destination et sa vitesse. La commande `cargo test --manifest-path crates/Cargo.toml -p xray-engine --test world_alife_integration squad_lifecycle` reproduit le scénario synthétique à deux membres. Le [scénario ALife du Cordon](docs/RAPPORT_ALIFE_LUA_TASKS.md) utilise les scripts Lua d’Anomaly pour choisir parmi 21 Smart Terrains et restaure la réservation après redémarrage du moteur.
 
 Portage expérimental du moteur X-Ray Monolith pour Windows, avec DirectX 12, audio spatial WASAPI et lecture des archives Anomaly par VFS. Le parcours solo vise une installation locale d’Anomaly 1.5.2, qui fournit les scripts et ressources du jeu.
 

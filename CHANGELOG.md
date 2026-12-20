@@ -4,6 +4,8 @@
 
 ### Added
 
+- Cordon squad tasks through the original Anomaly Lua factory, simulation board and Smart Terrain conditions. The engine can reserve a target, follow a game graph route, restore it in a fresh session and release capacity on reassignment or loss of the last member.
+
 - ALife squad registration, commander tracking, distance-based switching and same-level offline travel. The optional `SQD1` save chunk retains online state and travel orders across Rust restarts.
 
 - Windows MSVC `xray-script` crate integrating bundled LuaJIT 2.0.4, Luabind and selected Lua extensions with VFS-backed namespaces, UI bindings and INI persistence.

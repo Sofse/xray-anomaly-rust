@@ -3,7 +3,9 @@
 //! The bundled C++ engine also exposes a large luabind surface and Lua extensions. This crate
 //! deliberately exposes only verified host functions and does not claim Anomaly script parity.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -79,6 +81,10 @@ unsafe extern "C" {
         source: *const c_char,
         source_len: usize,
         name: *const c_char,
+    ) -> c_int;
+    fn xray_lua_spawn_squad(
+        state: *mut LuaState, section: *const c_char, x: f32, y: f32, z: f32,
+        level_vertex: u32, game_vertex: u16, id: *mut u16,
     ) -> c_int;
     fn xray_lua_call_global(state: *mut LuaState, name: *const c_char) -> c_int;
 }
@@ -192,6 +198,32 @@ struct ScriptFactoryClass {
     creator_refs: [c_int; 2],
 }
 
+/// Host-side ALife operations available during a synchronous world script call.
+pub trait SquadHost {
+    fn create_squad(
+        &mut self,
+        section: &str,
+        position: [f32; 3],
+        level_vertex: u32,
+        game_vertex: u16,
+    ) -> Result<u16, String>;
+
+    fn finish_squad(&mut self, id: u16, registered: bool);
+
+    fn change_squad_member(
+        &mut self, group: u16, member: u16, register: bool,
+    ) -> Result<ScriptSquadLocation, String>;
+}
+
+/// Location of the authoritative CSE after a membership change.
+#[repr(C)]
+pub struct ScriptSquadLocation {
+    pub position: [f32; 3],
+    pub level_vertex: u32,
+    pub game_vertex: u16,
+    pub online: u8,
+}
+
 #[derive(Default)]
 struct HostState {
     vfs: Option<Arc<VirtualFileSystem>>,
@@ -209,6 +241,7 @@ struct HostState {
     frame: u32,
     level_present: bool,
     alife_active: bool,
+    squad_host: Option<Rc<RefCell<dyn SquadHost>>>,
     music_volume: f32,
     keys: keybindings::KeyBindings,
     main_menu: Weak<MainMenuService>,
@@ -586,6 +619,7 @@ impl ScriptEngine {
             "@xray/time.lua",
         )?;
         self.execute(include_bytes!("ui.lua"), "@xray/ui.lua")?;
+        self.execute(include_bytes!("alife_squads.lua"), "@xray/alife_squads.lua")?;
         let mut object_factory_proxy = std::ptr::null_mut();
         {
             let _api_guard = lock_luajit();
@@ -673,6 +707,21 @@ impl ScriptEngine {
                         .push(format!("registrator missing {registrator}"));
                 }
                 Err(e) => return Err(e),
+            }
+        }
+        // A missing client class stops the paired registration before its server
+        // creator is resolved. Register the server side via the stock registrar.
+        if self.has_factory_class("ON_OFF_S") {
+            for (id, creator, label) in [
+                ("SMRTTRRN", "smart_terrain.se_smart_terrain", "smart_terrain"),
+                ("AI_STL_S", "se_stalker.se_stalker", "script_stalker"),
+            ] {
+                if !self.has_factory_class(id) {
+                    self.execute(
+                        format!("class_registrator.s_register(get_object_factory(),'{creator}','{id}','{label}')").as_bytes(),
+                        "@xray/registration.lua",
+                    )?;
+                }
             }
         }
         let factory_entries = self.register_script_object_factory()?;
@@ -924,6 +973,66 @@ impl ScriptEngine {
             position[0], position[1], position[2], angle[0], angle[1], angle[2]
         );
         self.execute(source.as_bytes(), "@xray/sync_server_object.lua")
+    }
+
+    /// Publish the member IDs from the authoritative ALife group state to Lua.
+    pub fn sync_server_squad(
+        &mut self,
+        key: u16,
+        state: &xray_formats::spawns::AlifeOnlineOfflineGroupState,
+    ) -> Result<(), ScriptError> {
+        use std::fmt::Write as _;
+
+        let mut source = format!(
+            r#"local servers = debug.getregistry()['xray.engine.server_objects']
+               local group = assert(servers and servers[{key}], 'server squad not registered: {key}')
+               group:_replace_members({{"#
+        );
+        for member in &state.member_ids {
+            write!(source, "{member},").expect("writing to a String");
+        }
+        source.push_str("})");
+        self.execute(source.as_bytes(), "@xray/sync_server_squad.lua")
+    }
+
+    /// Run the stock registration and spawn hooks on a retained squad.
+    pub fn register_server_squad(&mut self, key: u16) -> Result<(), ScriptError> {
+        let source = format!(
+            r#"local objects = debug.getregistry()['xray.engine.server_objects']
+               local group = assert(objects and objects[{key}], 'server squad not registered')
+               group:on_before_register()
+               local ok, err = pcall(function() group:on_register(); group:on_spawn() end)
+               if not ok then
+                   pcall(function() group:on_unregister() end)
+                   error(err, 0)
+               end"#
+        );
+        self.execute(source.as_bytes(), "@xray/register_server_squad.lua")
+    }
+
+    pub fn unregister_server_squad(&mut self, key: u16) -> Result<(), ScriptError> {
+        let source = format!(
+            r#"local objects = debug.getregistry()['xray.engine.server_objects']
+               local group = assert(objects and objects[{key}], 'server squad not registered')
+               group:on_unregister()"#
+        );
+        self.execute(source.as_bytes(), "@xray/unregister_server_squad.lua")
+    }
+
+    pub fn sync_server_location(
+        &mut self,
+        key: u16,
+        online: bool,
+        level_vertex_id: u32,
+        game_vertex_id: u16,
+        story_id: u32,
+    ) -> Result<(), ScriptError> {
+        let source = format!(
+            r#"local objects = debug.getregistry()['xray.engine.server_objects']
+               local object = assert(objects and objects[{key}], 'server object not registered')
+               object:_set_location({online}, {level_vertex_id}, {game_vertex_id}, {story_id})"#
+        );
+        self.execute(source.as_bytes(), "@xray/sync_server_location.lua")
     }
 
     /// Re-key a retained server object after its final server ID is assigned (e.g. sentinel -> 0).
@@ -1243,6 +1352,42 @@ impl ScriptEngine {
     /// State of Anomaly's `r__clear_models_on_unload` renderer console flag.
     pub fn clear_models_on_unload(&self) -> bool {
         self.host.clear_models_on_unload
+    }
+
+    /// Supply the world registry for one synchronous Lua operation.
+    pub fn with_squad_host<T>(
+        &mut self,
+        host: Rc<RefCell<dyn SquadHost>>,
+        operation: impl FnOnce(&mut Self) -> T,
+    ) -> std::thread::Result<T> {
+        assert!(self.host.squad_host.is_none());
+        self.host.squad_host = Some(host);
+        let result = catch_unwind(AssertUnwindSafe(|| operation(self)));
+        self.host.squad_host = None;
+        result
+    }
+
+    /// Create a world squad through the same factory and lifecycle as Lua's alife():create.
+    pub fn spawn_world_squad(
+        &mut self,
+        section: &str,
+        position: [f32; 3],
+        level_vertex: u32,
+        game_vertex: u16,
+    ) -> Result<u16, ScriptError> {
+        const SOURCE: &str = "CALifeSimulator::create";
+        let section = CString::new(section).map_err(|_| ScriptError {
+            source: SOURCE.into(),
+            message: "section contains a NUL byte".into(),
+        })?;
+        let _guard = lock_luajit();
+        let [x, y, z] = position;
+        let mut id = u16::MAX;
+        let status = unsafe {
+            xray_lua_spawn_squad(self.state.as_ptr(), section.as_ptr(), x, y, z, level_vertex, game_vertex, &mut id)
+        };
+        self.finish_call(SOURCE, status)?;
+        Ok(id)
     }
 
     /// Execute source bytes in the persistent global Lua environment.
@@ -1606,6 +1751,82 @@ unsafe extern "C" fn xray_rust_alife_active(userdata: *mut c_void) -> c_int {
     .unwrap_or(0)
 }
 
+#[repr(C)]
+struct ScriptSquadRegistration {
+    id: u16,
+    creator: c_int,
+    script_clsid: c_int,
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn xray_rust_create_script_squad(
+    userdata: *mut c_void,
+    section: *const c_char,
+    x: f32,
+    y: f32,
+    z: f32,
+    level_vertex: u32,
+    game_vertex: u16,
+    output: *mut ScriptSquadRegistration,
+) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(host) = host_from_userdata(userdata) else { return 0 };
+        let Some(section) = (unsafe { c_string(section) }) else { return 0 };
+        let (Some(world), Some(output)) = (&host.squad_host, unsafe { output.as_mut() }) else {
+            return 0;
+        };
+        let Some(factory) = host.script_factory_classes.iter().find(|class| class.clsid == "ON_OFF_S") else {
+            return 0;
+        };
+        let script_clsid = object_factory_script_clsid(host, "ON_OFF_S");
+        match world.borrow_mut().create_squad(section, [x, y, z], level_vertex, game_vertex) {
+            Ok(id) => {
+                *output = ScriptSquadRegistration { id, creator: factory.creator_refs[1], script_clsid };
+                1
+            }
+            Err(error) => {
+                host.logs.push(format!("alife():create({section}): {error}"));
+                0
+            }
+        }
+    })).unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn xray_rust_finish_script_squad(userdata: *mut c_void, id: u16, registered: c_int) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if let Some(world) = host_from_userdata(userdata).and_then(|host| host.squad_host.as_ref()) {
+            world.borrow_mut().finish_squad(id, registered != 0);
+        }
+    }));
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn xray_rust_change_script_squad_member(
+    userdata: *mut c_void,
+    group: u16,
+    member: u16,
+    register: c_int,
+    output: *mut ScriptSquadLocation,
+) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(host) = host_from_userdata(userdata) else { return 0 };
+        let (Some(world), Some(output)) = (&host.squad_host, unsafe { output.as_mut() }) else {
+            return 0;
+        };
+        match world.borrow_mut().change_squad_member(group, member, register != 0) {
+            Ok(location) => {
+                *output = location;
+                1
+            }
+            Err(error) => {
+                host.logs.push(format!("squad {group}, member {member}: {error}"));
+                0
+            }
+        }
+    })).unwrap_or(0)
+}
+
 #[unsafe(no_mangle)]
 unsafe extern "C" fn xray_rust_device_set_paused(userdata: *mut c_void, paused: c_int) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
@@ -1885,6 +2106,7 @@ unsafe extern "C" fn xray_rust_load_script(
 
 mod ini;
 mod key_catalog;
+mod planning;
 mod keybindings;
 mod ui_draw;
 mod xml;

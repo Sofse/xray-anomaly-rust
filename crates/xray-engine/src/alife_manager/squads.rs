@@ -102,6 +102,7 @@ impl AlifeManager {
             });
         }
         let first = group.member_ids.is_empty();
+        let assigned = self.squad_smart(group_id);
         if !self.entity_on_active_level(member)
             || (!first
                 && (!self.entities[&group_id].online
@@ -146,6 +147,9 @@ impl AlifeManager {
             level.remove(&member_id);
         }
         self.scheduled_objects.remove(&member_id);
+        if let Some(target) = assigned {
+            self.set_member_smart(member_id, target, false);
+        }
         Ok(())
     }
 
@@ -204,6 +208,7 @@ impl AlifeManager {
     }
 
     pub(super) fn restore_independent_squad_member(&mut self, id: u16) {
+        self.set_member_smart(id, INVALID_OBJECT_ID, false);
         let Some(member) = self.entities.get(&id) else {
             return;
         };
@@ -517,6 +522,41 @@ impl AlifeManager {
             }
             source.sync_state_payload();
             self.index_squad(id);
+        }
+    }
+}
+
+impl AlifeManager {
+    pub fn squad_smart(&self, id: u16) -> Option<u16> {
+        let members = &Self::squad_state(self.entity(id)?)?.member_ids;
+        let member = self.entity(*members.first()?)?;
+        let ScopAlifePayload::Stalker(s) = &member.source_scop.as_ref()?.payload else {
+            return None;
+        };
+        let target = s.human.monster.smart_terrain_id;
+        (target != INVALID_OBJECT_ID).then_some(target)
+    }
+    pub(crate) fn set_member_smart(&mut self, member: u16, target: u16, reached: bool) {
+        if let Some(packet) = self
+            .entities
+            .get_mut(&member)
+            .and_then(|e| e.source_scop.as_mut())
+            && let ScopAlifePayload::Stalker(s) = &mut packet.payload
+        {
+            s.human.monster.smart_terrain_id = target;
+            s.human.monster.task_reached = reached;
+            packet.sync_state_payload();
+        }
+    }
+
+    pub(crate) fn cancel_smart_task(&mut self, id: u16) {
+        if let Some(slot) = self.squad_sim.groups.get_mut(&id) {
+            *slot = None;
+        }
+        if let Some(group) = self.entity(id).and_then(Self::squad_state) {
+            for member in group.member_ids.clone() {
+                self.set_member_smart(member, INVALID_OBJECT_ID, false);
+            }
         }
     }
 }

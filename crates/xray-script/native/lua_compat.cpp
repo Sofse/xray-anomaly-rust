@@ -7,7 +7,11 @@
 #include <luabind/out_value_policy.hpp>
 #include <luabind/raw_policy.hpp>
 #include <luabind/return_reference_to_policy.hpp>
+#include <algorithm>
+#include <array>
 #include <cstdlib>
+#include <ctime>
+#include <vector>
 #include <set>
 #include <string>
 #include <cstring>
@@ -19,6 +23,19 @@ extern "C" {
 #include "lfs.h"
 #include "lmarshal.h"
 }
+
+struct ScriptSquadRegistration {
+    uint16_t id;
+    int creator;
+    int script_clsid;
+};
+
+struct ScriptSquadLocation {
+    float position[3];
+    uint32_t level_vertex;
+    uint16_t game_vertex;
+    uint8_t online;
+};
 
 extern "C" {
 void *xray_rust_xml_open(void *, const char *, const char *);
@@ -32,6 +49,9 @@ void xray_rust_device_set_paused(void *, int);
 uint32_t xray_rust_time_global(void *);
 int xray_rust_level_present(void *);
 int xray_rust_alife_active(void *);
+int xray_rust_create_script_squad(void *, const char *, float, float, float, uint32_t, uint16_t, ScriptSquadRegistration *);
+void xray_rust_finish_script_squad(void *, uint16_t, int);
+int xray_rust_change_script_squad_member(void *, uint16_t, uint16_t, int, ScriptSquadLocation *);
 int xray_rust_dik_to_bind(void *, int);
 int xray_rust_bind_to_dik(void *, int, int);
 int xray_rust_main_menu_available(void *);
@@ -808,18 +828,72 @@ struct ScriptDevice {
     unsigned global() const { return xray_rust_time_global(host); }
 };
 
+void push_retained_server_object(lua_State *L, int id) {
+    lua_getfield(L, LUA_REGISTRYINDEX, "xray.engine.server_objects");
+    if (id >= 0 && id < 0xffff && lua_istable(L, -1))
+        lua_rawgeti(L, -1, id);
+    else
+        lua_pushnil(L);
+    lua_remove(L, -2);
+}
+
 struct ScriptAlifeSimulator {
     void *host;
-    static int object(lua_State *L, ScriptAlifeSimulator *, int id) {
-        lua_getfield(L, LUA_REGISTRYINDEX, "xray.engine.server_objects");
-        if (!lua_istable(L, -1)) {
+    static luabind::object object(lua_State *L, ScriptAlifeSimulator *, int id) {
+        push_retained_server_object(L, id);
+        luabind::object result(L);
+        result.set();
+        return result;
+    }
+    static luabind::object create(lua_State *L, ScriptAlifeSimulator *, const char *section,
+                                   const XrayScriptVector &position, uint32_t node, uint16_t graph) {
+        lua_getfield(L, LUA_REGISTRYINDEX, "xray.engine.create_squad");
+        lua_pushstring(L, section);
+        lua_pushnumber(L, position.x);
+        lua_pushnumber(L, position.y);
+        lua_pushnumber(L, position.z);
+        lua_pushnumber(L, node);
+        lua_pushinteger(L, graph);
+        if (lua_pcall(L, 6, 1, 0) != 0)
+            lua_error(L);
+        luabind::object result(L);
+        result.set();
+        return result;
+    }
+
+    static luabind::object create_with_parent(lua_State *L, ScriptAlifeSimulator *self, const char *section,
+                                              const XrayScriptVector &position, uint32_t node, uint16_t graph,
+                                              uint16_t parent) {
+        if (parent == 0xffff)
+            return create(L, self, section, position, node, graph);
+        // Squad entities are world objects and cannot attach to an inventory owner.
+        lua_pushnil(L);
+        luabind::object result(L);
+        result.set();
+        return result;
+    }
+
+    static luabind::object create_with_registration(lua_State *L, ScriptAlifeSimulator *self, const char *section,
+                                                    const XrayScriptVector &position, uint32_t node, uint16_t graph,
+                                                    uint16_t parent, bool) {
+        // The native overload registers a spawn without a parent even when reg is false.
+        return create_with_parent(L, self, section, position, node, graph, parent);
+    }
+
+    static bool has_info(lua_State *L, ScriptAlifeSimulator *, int id, const char *name) {
+        lua_getfield(L, LUA_REGISTRYINDEX, "xray.alife.info");
+        bool found = false;
+        if (lua_istable(L, -1)) {
+            lua_rawgeti(L, -1, id);
+            if (lua_istable(L, -1)) {
+                lua_getfield(L, -1, name);
+                found = lua_toboolean(L, -1) != 0;
+                lua_pop(L, 1);
+            }
             lua_pop(L, 1);
-            lua_pushnil(L);
-            return 1;
         }
-        lua_rawgeti(L, -1, id);
-        lua_remove(L, -2);
-        return 1;
+        lua_pop(L, 1);
+        return found;
     }
     static bool valid_id(ScriptAlifeSimulator *, int id) {
         return id >= 0 && id < 65535;
@@ -925,6 +999,10 @@ int register_ui(lua_State *L)
             .def("time_continual", &ScriptDevice::continual),
         class_<ScriptAlifeSimulator>("CALifeSimulator")
             .def("object", &ScriptAlifeSimulator::object, raw<1>())
+            .def("create", &ScriptAlifeSimulator::create, raw<1>())
+            .def("create", &ScriptAlifeSimulator::create_with_parent, raw<1>())
+            .def("create", &ScriptAlifeSimulator::create_with_registration, raw<1>())
+            .def("has_info", &ScriptAlifeSimulator::has_info, raw<1>())
             .def("valid_id", &ScriptAlifeSimulator::valid_id),
         class_<Window>("CUIWindow")
             .def(constructor<>())
@@ -1078,6 +1156,34 @@ int register_ui(lua_State *L)
         return 1;
     }, 1);
     lua_setglobal(L, "device");
+    lua_newtable(L);
+    lua_pushlightuserdata(L, device.host);
+    lua_pushcclosure(L, [](lua_State *state) {
+        ScriptSquadRegistration result{};
+        const char *section = luaL_checkstring(state, 1);
+        const float x = static_cast<float>(luaL_checknumber(state, 2));
+        const float y = static_cast<float>(luaL_checknumber(state, 3));
+        const float z = static_cast<float>(luaL_checknumber(state, 4));
+        const uint32_t node = static_cast<uint32_t>(luaL_checknumber(state, 5));
+        const uint16_t graph = static_cast<uint16_t>(luaL_checkinteger(state, 6));
+        if (!xray_rust_create_script_squad(lua_touserdata(state, lua_upvalueindex(1)),
+                                           section, x, y, z, node, graph, &result))
+            return 0;
+        lua_pushinteger(state, result.id);
+        lua_pushinteger(state, result.creator);
+        lua_pushinteger(state, result.script_clsid);
+        return 3;
+    }, 1);
+    lua_setfield(L, -2, "create");
+    lua_pushlightuserdata(L, device.host);
+    lua_pushcclosure(L, [](lua_State *state) {
+        const auto id = luaL_checkinteger(state, 1);
+        if (id >= 0 && id < 0xffff)
+            xray_rust_finish_script_squad(lua_touserdata(state, lua_upvalueindex(1)), static_cast<uint16_t>(id), lua_toboolean(state, 2));
+        return 0;
+    }, 1);
+    lua_setfield(L, -2, "finish");
+    lua_setfield(L, LUA_REGISTRYINDEX, "xray.engine.squad_host");
     lua_pushlightuserdata(L, device.host);
     luabind::object alife_proxy(L, ScriptAlifeSimulator{device.host});
     alife_proxy.pushvalue();
@@ -1318,7 +1424,19 @@ struct CseAbstract : CPureServerObject {
 
     luabind::object m_spawn_ini;
     void set_spawn_ini(const luabind::object &ini) { m_spawn_ini = ini; }
-    luabind::object spawn_ini() const { return m_spawn_ini; }
+    static luabind::object spawn_ini(lua_State *L, CseAbstract *self) {
+        if (!self->m_spawn_ini.is_valid()) {
+            lua_getglobal(L, "ini_file");
+            lua_newtable(L);
+            lua_pushliteral(L, "");
+            lua_setfield(L, -2, "custom_data");
+            lua_call(L, 1, 1);
+            luabind::object ini(L);
+            ini.set();
+            self->m_spawn_ini = ini;
+        }
+        return self->m_spawn_ini;
+    }
 
     explicit CseAbstract(const char *section) {
         copy_cstr(m_section, sizeof(m_section), section);
@@ -1412,6 +1530,133 @@ struct CseAlifeDynamicObject : CseAlifeObject {
     virtual void switch_offline() { m_bOnline = false; }
 };
 
+struct CseSmartZone : CseAlifeDynamicObject {
+    using CseAlifeDynamicObject::CseAlifeDynamicObject;
+};
+
+struct ScriptSchedulableObject {
+    virtual ~ScriptSchedulableObject() = default;
+};
+
+struct CseAlifeSchedulable : ScriptSchedulableObject {};
+
+struct CseAlifeOnlineOfflineGroup : CseAlifeDynamicObject, CseAlifeSchedulable {
+    using TerrainMask = std::array<uint8_t, 4>;
+    std::set<uint16_t> members;
+    std::vector<TerrainMask> terrain;
+
+    explicit CseAlifeOnlineOfflineGroup(const char *section) : CseAlifeDynamicObject(section) {
+        m_bUseAiLocations = false;
+    }
+
+    uint16_t commander_id() const { return members.empty() ? 0xffff : *members.begin(); }
+    unsigned int npc_count() const { return static_cast<unsigned int>(members.size()); }
+
+    void replace_members(const luabind::object &ids) {
+        std::set<uint16_t> incoming;
+        lua_State *L = ids.lua_state();
+        ids.pushvalue();
+        if (!lua_istable(L, -1)) {
+            lua_pop(L, 1);
+            return;
+        }
+        const size_t count = lua_objlen(L, -1);
+        for (size_t i = 1; i <= count; ++i) {
+            lua_rawgeti(L, -1, static_cast<int>(i));
+            const int id = lua_tointeger(L, -1);
+            if (!lua_isnumber(L, -1) || id < 0 || id >= 0xffff) {
+                lua_pop(L, 2);
+                return;
+            }
+            incoming.insert(static_cast<uint16_t>(id));
+            lua_pop(L, 1);
+        }
+        lua_pop(L, 1);
+        members.swap(incoming);
+        m_bUseAiLocations = !members.empty();
+    }
+
+    static int next_member(lua_State *L) {
+        const int index = lua_tointeger(L, lua_upvalueindex(2)) + 1;
+        lua_pushinteger(L, index);
+        lua_replace(L, lua_upvalueindex(2));
+        lua_rawgeti(L, lua_upvalueindex(1), index);
+        if (lua_isnil(L, -1))
+            return 0;
+        const int id = lua_tointeger(L, -1);
+        lua_newtable(L);
+        lua_pushinteger(L, id);
+        lua_setfield(L, -2, "id");
+        push_retained_server_object(L, id);
+        lua_setfield(L, -2, "object");
+        return 1;
+    }
+
+    static luabind::object squad_members(lua_State *L, const CseAlifeOnlineOfflineGroup *self) {
+        lua_createtable(L, static_cast<int>(self->members.size()), 0);
+        int index = 1;
+        for (const uint16_t id : self->members) {
+            lua_pushinteger(L, id);
+            lua_rawseti(L, -2, index++);
+        }
+        lua_pushinteger(L, 0);
+        lua_pushcclosure(L, next_member, 2);
+        luabind::object iterator(L);
+        iterator.set();
+        return iterator;
+    }
+
+    static void change_member(lua_State *L, CseAlifeOnlineOfflineGroup *self, uint16_t member, bool attach) {
+        lua_pushlightuserdata(L, &luabind_host_registry_key);
+        lua_rawget(L, LUA_REGISTRYINDEX);
+        void *host = lua_touserdata(L, -1);
+        lua_pop(L, 1);
+        ScriptSquadLocation location{};
+        if (!xray_rust_change_script_squad_member(host, self->m_id, member, attach, &location)) {
+            luaL_error(L, "ALife could not %s member %d %s squad %d",
+                       attach ? "register" : "unregister", member, attach ? "in" : "from", self->m_id);
+            return;
+        }
+        if (attach)
+            self->members.insert(member);
+        else
+            self->members.erase(member);
+        self->m_position.set(location.position[0], location.position[1], location.position[2]);
+        self->m_bUseAiLocations = !self->members.empty();
+        self->set_location(location.online != 0, location.level_vertex, location.game_vertex, self->m_story_id);
+    }
+
+    static void register_member(lua_State *L, CseAlifeOnlineOfflineGroup *self, uint16_t member) {
+        change_member(L, self, member, true);
+    }
+
+    static void unregister_member(lua_State *L, CseAlifeOnlineOfflineGroup *self, uint16_t member) {
+        change_member(L, self, member, false);
+    }
+
+    void add_location_type(const char *line) {
+        // setup_location_types_line groups comma-separated location IDs in sets of four.
+        TerrainMask mask;
+        size_t used = 0;
+        const size_t before = terrain.size();
+        for (const char *entry = line; entry && *entry; ) {
+            mask[used++] = static_cast<uint8_t>(std::strtol(entry, nullptr, 10));
+            if (used == mask.size()) {
+                terrain.push_back(mask);
+                used = 0;
+            }
+            const char *separator = std::strchr(entry, ',');
+            entry = separator ? separator + 1 : nullptr;
+        }
+        if (terrain.size() == before) {
+            mask.fill(255);
+            terrain.push_back(mask);
+        }
+    }
+
+    void clear_location_types() { terrain.clear(); }
+};
+
 struct CseAlifeDynamicObjectVisual : CseAlifeDynamicObject, CseVisual {
     explicit CseAlifeDynamicObjectVisual(const char *section) : CseAlifeDynamicObject(section) {}
 };
@@ -1432,6 +1677,13 @@ struct CseAlifeCreatureAbstract : CseAlifeDynamicObjectVisual {
     uint8_t g_group() const { return s_group; }
     virtual void on_death(CseAbstract *) { fHealth = 0.0f; }
     ScriptRotation *o_torso() { return &o_torso_rot; }
+};
+
+struct CseHumanStalker : CseAlifeCreatureAbstract {
+    using CseAlifeCreatureAbstract::CseAlifeCreatureAbstract;
+    uint16_t group_id = 0xffff;
+    uint16_t smart_id = 0xffff;
+    void clear_smart_terrain() { smart_id = 0xffff; }
 };
 
 struct CseAlifeTraderAbstract {
@@ -1457,6 +1709,10 @@ struct CseAlifeTraderAbstract {
     void set_rank(int r) { m_rank = r; }
     int reputation() const { return m_reputation; }
     const char *character_icon() const { return m_icon_name; }
+};
+
+struct CseAlifeTrader : CseAlifeDynamicObjectVisual, CseAlifeTraderAbstract {
+    using CseAlifeDynamicObjectVisual::CseAlifeDynamicObjectVisual;
 };
 
 struct CseAlifeCreatureActor : CseAlifeCreatureAbstract, CseAlifeTraderAbstract, CsePhSkeleton {
@@ -1719,7 +1975,7 @@ int register_entities(lua_State *L) {
             .def("section_name", &CseAbstract::section_name)
             .def("name", &CseAbstract::name)
             .def("clsid", &CseAbstract::clsid)
-            .def("spawn_ini", &CseAbstract::spawn_ini)
+            .def("spawn_ini", &CseAbstract::spawn_ini, luabind::raw<1>())
             .def("_set_spawn_ini", &CseAbstract::set_spawn_ini)
             .def("_set_state", &CseAbstract::set_internal_state),
         class_<CseAlifeObject, CseAbstract>("cse_alife_object")
@@ -1737,6 +1993,20 @@ int register_entities(lua_State *L) {
             .def("use_ai_locations", &CseAlifeObject::use_ai_locations_set),
         class_<CseAlifeDynamicObject, CseDynamicWrapper<CseAlifeDynamicObject>, CseAlifeObject>("cse_alife_dynamic_object")
             REGISTER_CSE_DYNAMIC_METHODS(CseAlifeDynamicObject, CseDynamicWrapper<CseAlifeDynamicObject>),
+        class_<CseSmartZone, CseDynamicWrapper<CseSmartZone>, CseAlifeDynamicObject>("cse_alife_smart_zone")
+            REGISTER_CSE_DYNAMIC_METHODS(CseSmartZone, CseDynamicWrapper<CseSmartZone>),
+        class_<ScriptSchedulableObject>("ipure_schedulable_object"),
+        class_<CseAlifeSchedulable, ScriptSchedulableObject>("cse_alife_schedulable"),
+        class_<CseAlifeOnlineOfflineGroup, CseDynamicWrapper<CseAlifeOnlineOfflineGroup>, bases<CseAlifeDynamicObject, CseAlifeSchedulable>>("cse_alife_online_offline_group")
+            REGISTER_CSE_DYNAMIC_METHODS(CseAlifeOnlineOfflineGroup, CseDynamicWrapper<CseAlifeOnlineOfflineGroup>)
+            .def("commander_id", &CseAlifeOnlineOfflineGroup::commander_id)
+            .def("npc_count", &CseAlifeOnlineOfflineGroup::npc_count)
+            .def("register_member", &CseAlifeOnlineOfflineGroup::register_member, luabind::raw<1>())
+            .def("unregister_member", &CseAlifeOnlineOfflineGroup::unregister_member, luabind::raw<1>())
+            .def("squad_members", &CseAlifeOnlineOfflineGroup::squad_members, luabind::raw<1>())
+            .def("add_location_type", &CseAlifeOnlineOfflineGroup::add_location_type)
+            .def("clear_location_types", &CseAlifeOnlineOfflineGroup::clear_location_types)
+            .def("_replace_members", &CseAlifeOnlineOfflineGroup::replace_members),
         class_<CseAlifeDynamicObjectVisual, CseDynamicWrapper<CseAlifeDynamicObjectVisual>, bases<CseAlifeDynamicObject, CseVisual>>("cse_alife_dynamic_object_visual")
             REGISTER_CSE_DYNAMIC_METHODS(CseAlifeDynamicObjectVisual, CseDynamicWrapper<CseAlifeDynamicObjectVisual>),
         class_<CseAlifeCreatureAbstract, CseDynamicWrapper<CseAlifeCreatureAbstract>, CseAlifeDynamicObjectVisual>("cse_alife_creature_abstract")
@@ -1750,6 +2020,11 @@ int register_entities(lua_State *L) {
             .def("g_squad", &CseAlifeCreatureAbstract::g_squad)
             .def("g_group", &CseAlifeCreatureAbstract::g_group)
             .def("o_torso", &CseAlifeCreatureAbstract::o_torso),
+        class_<CseHumanStalker, CseDynamicWrapper<CseHumanStalker>, CseAlifeCreatureAbstract>("cse_alife_human_stalker")
+            REGISTER_CSE_DYNAMIC_METHODS(CseHumanStalker, CseDynamicWrapper<CseHumanStalker>)
+            .def_readwrite("group_id", &CseHumanStalker::group_id)
+            .def_readwrite("m_smart_terrain_id", &CseHumanStalker::smart_id)
+            .def("clear_smart_terrain", &CseHumanStalker::clear_smart_terrain),
         class_<CseAlifeTraderAbstract>("cse_alife_trader_abstract")
             .def("community", &CseAlifeTraderAbstract::community)
             .def("profile_name", &CseAlifeTraderAbstract::profile_name)
@@ -1761,6 +2036,8 @@ int register_entities(lua_State *L) {
             .def("set_rank", &CseAlifeTraderAbstract::set_rank)
             .def("reputation", &CseAlifeTraderAbstract::reputation)
             .def("character_icon", &CseAlifeTraderAbstract::character_icon),
+        class_<CseAlifeTrader, CseDynamicWrapper<CseAlifeTrader>, bases<CseAlifeDynamicObjectVisual, CseAlifeTraderAbstract>>("cse_alife_trader")
+            REGISTER_CSE_DYNAMIC_METHODS(CseAlifeTrader, CseDynamicWrapper<CseAlifeTrader>),
         class_<CseAlifeCreatureActor, CseDynamicWrapper<CseAlifeCreatureActor>, bases<CseAlifeCreatureAbstract, CseAlifeTraderAbstract, CsePhSkeleton>>("cse_alife_creature_actor")
             REGISTER_CSE_DYNAMIC_METHODS(CseAlifeCreatureActor, CseDynamicWrapper<CseAlifeCreatureActor>),
         class_<CseAlifeInventoryItem>("cse_alife_inventory_item")

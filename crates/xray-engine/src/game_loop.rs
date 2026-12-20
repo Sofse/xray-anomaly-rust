@@ -6,6 +6,7 @@
 
 mod items;
 mod mounted;
+mod squads;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -174,6 +175,7 @@ pub struct EngineRuntime {
     /// from raw `all.spawn` templates and `AlifeManager.entities` projections).
     client_actor: Option<crate::actor::ClientActor>,
     client_items: BTreeMap<u16, xray_script::item::ItemState>,
+    script_squads: BTreeMap<u16, squads::ScriptSquadSnapshot>,
     item_owner_transform: Option<([f32; 3], [f32; 3], u16, u32)>,
     /// Pending new-game character choices submitted by the original menu scripts.
     pending_new_game_params: Option<NewGameParams>,
@@ -341,6 +343,7 @@ impl EngineRuntime {
             visibility_scale: 1.0,
             client_actor: None,
             client_items: BTreeMap::new(),
+            script_squads: BTreeMap::new(),
             item_owner_transform: None,
             pending_new_game_params: None,
             mounts: BTreeMap::new(),
@@ -357,12 +360,14 @@ impl EngineRuntime {
 
     /// Execute a Lua chunk in the persistent runtime owned by this engine session.
     pub fn execute_script(&mut self, source: &[u8], source_name: &str) -> Result<(), ScriptError> {
-        self.scripts.execute(source, source_name)
+        self.refresh_script_squads();
+        self.with_world_squads(|scripts| scripts.execute(source, source_name))
     }
 
     /// Read and execute a Lua script from the currently attached game VFS.
     pub fn execute_script_file(&mut self, virtual_path: &str) -> Result<(), ScriptError> {
-        self.scripts.execute_vfs_file(virtual_path)
+        self.refresh_script_squads();
+        self.with_world_squads(|scripts| scripts.execute_vfs_file(virtual_path))
     }
 
     /// Run the stock Anomaly Lua bootstrap against the attached game VFS.
@@ -922,6 +927,7 @@ impl EngineRuntime {
 
     /// Destroy active Lua and Rust server/client actor & weapon objects cleanly.
     pub fn destroy_session_entities(&mut self) {
+        self.retire_script_squads();
         self.mounts.clear();
         self.hud_weapon.mounted = None;
         self.scripts.clear_weapon_edits();
@@ -1415,6 +1421,7 @@ impl EngineRuntime {
         if alife.server_actor().is_none() {
             self.establish_session_actor(&mut alife, false, None);
         }
+        self.retire_script_squads();
         self.alife = Some(alife);
         self.scripts.set_alife_active(true);
         self.level_transition.discover_changers_with_vfs(
@@ -2587,6 +2594,7 @@ impl EngineRuntime {
                 self.physics.velocity,
             );
         }
+        self.refresh_script_squads();
         self.audio.update_listener(AudioListener::from_basis(
             self.camera.position,
             self.camera.forward(),

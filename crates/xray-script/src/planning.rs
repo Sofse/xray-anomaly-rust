@@ -1,0 +1,115 @@
+use super::*;
+use std::fmt::Write;
+
+impl ScriptEngine {
+    pub fn bind_planning_graph(
+        &mut self,
+        graph: &xray_formats::ai_graph::GameGraph,
+        level: u8,
+        info: &[(u16, Vec<String>)],
+    ) -> Result<(), ScriptError> {
+        self.execute(include_bytes!("planning.lua"), "@xray/planning.lua")?;
+        let mut src = String::from(
+            "local r=debug.getregistry(); local p=r['xray.alife.planning']; local info={}; r['xray.alife.info']=info\n",
+        );
+        // axr_companions registers effects in xr_effects, which constructs
+        // particle and sound resources at module load, before any playback.
+        let vfs = self.host.vfs.as_ref().ok_or_else(|| ScriptError {
+            source: "planning".into(),
+            message: "VFS unavailable".into(),
+        })?;
+        let library = xray_formats::load_particles_from_vfs(vfs).map_err(|e| ScriptError {
+            source: "particles.xr".into(),
+            message: format!("{e:?}"),
+        })?;
+        for (name, kind) in library
+            .effects
+            .iter()
+            .map(|e| (&e.name, "effect"))
+            .chain(library.groups.iter().map(|g| (&g.name, "group")))
+        {
+            writeln!(src, "p.particles[{}]='{kind}'", lua_string(name)).unwrap();
+        }
+        for (i, v) in graph
+            .vertices
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v.level_id == level)
+        {
+            let [x, y, z] = v.global_point;
+            writeln!(src, "p.vertex({i},{level},{x},{y},{z})").unwrap();
+        }
+        for (id, values) in info {
+            writeln!(src, "info[{id}]={{}}").unwrap();
+            for name in values {
+                writeln!(src, "info[{id}][{}]=true", lua_string(name)).unwrap();
+            }
+        }
+        self.execute(src.as_bytes(), "@xray/planning_graph.lua")
+    }
+    pub fn register_planning_smart(&mut self, id: u16, cfg: &str) -> Result<(), ScriptError> {
+        self.execute(
+            format!(
+                "debug.getregistry()['xray.alife.planning'].register({id},{})",
+                lua_string(cfg)
+            )
+            .as_bytes(),
+            "@xray/planning_smart.lua",
+        )
+    }
+    pub fn plan_squad(
+        &mut self,
+        id: u16,
+        restore: Option<u16>,
+    ) -> Result<(u16, u16, u32, bool), ScriptError> {
+        let target = restore.map_or_else(|| "nil".into(), |x| x.to_string());
+        let value = self.planning_result(&format!(
+            "debug.getregistry()['xray.alife.planning'].plan({id},{target})"
+        ))?;
+        let mut parts = value.split_whitespace();
+        let err = || ScriptError {
+            source: "get_current_task".into(),
+            message: "invalid smart terrain task".into(),
+        };
+        Ok((
+            parts.next().and_then(|x| x.parse().ok()).ok_or_else(err)?,
+            parts.next().and_then(|x| x.parse().ok()).ok_or_else(err)?,
+            parts.next().and_then(|x| x.parse().ok()).ok_or_else(err)?,
+            match parts.next() {
+                Some("0") => false,
+                Some("1") => true,
+                _ => return Err(err()),
+            },
+        ))
+    }
+
+    pub fn squad_profiles(&mut self, section: &str) -> Result<Vec<String>, ScriptError> {
+        let value = self.planning_result(&format!(
+            "debug.getregistry()['xray.alife.planning'].profiles({})",
+            lua_string(section)
+        ))?;
+        Ok(value.split_whitespace().map(str::to_owned).collect())
+    }
+
+    fn planning_result(&mut self, code: &str) -> Result<String, ScriptError> {
+        unsafe extern "C" {
+            fn lua_getfield(l: *mut LuaState, idx: c_int, key: *const c_char);
+        }
+        let _guard = lock_luajit();
+        self.execute_locked(code.as_bytes(), "@xray/plan_squad.lua")?;
+        let l = self.state.as_ptr();
+        let value = unsafe {
+            lua_getfield(l, -10000, c"xray.alife.result".as_ptr());
+            let mut n = 0;
+            let p = lua_tolstring(l, -1, &mut n);
+            let result = if p.is_null() {
+                String::new()
+            } else {
+                String::from_utf8_lossy(slice::from_raw_parts(p.cast::<u8>(), n)).into_owned()
+            };
+            lua_settop(l, 0);
+            result
+        };
+        Ok(value)
+    }
+}

@@ -1,5 +1,11 @@
 # Reprise du portage Lua pour Anomaly 1.5.2 solo
 
+## Cordon squad planning
+
+The [installed-data test](RAPPORT_ALIFE_LUA_TASKS.md) covers the original squad factory, Lua task selection, competing reservations, offline travel and restart. Earlier notes about a missing `cse_alife_online_offline_group` describe previous builds. The planning API is opt-in. The full campaign respawn loop and local NPC job scheduler remain open.
+
+La sélection des tâches Lua fonctionne sur les 21 Smart Terrains du Cordon. Le test redémarre le moteur pendant le déplacement et vérifie la réservation après reprise. Les anciennes mentions de l’échec d’import de `sim_squad_scripted` décrivent les versions précédentes.
+
 [Feuille de route des priorités stratégiques du portage](ROADMAP_PRIORITES_STRATEGIQUES.md) — 18 décembre 2026.
 
 ## Armes solo et munitions — 19 décembre 2026
