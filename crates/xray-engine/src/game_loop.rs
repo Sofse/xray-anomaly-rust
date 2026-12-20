@@ -176,6 +176,7 @@ pub struct EngineRuntime {
     client_actor: Option<crate::actor::ClientActor>,
     client_items: BTreeMap<u16, xray_script::item::ItemState>,
     script_squads: BTreeMap<u16, squads::ScriptSquadSnapshot>,
+    cordon_population: Option<squads::CordonPopulation>,
     item_owner_transform: Option<([f32; 3], [f32; 3], u16, u32)>,
     /// Pending new-game character choices submitted by the original menu scripts.
     pending_new_game_params: Option<NewGameParams>,
@@ -344,6 +345,7 @@ impl EngineRuntime {
             client_actor: None,
             client_items: BTreeMap::new(),
             script_squads: BTreeMap::new(),
+            cordon_population: None,
             item_owner_transform: None,
             pending_new_game_params: None,
             mounts: BTreeMap::new(),
@@ -1633,6 +1635,7 @@ impl EngineRuntime {
             return Err(error.into());
         }
         self.restore_mounts(vfs)?;
+        self.activate_cordon_population(vfs, scop_vpath.is_none());
         self.present_loading(vfs, loading, LoadStage::Upload)?;
         self.sync_world_to_gpu(Some(vfs))?;
         if self.renderer.is_some() {
@@ -2229,6 +2232,7 @@ impl EngineRuntime {
 
         // 5. Fixed-timestep simulation steps (capsule physics, footsteps, ALife, network sync)
         let fixed_dt = self.config.fixed_dt;
+        let level_ai = self.world.as_ref().and_then(|w| w.level_ai.as_ref());
         let physics = &mut self.physics;
         let camera = &self.camera;
         let net = &mut self.network;
@@ -2281,6 +2285,9 @@ impl EngineRuntime {
                     hud.health = actor.health.clamp(0.0, 1.0);
                 }
                 mgr.step(f_dt);
+                if let Some(ai) = level_ai {
+                    mgr.step_online_squads(f_dt, ai);
+                }
                 if let Some(session) = net.as_mut() {
                     for delta in mgr.collect_outgoing_deltas() {
                         let _ = session.send_entity_delta(&delta);
@@ -2595,6 +2602,7 @@ impl EngineRuntime {
             );
         }
         self.refresh_script_squads();
+        self.tick_cordon_population();
         self.audio.update_listener(AudioListener::from_basis(
             self.camera.position,
             self.camera.forward(),

@@ -66,6 +66,12 @@ impl ScriptEngine {
         let value = self.planning_result(&format!(
             "debug.getregistry()['xray.alife.planning'].plan({id},{target})"
         ))?;
+        if value == "waiting" {
+            return Err(ScriptError {
+                source: "sim_board.get_squad_target".into(),
+                message: "no eligible simulation target".into(),
+            });
+        }
         let mut parts = value.split_whitespace();
         let err = || ScriptError {
             source: "get_current_task".into(),
@@ -111,5 +117,85 @@ impl ScriptEngine {
             result
         };
         Ok(value)
+    }
+}
+
+impl ScriptEngine {
+    pub fn initial_squads(
+        &mut self,
+        archive: &xray_formats::spawns::AlifeSpawnArchive,
+    ) -> Result<Vec<(u16, String)>, ScriptError> {
+        let mut code = String::from("local outside={}\n");
+        for entry in &archive.spawns {
+            if entry.spawn.section == "smart_terrain" {
+                writeln!(
+                    code,
+                    "outside[{}]={{spawn_id={}}}",
+                    lua_string(&entry.spawn.name_replace),
+                    entry.spawn_id
+                )
+                .unwrap();
+            }
+        }
+        code.push_str("debug.getregistry()['xray.alife.planning'].initial(outside)");
+        let raw = self.planning_result(&code)?;
+        raw.lines()
+            .map(|line| {
+                line.split_once(' ')
+                    .and_then(|(id, section)| Some((id.parse().ok()?, section.to_owned())))
+                    .ok_or_else(|| ScriptError {
+                        source: "fill_start_position".into(),
+                        message: format!("Invalid spawn request {line}"),
+                    })
+            })
+            .collect()
+    }
+}
+
+impl ScriptEngine {
+    pub fn population_state(
+        &mut self,
+        groups: &[u16],
+        saved: Option<&str>,
+    ) -> Result<String, ScriptError> {
+        let ids = groups
+            .iter()
+            .map(u16::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let bridge = "debug.getregistry()['xray.alife.planning']";
+        if let Some(data) = saved {
+            self.execute(
+                format!(
+                    "{bridge}.restore_population({},{{{ids}}})",
+                    lua_string(data)
+                )
+                .as_bytes(),
+                "@xray/resume_population.lua",
+            )?;
+        }
+        self.planning_result(&format!("{bridge}.snapshot({{{ids}}})"))
+    }
+
+    pub fn next_respawn(
+        &mut self,
+        actor: [f32; 3],
+        created: Option<u16>,
+    ) -> Result<Option<(u16, String)>, ScriptError> {
+        let [x, y, z] = actor;
+        let result = created.map_or_else(|| "nil".into(), |id| id.to_string());
+        let value = self.planning_result(&format!(
+            "debug.getregistry()['xray.alife.planning'].respawn({x},{y},{z},{result})"
+        ))?;
+        if value.is_empty() {
+            return Ok(None);
+        }
+        let pair = value
+            .split_once(' ')
+            .and_then(|(id, section)| Some((id.parse().ok()?, section.to_owned())));
+        pair.map(Some).ok_or_else(|| ScriptError {
+            source: "try_respawn".into(),
+            message: "invalid spawn response".into(),
+        })
     }
 }

@@ -231,8 +231,8 @@ pub(super) struct SquadSimulation {
 
 #[derive(Debug, Clone)]
 pub(super) struct Travel {
-    goal: u16,
-    speed: f32,
+    pub(super) goal: u16,
+    pub(super) speed: f32,
     // Reversed A* path. The current vertex is excluded.
     remaining: Vec<u16>,
 }

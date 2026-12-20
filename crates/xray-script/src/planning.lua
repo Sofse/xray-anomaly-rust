@@ -24,6 +24,7 @@ end
 
 local bridge = {smarts={},members={}}
 function bridge.close()
+    SIMBOARD.start_position_filled=nil
     bridge.end_resources()
     local servers=registry["xray.engine.server_objects"]
     for id,obj in pairs(bridge.smarts) do
@@ -91,7 +92,11 @@ function bridge.plan(id,restore)
     else
         group:generic_update()
     end
-    local target = assert(group.assigned_target_id,"no eligible simulation target")
+    local target = group.assigned_target_id
+    if not target then
+        registry["xray.alife.result"]="waiting"
+        return
+    end
     local entry = assert(SIMBOARD.smarts[target])
     assert(group.smart_id==target and entry.squads[id] and entry.population<=entry.smrt.max_population)
     if old and old~=target then
@@ -148,4 +153,149 @@ function bridge.profiles(section)
     end
     assert(#members>0,"empty squad section "..section)
     registry["xray.alife.result"]=table.concat(members," ")
+end
+
+-- The stock board enumerates simulation.ltx and applies the player's population
+-- factors. Collect the requests first, then construct the objects outside the
+-- INI iterator so registration callbacks cannot re-enter it.
+local function supported(section)
+    local faction=ini_sys:r_string_ex(section,"faction")
+    return ini_sys:r_bool_ex(section,"common") and not is_squad_monster[faction]
+        and ini_sys:r_string_ex(section,"class")=="ON_OFF_S"
+        and not ini_sys:r_string_ex(section,"target_smart")
+end
+
+function bridge.initial(outside)
+    local requests={}
+    local function enqueue(_,smart,section)
+        if smart.id and supported(section) then
+            requests[#requests+1]=smart.id.." "..section
+        end
+    end
+    local board=sim_board.simulation_board()
+    for name,obj in pairs(SIMBOARD.smarts_by_names) do outside[name]=obj end
+    board.smarts_by_names=outside
+    board.create_squad=enqueue
+    board:fill_start_position()
+    registry["xray.alife.result"]=table.concat(requests,"\n")
+end
+
+function bridge.created(id,origin)
+    local group=assert(alife():object(id))
+    local smart=assert(bridge.smarts[origin])
+    SIMBOARD:assign_squad_to_smart(group,origin)
+    for m in group:squad_members() do
+        SIMBOARD:setup_squad_and_group(m.object)
+        SendScriptCallback("squad_on_npc_creation",group,m.object,smart)
+    end
+end
+
+-- Bind the generic stalker entries of each terrain's respawn table. The Lua
+-- terrain evaluates the condlists, radius, cooldown and population factors.
+function bridge.prepare_population()
+    SIMBOARD.start_position_filled=true
+    for _,smart in pairs(bridge.smarts) do
+        local ini=smart.ini
+        local params=ini:r_string_ex("smart_terrain","respawn_params")
+        smart.is_on_actor_level=true
+        smart.respawn_idle=ini:r_float_ex("smart_terrain","respawn_idle") or 43200
+        smart.respawn_radius=ini:r_float_ex("smart_terrain","respawn_radius") or 150
+        if params and not smart.faction_controlled and ini:section_exist(params) then
+            for i=0,ini:line_count(params)-1 do
+                local _,key=ini:r_line(params,i,"","")
+                local squads=parse_names(ini:r_string_ex(key,"spawn_squads") or "")
+                local count=ini:r_string_to_condlist(key,"spawn_num")
+                local eligible=count and #squads>0
+                for _,section in ipairs(squads) do
+                    if not supported(section) then eligible=false end
+                end
+                if eligible then
+                    smart.respawn_params=smart.respawn_params or {}
+                    smart.already_spawned=smart.already_spawned or {}
+                    smart.respawn_params[key]={num=count,squads=squads}
+                    smart.already_spawned[key]={num=0}
+                end
+            end
+        end
+    end
+end
+
+-- Suspend the original try_respawn at its factory call. Rust allocates a real
+-- squad and resumes the script with its server object before counters change.
+function bridge.respawn(x,y,z,created)
+    if not created then
+        local actor=vector():set(x,y,z)
+        bridge.respawning=coroutine.create(function()
+            for id,smart in pairs(bridge.smarts) do
+                if smart.respawn_params and SIMBOARD.smarts[id].population<smart.max_population then
+                    smart.dist_to_actor=actor:distance_to(smart.position)
+                    smart:try_respawn()
+                end
+            end
+        end)
+    end
+    local board=SIMBOARD
+    local create=board.create_squad
+    board.create_squad=function(_,smart,section)
+        if supported(section) then return coroutine.yield(smart.id,section) end
+    end
+    local obj=created and alife():object(created)
+    local ok,id,section=coroutine.resume(bridge.respawning,obj)
+    board.create_squad=create
+    if not ok then error(id) end
+    if not id then bridge.respawning=nil end
+    registry["xray.alife.result"]=id and (id.." "..section) or ""
+end
+
+-- CP01 is data only. Keep absolute game dates so time spent outside the
+-- active level counts toward both the terrain cooldown and the squad stay.
+local function stamp(t)
+    return t and table.concat({t:get()},",") or "-"
+end
+local function read_stamp(value)
+    local y,m,d,h,n,s,ms=value:match("^(%d+),(%d+),(%d+),(%d+),(%d+),(%d+),(%d+)$")
+    if not y then return end
+    y,m,d,h,n,s,ms=tonumber(y),tonumber(m),tonumber(d),tonumber(h),tonumber(n),tonumber(s),tonumber(ms)
+    if y<1 or y>9999 or m<1 or m>12 or d<1 or d>31 or h>23 or n>59 or s>59 or ms>999 then return end
+    local t=game.CTime()
+    t:set(y,m,d,h,n,s,ms)
+    return t
+end
+function bridge.snapshot(ids)
+    local lines={}
+    for id,smart in pairs(bridge.smarts) do
+        if smart.last_respawn_update then
+            lines[#lines+1]="T "..id.." "..stamp(smart.last_respawn_update)
+        end
+    end
+    for _,id in ipairs(ids) do
+        local g=assert(alife():object(id))
+        lines[#lines+1]=table.concat({"G",id,g.respawn_point_id or 0,
+            g.respawn_point_prop_section or "-",g.idle_time,stamp(g.stay_time)}," ")
+    end
+    table.sort(lines)
+    registry["xray.alife.result"]=table.concat(lines,"\n")
+end
+function bridge.restore_population(data,ids)
+    local pending={}
+    for _,id in ipairs(ids) do pending[id]=true end
+    for line in data:gmatch("[^\n]+") do
+        local terrain,date=line:match("^T (%d+) ([%d,]+)$")
+        local smart=bridge.smarts[tonumber(terrain)]
+        if smart then smart.last_respawn_update=read_stamp(date) end
+        local id,origin,key,idle,stay=line:match("^G (%d+) (%d+) ([%w_@%-]+) ([%d.]+) ([%d,%-]+)$")
+        id,idle=tonumber(id),tonumber(idle)
+        if pending[id] and idle and idle<math.huge then
+            pending[id]=nil
+            local g=assert(alife():object(id))
+            g.idle_time=idle
+            g.stay_time=read_stamp(stay) or g.stay_time
+            local source=bridge.smarts[tonumber(origin)]
+            local counter=source and source.already_spawned and source.already_spawned[key]
+            if counter then
+                g.respawn_point_id,g.respawn_point_prop_section=source.id,key
+                counter.num=counter.num+1
+            end
+        end
+    end
 end

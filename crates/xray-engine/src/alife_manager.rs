@@ -28,6 +28,7 @@ pub(crate) use items::{hand_grenade,throwable};
 mod npc_weapons;
 mod spatial;
 mod squads;
+mod online_routes;
 pub mod cordon;
 pub use squads::SquadRegistrationError;
 pub use spatial::{RestrictionKind, SpatialZone};
@@ -270,6 +271,7 @@ pub struct AlifeManager {
     pub actor_stats: ScopActorStats,
     pub graph_and_quests: ScopGraphAndQuests,
     squad_sim: squads::SquadSimulation,
+    online_routes: online_routes::OnlineRoutes,
     pub(crate) game_graph: Option<GameGraph>,
     new_game_spawns: Option<std::sync::Arc<xray_formats::spawns::AlifeSpawnArchive>>,
     new_game_spawn_roots: Vec<u16>,
@@ -308,6 +310,7 @@ impl Default for AlifeManager {
             actor_stats: ScopActorStats::default(),
             graph_and_quests: ScopGraphAndQuests::default(),
             squad_sim: Default::default(),
+            online_routes: Default::default(),
             game_graph: None,
             new_game_spawns: None,
             new_game_spawn_roots: Vec::new(),
@@ -920,6 +923,7 @@ impl AlifeManager {
             actor_stats: scop.header.actor_stats.clone(),
             graph_and_quests: scop.graph_and_quests.clone(),
             squad_sim: Default::default(),
+            online_routes: Default::default(),
             game_graph: None,
             new_game_spawns: None,
             new_game_spawn_roots: Vec::new(),

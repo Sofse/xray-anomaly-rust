@@ -1,4 +1,6 @@
 mod planning;
+mod population;
+pub(super) use population::CordonPopulation;
 
 use super::{EngineRuntime, NetworkSession, ScriptEngine, ScriptError, canonical_level_name};
 use crate::alife_manager::{AlifeManager, LiveAlifeEntity};
@@ -260,6 +262,7 @@ impl EngineRuntime {
     }
 
     pub(super) fn retire_script_squads(&mut self) {
+        self.cordon_population = None;
         let ids: Vec<_> = self.script_squads.keys().copied().collect();
         for id in ids {
             if let Err(error) = self.remove_scripted_squad(id) {

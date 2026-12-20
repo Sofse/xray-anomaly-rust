@@ -4,6 +4,9 @@
 
 ### Added
 
+- The host now populates the Cordon with common stalker and bandit squads through Anomaly’s Lua scripts. Online members walk the links in `level.ai`. Saves retain the terrain cooldowns and each group’s origin.
+- Au Cordon, l’hôte utilise les scripts Lua d’Anomaly pour créer des escouades ordinaires de stalkers et de bandits. En ligne, les membres suivent les liens de `level.ai`. La sauvegarde conserve les délais de réapparition et l’origine de chaque groupe.
+
 - Cordon squad tasks through the original Anomaly Lua factory, simulation board and Smart Terrain conditions. The engine can reserve a target, follow a game graph route, restore it in a fresh session and release capacity on reassignment or loss of the last member.
 
 - ALife squad registration, commander tracking, distance-based switching and same-level offline travel. The optional `SQD1` save chunk retains online state and travel orders across Rust restarts.

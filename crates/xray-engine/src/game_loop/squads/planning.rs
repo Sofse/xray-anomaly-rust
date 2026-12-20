@@ -2,7 +2,10 @@ use super::*;
 use crate::alife_manager::cordon::CordonSmart;
 use xray_vfs::VirtualFileSystem;
 
-fn sync_clock(scripts: &mut ScriptEngine, manager: &AlifeManager) -> Result<(), ScriptError> {
+pub(super) fn sync_clock(
+    scripts: &mut ScriptEngine,
+    manager: &AlifeManager,
+) -> Result<(), ScriptError> {
     let d = manager.game_date_time();
     scripts.execute(
         format!(
@@ -15,7 +18,7 @@ fn sync_clock(scripts: &mut ScriptEngine, manager: &AlifeManager) -> Result<(), 
 }
 
 impl EngineRuntime {
-    fn bind_planning_object(&mut self, id: u16, class: &str) -> Result<(), ScriptError> {
+    pub(super) fn bind_planning_object(&mut self, id: u16, class: &str) -> Result<(), ScriptError> {
         let e = self
             .alife
             .as_ref()
@@ -61,15 +64,34 @@ impl EngineRuntime {
         )?;
         self.scripts.load_anomaly_namespace("xr_effects")?;
         self.scripts.load_anomaly_namespace("axr_companions")?;
+        let managed = manager
+            .extra_chunks
+            .iter()
+            .find(|(tag, _)| *tag == population::POPULATION_CHUNK)
+            .and_then(|(_, data)| std::str::from_utf8(data).ok())
+            .into_iter()
+            .flat_map(str::lines)
+            .filter_map(|line| {
+                line.strip_prefix("G ")?
+                    .split_once(' ')?
+                    .0
+                    .parse::<u16>()
+                    .ok()
+            })
+            .collect::<BTreeSet<_>>();
         let saved = manager
             .entities
             .keys()
             .filter_map(|&id| {
-                let target = manager.squad_smart(id)?;
+                let Some(target) = manager.squad_smart(id) else {
+                    let state = AlifeManager::squad_state(manager.entity(id)?)?;
+                    return (managed.contains(&id) && !state.member_ids.is_empty())
+                        .then_some((id, None));
+                };
                 smarts
                     .iter()
                     .any(|s| s.id == target)
-                    .then_some((id, target))
+                    .then_some((id, Some(target)))
             })
             .collect::<Vec<_>>();
         for s in &smarts {
@@ -82,6 +104,7 @@ impl EngineRuntime {
             self.publish_script_squad(id, cls)?;
             self.scripts.register_server_squad(id)?;
             self.bind_squad_members(id)?;
+            let Some(target) = target else { continue };
             let (_, vertex, _, _) = self.scripts.plan_squad(id, Some(target))?;
             let sim = self.alife.as_ref().unwrap();
             if sim.squad_destination(id).is_some_and(|v| v != vertex) {
@@ -98,7 +121,7 @@ impl EngineRuntime {
         Ok(smarts)
     }
 
-    fn bind_squad_members(&mut self, id: u16) -> Result<(), ScriptError> {
+    pub(super) fn bind_squad_members(&mut self, id: u16) -> Result<(), ScriptError> {
         let members = self
             .script_squads
             .get(&id)
@@ -231,7 +254,7 @@ mod tests {
         world_loader::{LevelLoadConfig, WorldLoader},
     };
     use xray_formats::vfs_bridge::load_ltx_tree_from_vfs;
-    fn runtime(vfs: Arc<VirtualFileSystem>, save: Option<&[u8]>) -> EngineRuntime {
+    fn runtime(vfs: Arc<VirtualFileSystem>, save: Option<&[u8]>, automatic: bool) -> EngineRuntime {
         let mut config = EngineConfig::default();
         config.window.visible = false;
         let mut rt = EngineRuntime::new(config, false).unwrap();
@@ -247,21 +270,42 @@ mod tests {
             load_weather: false,
             ..Default::default()
         };
-        rt.world = Some(WorldLoader::load_from_vfs(&vfs, &level).unwrap());
+
         let mut sim = if let Some(bytes) = save {
             let mut sim = AlifeManager::from_scop_bytes(bytes).unwrap();
             sim.restore_game_graph(&vfs);
             sim
         } else {
             let mut sim = AlifeManager::load_new_game_spawn_context(&vfs, "all").unwrap();
-            sim.instantiate_new_game_actor_from_archive(
-                *b"S_ACTOR ",
-                rt.scripts.script_clsid_index("S_ACTOR").unwrap(),
-            )
-            .unwrap();
-            sim.finalize_new_game_registration();
+            if automatic {
+                rt.establish_session_actor(&mut sim, true, None);
+                let (_, position, lv, gv) = crate::game_loop::resolve_start_location_from_vfs(
+                    &vfs,
+                    "rookie_village",
+                    Some("stalker"),
+                )
+                .unwrap();
+                sim.move_actor_graph_vertex(gv, lv);
+                sim.set_host_camera_transform(position, 0., 0., [0.; 3]);
+            } else {
+                sim.instantiate_new_game_actor_from_archive(
+                    *b"S_ACTOR ",
+                    rt.scripts.script_clsid_index("S_ACTOR").unwrap(),
+                )
+                .unwrap();
+                sim.finalize_new_game_registration();
+            }
             sim
         };
+        if automatic {
+            rt.execute_script(b"math.randomseed(152)", "@seed.script")
+                .unwrap();
+            rt.load_world_with_alife(&vfs, &level, save.map(|_| "saves/population.scop"), sim)
+                .unwrap();
+            assert!(rt.cordon_population.is_some());
+            return rt;
+        }
+        rt.world = Some(WorldLoader::load_from_vfs(&vfs, &level).unwrap());
         sim.set_spatial_level(&level.level_dir, true);
         rt.alife = Some(sim);
         rt
@@ -277,7 +321,7 @@ mod tests {
             stock_overlay::StockOverlay::mount(std::env::var_os("XRAY_ANOMALY_ROOT").unwrap())
                 .unwrap();
         let vfs = Arc::new(vfs);
-        let mut rt = runtime(vfs.clone(), None);
+        let mut rt = runtime(vfs.clone(), None, false);
         let world = rt.world.as_ref().unwrap();
         assert!(world.level_spawn.is_some() && world.level_ai.is_some());
         let smarts = rt.start_cordon_planning(&vfs).unwrap();
@@ -330,7 +374,7 @@ mod tests {
         assert_ne!(halfway, origin.position);
         let bytes = sim.export_to_scop(None).to_anomaly_scop_bytes().unwrap();
         drop(rt);
-        let mut rt = runtime(vfs.clone(), Some(&bytes));
+        let mut rt = runtime(vfs.clone(), Some(&bytes), false);
         assert_eq!(rt.start_cordon_planning(&vfs).unwrap(), smarts);
         rt.execute_script(format!("local e=SIMBOARD.smarts[{target}]; assert(e.population==1 and e.squads[{id}]); assert(alife_object({id}).assigned_target_id=={target})").as_bytes(),"@saved_task.script").unwrap();
         let sim = rt.alife.as_mut().unwrap();
@@ -405,5 +449,109 @@ mod tests {
             "@verify_close.script",
         )
         .unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires stock Anomaly 1.5.2 archives"]
+    fn stock_autonomous_cordon() {
+        let (_overlay, vfs) =
+            stock_overlay::StockOverlay::mount(std::env::var_os("XRAY_ANOMALY_ROOT").unwrap())
+                .unwrap();
+        let vfs = Arc::new(vfs);
+        let mut rt = runtime(vfs.clone(), None, true);
+        let ids = rt.script_squads.keys().copied().collect::<Vec<_>>();
+        let sim = rt.alife.as_ref().unwrap();
+        eprintln!("Initial autonomous groups {ids:?}");
+        assert!(!ids.is_empty());
+        for &id in &ids {
+            eprintln!("{} -> {:?}", sim.entities[&id].section, sim.squad_smart(id));
+            assert!(sim.squad_smart(id).is_some());
+        }
+
+        let id = *ids
+            .iter()
+            .find(|&&id| sim.squad_destination(id).is_some())
+            .unwrap();
+        let start = sim.entities[&id].position;
+        let g = &sim.entities[&id];
+        let (gv, lv) = (g.game_vertex_id, g.level_vertex_id);
+        let sim = rt.alife.as_mut().unwrap();
+        sim.move_actor_graph_vertex(gv, lv);
+        sim.set_host_camera_transform(start, 0., 0., [0.; 3]);
+        for _ in 0..5 {
+            sim.step(0.1);
+            sim.step_online_squads(0.1, rt.world.as_ref().unwrap().level_ai.as_ref().unwrap());
+        }
+        assert!(sim.entities[&id].online);
+        assert_ne!(sim.entities[&id].position, start);
+        rt.tick_cordon_population();
+        let sim = rt.alife.as_ref().unwrap();
+        let state = |sim: &AlifeManager| {
+            sim.extra_chunks
+                .iter()
+                .find(|(tag, _)| *tag == population::POPULATION_CHUNK)
+                .unwrap()
+                .1
+                .clone()
+        };
+        let before = state(sim);
+        let snapshot = String::from_utf8(before).unwrap();
+        eprintln!("{snapshot}");
+        let victim = snapshot
+            .lines()
+            .filter(|l| l.starts_with("G "))
+            .find(|l| l.split_whitespace().nth(2) != Some("0"))
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse::<u16>()
+            .unwrap();
+        let targets = ids
+            .iter()
+            .map(|&id| sim.squad_smart(id))
+            .collect::<Vec<_>>();
+        let bytes = sim.export_to_scop(None).to_anomaly_scop_bytes().unwrap();
+        drop(rt);
+        let mut rt = runtime(vfs.clone(), Some(&bytes), true);
+        assert_eq!(rt.script_squads.keys().copied().collect::<Vec<_>>(), ids);
+        let sim = rt.alife.as_mut().unwrap();
+        assert_eq!(
+            targets,
+            ids.iter()
+                .map(|&id| sim.squad_smart(id))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(String::from_utf8(state(sim)).unwrap(), snapshot);
+        assert_eq!(
+            rt.scripts.population_state(&ids, None).unwrap(),
+            snapshot.split_once('\n').unwrap().1
+        );
+        rt.scripts.execute(format!("local g=alife():object({victim}); local s=alife():object(g.respawn_point_id); assert(s.already_spawned[g.respawn_point_prop_section].num==1)").as_bytes(),"@restored_counter").unwrap();
+        for m in rt.script_squads[&victim].members.clone() {
+            sim.remove_entity(m).unwrap();
+        }
+        sim.game_time_ms += 1100;
+        rt.tick_cordon_population();
+        let removed = snapshot
+            .lines()
+            .find(|line| line.starts_with(&format!("G {victim} ")))
+            .unwrap();
+        let fields = removed.split_whitespace().collect::<Vec<_>>();
+        rt.scripts
+            .execute(
+                format!(
+                    "assert(alife():object({}).already_spawned['{}'].num==0)",
+                    fields[2], fields[3]
+                )
+                .as_bytes(),
+                "@released_counter",
+            )
+            .unwrap();
+        assert!(!rt.script_squads.contains_key(&victim));
+        assert_eq!(rt.script_squads.len(), ids.len() - 1);
+        rt.alife.as_mut().unwrap().game_time_ms += 86_401_000;
+        rt.tick_cordon_population();
+        assert!(rt.script_squads.len() >= ids.len());
     }
 }

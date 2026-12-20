@@ -2,7 +2,15 @@
 
 ## Runtime contract
 
-After attaching the installed VFS, bootstrapping Anomaly and loading the Cordon world, actor and system settings, call `EngineRuntime::start_cordon_planning` once for the session. Pick a registered spawn terrain and call `spawn_cordon_squad("stalker_sim_squad_novice", origin)`. Pass the returned group ID and a positive speed in metres per simulation second to `plan_cordon_squad`. The caller decides when to request a planning update. The existing ALife step advances the route. Call the planning method again to process arrival or a later assignment. `cancel_cordon_task` releases the slot and stops the order.
+The host now populates the Cordon with common stalker and bandit squads through Anomaly’s Lua scripts. Online members walk the links in `level.ai`. Saves retain the terrain cooldowns and each group’s origin.
+
+World loading starts the scheduler when the actor, Lua factory, settings and both graphs are present. On a new game, `sim_board.script` runs `fill_start_position` against the installed spawn names and population settings. The bridge collects eligible Cordon requests and constructs the groups through the server factory. Every ten game seconds the host offers available terrains to `smart_terrain.script` for `try_respawn`. Its coroutine resumes with the registered group so the script can record the source and increment the correct counter. The scheduler calls `generic_update` every game second and reads `current_level_going_speed` with `going_speed` as fallback, following `xrServer_Objects_ALife_Monsters.cpp`.
+
+The optional Rust save chunk `CP01` records the next checks, terrain timestamps, group IDs, origin sections, idle durations and stay times. Restoring those fields also rebuilds the Lua spawn counts. Online routes are computed again from the current member positions. The route cache uses directed A* and rejects paths through default restriction zones. A member too far from a valid cell waits for a new route.
+
+### Manual integration test
+
+For an isolated runtime without the automatic world loader, use the following API. After attaching the installed VFS, bootstrapping Anomaly and loading the Cordon world, actor and system settings, call `EngineRuntime::start_cordon_planning` once for the session. Pick a registered spawn terrain and call `spawn_cordon_squad("stalker_sim_squad_novice", origin)`. Pass the returned group ID and a positive speed in metres per simulation second to `plan_cordon_squad`. The caller decides when to request a planning update. The existing ALife step advances the route. Call the planning method again to process arrival or a later assignment. `cancel_cordon_task` releases the slot and stops the order.
 
 The scenario uses the installed Cordon level, level AI and level spawn. Smart Terrain records come from the game graph and spawn packets in `all.spawn`. Their custom data points to individual LTX files. The engine resolves all 21 records for `l01_escape` and checks saved identities against the installed spawn GUID. The village terrain `esc_smart_terrain_2_12` declares the novice squad in its respawn list and has capacity for six squads.
 
@@ -26,6 +34,7 @@ Run from the repository root in PowerShell with a local Anomaly 1.5.2 installati
 
 ```powershell
 $env:XRAY_ANOMALY_ROOT = "C:\Games\Anomaly"
+cargo test --manifest-path crates/Cargo.toml -p xray-engine --lib -- stock_autonomous_cordon stock_online_routes online_routes_detour --include-ignored --test-threads=1
 cargo test --manifest-path crates/Cargo.toml -p xray-engine --lib -- stock_lua_cordon_planning stock_factory_squad stock_cordon_smart --ignored --nocapture --test-threads=1
 cargo test --manifest-path crates/Cargo.toml -p xray-script --test anomaly_bootstrap_probe inspect_stock_anomaly_bootstrap_inputs
 cargo test --manifest-path crates/Cargo.toml -p xray-engine --test world_alife_integration -- squad_lifecycle live_registry test_alife_manager_scop_scoc_and_coop_runtime_loop
@@ -37,10 +46,12 @@ The test seeds Lua’s RNG for reproducibility and locks the origin through the 
 
 The three installed engine tests, the Lua bootstrap probe and the three ALife regression tests passed. The two-member novice squad left esc_smart_terrain_2_12 (game vertex 378, level vertex 57415) for esc_smart_terrain_4_9 (game vertex 394). After restoring the route and reaching the target, the board reassigned it to esc_smart_terrain_5_7. The single slot at esc_smart_terrain_6_6 filled and the next group received a different destination. Removing one member preserved the reservation. Removing the last released it. The session teardown left the board and simulation object registry empty.
 
+With seed 152, the world loader created six groups at the Cordon start, three from initial placement and three from terrain respawns. The test moved a group online, reloaded all six IDs and targets, compared the fresh Lua state with the saved data, removed a bandit squad and checked that its source counter fell from one to zero. After advancing game time by a day, the population grew again. A separate two-member route reached esc_smart_terrain_4_9 via level.ai from esc_smart_terrain_2_12. A synthetic blocked-cell test checked the detour and unreachable goal.
+
 ## Scope
 
-This is an opt-in server simulation API for the Cordon. The campaign does not yet invoke it as a general population scheduler. Speed is supplied by the caller. The test covers local game graph travel, not online tactical navigation, patrol paths, XML loadout generation, individual gulag jobs, Warfare, or inter-level simulation. The particle and sound resources needed by xr_effects and surge_manager are resolved at script load. Playback is outside the scenario. An interactive game session was not exercised.
+Automatic creation covers common non-monster groups without a scripted target in the Cordon. Story roles, faction-controlled respawn tables, tactical navigation, crowd collisions, patrol paths, XML loadouts, individual gulag jobs, Warfare and inter-level simulation remain outside this scenario. The particle and sound resources needed by xr_effects and surge_manager are resolved at script load. Playback is outside the scenario. An interactive game session was not exercised.
 
 ## Résumé français
 
-Le scénario charge le Cordon installé, ses 21 Smart Terrains et les profils de l’escouade novice. Les scripts d’origine choisissent la destination et réservent une place par groupe. Le test verrouille le terrain de départ et fixe la graine aléatoire pour reproduire le trajet. Il recrée le moteur et la machine Lua à partir de la sauvegarde, vérifie la réservation, puis contrôle la réaffectation et la libération des places. L’API doit être activée explicitement. Les postes individuels, le peuplement automatique de la campagne et les trajets entre niveaux restent à intégrer.
+Le scénario charge le Cordon installé, ses 21 Smart Terrains et les profils de l’escouade novice. Les scripts d’origine choisissent la destination et réservent une place par groupe. Le test verrouille le terrain de départ et fixe la graine aléatoire pour reproduire le trajet. Il recrée le moteur et la machine Lua à partir de la sauvegarde, vérifie la réservation, puis contrôle la réaffectation et la libération des places. Au Cordon, l’hôte utilise les scripts Lua d’Anomaly pour créer des escouades ordinaires de stalkers et de bandits. En ligne, les membres suivent les liens de `level.ai`. La sauvegarde conserve les délais de réapparition et l’origine de chaque groupe. Le test a retrouv� les six groupes apr�s rechargement et v�rifi� la baisse du compteur apr�s dissolution, puis le renouvellement de la population apr�s une journ�e simul�e. Les postes individuels, les mutants et les trajets entre niveaux restent à intégrer.
