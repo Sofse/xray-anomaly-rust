@@ -137,7 +137,13 @@ function bridge.post_look(smart,id,saved)
                 posture=def.weapon
             end
         end
-        registry["xray.alife.result"]=index.." "..posture.." "..name
+        -- move_mgr:waypoint_callback uses milliseconds and '*' disables the timeout.
+        local wait=10000
+        if flag:get()~=0 and info[index].t then
+            local t=info[index].t
+            wait=t=="*" and -1 or math.max(0,tonumber(t) or 0)
+        end
+        registry["xray.alife.result"]=index.." "..posture.." "..wait.." "..name
     end
 end
 function bridge.stalker(id,community,profile,name,rank,reputation)

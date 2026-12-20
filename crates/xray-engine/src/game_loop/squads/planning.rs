@@ -183,13 +183,29 @@ impl EngineRuntime {
                             .map(|_| j.point)
                     })
                     .unwrap_or(0);
-                let saved = prior
-                    .filter(|j| j.section == section && j.path == path)
-                    .and_then(|j| j.look.as_ref())
-                    .map(|(_, n)| *n);
+                let prior = prior.filter(|j| j.section == section && j.path == path);
+                // Population updates must not reroll a standing action before
+                // its timeout. Restored jobs still need their Lua posture.
+                if prior
+                    .is_some_and(|j| j.look.is_some() && j.posture.is_some() && j.point == point)
+                {
+                    continue;
+                }
+                let saved = prior.and_then(|j| j.look.as_ref()).map(|(_, n)| *n);
                 let pose = self.scripts.post_look(smart, id, saved)?;
-                let posture = pose.as_ref().and_then(|p| p.2);
-                let look = pose.map(|(name, index, _)| (name, index));
+                let posture = pose.as_ref().and_then(|p| p.posture);
+                let look_remaining = pose.as_ref().and_then(|p| {
+                    let wait = p.wait?;
+                    let remaining = prior
+                        .filter(|j| {
+                            j.look
+                                .as_ref()
+                                .is_some_and(|(name, n)| *name == p.path && *n == p.index)
+                        })
+                        .and_then(|j| j.look_remaining);
+                    Some(remaining.unwrap_or(wait).min(wait))
+                });
+                let look = pose.map(|p| (p.path, p.index));
                 sim.local_jobs.insert(
                     id,
                     crate::alife_manager::LocalJob {
@@ -199,6 +215,7 @@ impl EngineRuntime {
                         point,
                         look,
                         posture,
+                        look_remaining,
                     },
                 );
             } else {
@@ -206,6 +223,32 @@ impl EngineRuntime {
             }
         }
         Ok(())
+    }
+
+    // move_mgr:time_callback repeats the terminal waypoint only while the
+    // resident remains at its post. Movement and combat suspend this clock.
+    pub(super) fn refresh_post_looks(&mut self) {
+        let Some(sim) = &mut self.alife else { return };
+        for id in sim.take_expired_looks() {
+            let Some(job) = sim.local_jobs.get_mut(&id) else {
+                continue;
+            };
+            if !job.look_remaining.is_some_and(|d| d.is_zero()) {
+                continue;
+            }
+            match self.scripts.post_look(job.smart, id, None) {
+                Ok(Some(p)) => {
+                    job.look = Some((p.path, p.index));
+                    job.posture = p.posture;
+                    job.look_remaining = p.wait;
+                }
+                Ok(None) => job.look_remaining = None,
+                Err(error) => {
+                    eprintln!("[alife] guard {id} look selection: {error}");
+                    job.look_remaining = Some(std::time::Duration::from_secs(10));
+                }
+            }
+        }
     }
 
     fn bind_creature(&mut self, member: u16) -> Result<(), ScriptError> {
@@ -707,6 +750,8 @@ mod tests {
         assert!((resident.angle[1] - yaw).abs() < 0.0001);
         eprintln!("Guard faces {path} point {index} at {yaw} radians");
         check_inventory(sim);
+        let jobs = sim.local_jobs.clone();
+        assert!(jobs[&guard].look_remaining.unwrap() < std::time::Duration::from_secs(10));
         let bytes = sim.export_to_scop(None).to_anomaly_scop_bytes().unwrap();
         drop(rt);
         let mut rt = runtime(vfs.clone(), Some(&bytes), false);
@@ -803,6 +848,76 @@ mod tests {
             "@remaining.script",
         )
         .unwrap();
+        // Continue through the new reservation to a real post with several
+        // valid directions. The original weighted choice may repeat a point.
+        let terrain = smarts.iter().find(|s| s.id == next).unwrap();
+        let sim = rt.alife.as_mut().unwrap();
+        let ai = rt.world.as_ref().unwrap().level_ai.as_ref().unwrap();
+        assert!(sim.entities[&id].online);
+        assert_eq!(sim.squad_destination(id), Some(terrain.game_vertex_id));
+        for _ in 0..4000 {
+            sim.step_online_squads(0.1, ai);
+            if sim.squad_destination(id).is_none() {
+                break;
+            }
+        }
+        assert_eq!(sim.squad_destination(id), None);
+        assert_eq!(sim.entities[&id].game_vertex_id, terrain.game_vertex_id);
+        assert_eq!(rt.plan_cordon_squad(id, 2.).unwrap(), next);
+        let sim = rt.alife.as_ref().unwrap();
+        eprintln!("Second terrain jobs {:?}", sim.local_jobs);
+        let (&watcher, job) = sim
+            .local_jobs
+            .iter()
+            .find(|(_, j)| {
+                j.look.as_ref().is_some_and(|(path, i)| {
+                    let points = &sim.patrol_paths[path].points;
+                    points
+                        .iter()
+                        .filter(|p| p.flags == points[*i].flags)
+                        .count()
+                        > 1
+                })
+            })
+            .expect("multiple compatible look points");
+        let initial = job.look.clone().unwrap();
+        let ai = rt.world.as_ref().unwrap().level_ai.as_ref().unwrap();
+        let sim = rt.alife.as_mut().unwrap();
+        for _ in 0..1200 {
+            sim.step_online_squads(0.1, ai);
+            if sim.local_jobs[&watcher].look_remaining.unwrap().is_zero() {
+                break;
+            }
+        }
+        let mut changed = false;
+        for _ in 0..16 {
+            assert!(
+                rt.alife.as_ref().unwrap().local_jobs[&watcher]
+                    .look_remaining
+                    .unwrap()
+                    .is_zero()
+            );
+            rt.refresh_post_looks();
+            let sim = rt.alife.as_mut().unwrap();
+            let job = &sim.local_jobs[&watcher];
+            let wait = job.look_remaining.unwrap().as_secs_f32();
+            assert!(wait > 0.);
+            let new = job.look.clone().unwrap();
+            let ai = rt.world.as_ref().unwrap().level_ai.as_ref().unwrap();
+            if new != initial {
+                sim.step_online_squads(0.1, ai);
+                let resident = &sim.entities[&watcher];
+                let look = &sim.patrol_paths[&new.0].points[new.1];
+                let yaw =
+                    (look.pos[0] - resident.position[0]).atan2(look.pos[2] - resident.position[2]);
+                assert!((resident.angle[1] - yaw).abs() < 0.0001);
+                eprintln!("Guard {watcher} changed {initial:?} to {new:?} at {yaw}");
+                changed = true;
+                break;
+            }
+            sim.step_online_squads(wait, ai);
+        }
+        assert!(changed);
         for (index, mid) in members.iter().enumerate() {
             let sim = rt.alife.as_ref().unwrap();
             assert!(sim.server_items().values().any(|i| i.parent_id == *mid));

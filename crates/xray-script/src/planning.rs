@@ -8,6 +8,13 @@ pub enum WeaponPosture {
     Hidden,
 }
 
+pub struct PostLook {
+    pub path: String,
+    pub index: usize,
+    pub posture: Option<WeaponPosture>,
+    pub wait: Option<std::time::Duration>,
+}
+
 impl ScriptEngine {
     pub fn bind_stalker_profile(
         &mut self,
@@ -109,7 +116,7 @@ impl ScriptEngine {
         smart: u16,
         id: u16,
         saved: Option<usize>,
-    ) -> Result<Option<(String, usize, Option<WeaponPosture>)>, ScriptError> {
+    ) -> Result<Option<PostLook>, ScriptError> {
         let index = saved.map_or_else(|| "nil".into(), |n| n.to_string());
         let row = self.planning_result(&format!(
             "debug.getregistry()['xray.alife.planning'].post_look({smart},{id},{index})"
@@ -121,7 +128,7 @@ impl ScriptEngine {
             source: "move_mgr.choose_look_point".into(),
             message: "invalid look point".into(),
         };
-        let mut fields = row.splitn(3, ' ');
+        let mut fields = row.splitn(4, ' ');
         let index = fields
             .next()
             .and_then(|n| n.parse().ok())
@@ -132,8 +139,22 @@ impl ScriptEngine {
             Some("none") => Some(WeaponPosture::Hidden),
             _ => None,
         };
+        let wait = match fields.next().ok_or_else(error)? {
+            "-1" => None,
+            ms => Some(
+                std::time::Duration::try_from_secs_f64(
+                    ms.parse::<f64>().map_err(|_| error())? / 1000.,
+                )
+                .map_err(|_| error())?,
+            ),
+        };
         let path = fields.next().ok_or_else(error)?;
-        Ok(Some((path.into(), index, posture)))
+        Ok(Some(PostLook {
+            path: path.into(),
+            index,
+            posture,
+            wait,
+        }))
     }
 
     pub fn local_job(

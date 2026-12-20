@@ -4,6 +4,9 @@
 
 ### Added
 
+- Stationary guards now change their gaze on the schedule defined by the patrol points. Saving preserves the remaining wait.
+- Les gardes à poste fixe changent de direction selon les délais des points de patrouille. La sauvegarde conserve le temps restant.
+
 - Armed stalkers use their weapon’s animation slot to aim, fire and reload. Recoil starts when a shot consumes a round.
 - Les stalkers armés utilisent les animations de visée, de tir et de rechargement de leur arme. Le recul commence quand le tir consomme une cartouche.
 

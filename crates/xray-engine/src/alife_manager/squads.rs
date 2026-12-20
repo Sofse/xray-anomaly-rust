@@ -470,6 +470,9 @@ impl AlifeManager {
             .unwrap();
             if let Some((path, index)) = &job.look {
                 write!(jobs, "\t{index} {path}").unwrap();
+                if let Some(wait) = job.look_remaining {
+                    write!(jobs, "\t{}", wait.as_nanos()).unwrap();
+                }
             }
             jobs.push('\n');
         }
@@ -498,13 +501,15 @@ impl AlifeManager {
         self.extra_chunks.retain(|(tag, data)| {
             if *tag == JOB_CHUNK {
                 for line in std::str::from_utf8(data).unwrap_or_default().lines() {
-                    let (line, look) =
-                        line.split_once('\t').map_or((line, None), |(line, extra)| {
-                            let look = extra
-                                .split_once(' ')
-                                .and_then(|(index, name)| Some((name.into(), index.parse().ok()?)));
-                            (line, look)
-                        });
+                    // JOB1 originally ended after the path or the optional look point.
+                    let mut parts = line.split('\t');
+                    let line = parts.next().unwrap();
+                    let look = parts.next()
+                        .and_then(|extra| extra.split_once(' '))
+                        .and_then(|(index, name)| Some((name.into(), index.parse().ok()?)));
+                    let look_remaining = parts.next()
+                        .and_then(|ns| ns.parse().ok())
+                        .map(std::time::Duration::from_nanos);
                     let fields: Vec<_> = line.splitn(5, ' ').collect();
                     if let [id, smart, point, section, path] = fields.as_slice()
                         && let (Ok(id), Ok(smart), Ok(point)) =
@@ -523,6 +528,7 @@ impl AlifeManager {
                                 path: path.to_string(),
                                 look,
                                 posture: None,
+                                look_remaining,
                             },
                         );
                     }

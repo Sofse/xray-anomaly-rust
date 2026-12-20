@@ -10,6 +10,7 @@ pub(super) struct OnlineRoutes {
     workspace: AiSearchWorkspace,
     paths: BTreeMap<u16, Route>,
     patrol_seed: u32,
+    expired: BTreeSet<u16>,
 }
 
 impl OnlineRoutes {
@@ -204,6 +205,10 @@ impl Route {
 }
 
 impl AlifeManager {
+    pub(crate) fn take_expired_looks(&mut self) -> BTreeSet<u16> {
+        std::mem::take(&mut self.online_routes.expired)
+    }
+
     /// (walking, weapon posture) for free movement outside combat.
     pub(crate) fn stalker_gait(&self, id: u16) -> Option<(bool, xray_script::WeaponPosture)> {
         let member = self.entity(id)?;
@@ -356,6 +361,8 @@ impl AlifeManager {
         // abstract squad or override a travel order, even a blocked one.
         let mut progress = Vec::new();
         let mut facing = Vec::new();
+        let mut waiting = Vec::new();
+        cache.expired.clear();
         for (&id, job) in &self.local_jobs {
             if unavailable.contains(&id)
                 || self.npc_combat_state(id).is_some_and(|(action, target)| {
@@ -456,6 +463,9 @@ impl AlifeManager {
                     .get(name)
                     .and_then(|p| p.points.get(*index))
             {
+                if !route.moved && job.look_remaining.is_some() {
+                    waiting.push(id);
+                }
                 let dx = target.pos[0] - route.position[0];
                 let dz = target.pos[2] - route.position[2];
                 if dx.hypot(dz) > f32::EPSILON {
@@ -466,6 +476,15 @@ impl AlifeManager {
                 progress.push((id, next));
             }
             cache.paths.insert(id, route);
+        }
+        let elapsed = std::time::Duration::try_from_secs_f32(dt).unwrap_or(std::time::Duration::MAX);
+        for id in waiting {
+            if let Some(left) = &mut self.local_jobs.get_mut(&id).unwrap().look_remaining {
+                *left = left.saturating_sub(elapsed);
+                if left.is_zero() {
+                    cache.expired.insert(id);
+                }
+            }
         }
         for (id, point) in progress {
             self.local_jobs.get_mut(&id).unwrap().point = point;
@@ -707,6 +726,7 @@ mod tests {
                 point: 0,
                 look: None,
                 posture: None,
+                look_remaining: None,
             },
         );
         for _ in 0..400 {

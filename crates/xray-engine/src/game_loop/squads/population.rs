@@ -135,16 +135,20 @@ impl EngineRuntime {
             return;
         };
         let now = sim.game_time_ms;
+        let Some(pop) = self.cordon_population.as_ref() else {
+            return;
+        };
         if self
-            .cordon_population
+            .world
             .as_ref()
-            .is_none_or(|p| now < p.next_update)
-            || self
-                .world
-                .as_ref()
-                .is_none_or(|w| canonical_level_name(&w.level_dir) != "l01_escape")
+            .is_none_or(|w| canonical_level_name(&w.level_dir) != "l01_escape")
             || self.network.as_ref().is_some_and(|n| !n.is_host())
         {
+            return;
+        }
+        let due = now >= pop.next_update;
+        self.refresh_post_looks();
+        if !due {
             return;
         }
         let mut pop = self.cordon_population.take().unwrap();

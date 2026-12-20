@@ -2127,7 +2127,7 @@ unsafe extern "C" fn xray_rust_load_script(
 mod ini;
 mod key_catalog;
 mod planning;
-pub use planning::WeaponPosture;
+pub use planning::{PostLook, WeaponPosture};
 mod keybindings;
 mod ui_draw;
 mod xml;
