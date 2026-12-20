@@ -2,6 +2,11 @@
 
 ## Unreleased — Rust Anomaly engine development
 
+### Fixed
+
+- Corrected the east-west heading of stalkers and mutants in the renderer. Synced the live actor’s online flag after client spawn so hostile NPCs can detect the player.
+- Correction de l’orientation est-ouest des stalkers et mutants et de la détection du joueur après son apparition. Le test des chiens utilise désormais le démarrage de session.
+
 ### Added
 
 - Connected Lua `level.object_by_id`, `:position()` and `:level_vertex_id()` to active ALife clients and the existing Factory. Added lifecycle tests and a [paired actor probe](docs/CPP_RUST_DIFFERENTIAL_TESTS.md#objets-clients).

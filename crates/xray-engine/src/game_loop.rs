@@ -925,6 +925,11 @@ impl EngineRuntime {
                         client.money = money;
                     }
                 }
+                // net_spawn updates the server actor. Perception reads the live
+                // entity, which may still carry the offline flag from all.spawn.
+                if let Some(entity) = alife.entities.get_mut(&client.id) {
+                    entity.online = client.spawned;
+                }
                 self.client_actor = Some(client);
             }
         }

@@ -1900,6 +1900,9 @@ mod tests {
             "@dog_origin",
         )
         .unwrap();
+        let mut sim = rt.alife.take().unwrap();
+        rt.establish_session_actor(&mut sim, false, None);
+        rt.alife = Some(sim);
         let (group, members) = rt.spawn_cordon_squad("simulation_dog", origin).unwrap();
         let leader = members[0];
         let target = rt.plan_cordon_squad(group, 3.).unwrap();
@@ -1955,7 +1958,7 @@ mod tests {
             dog.game_vertex_id = gv;
         }
         let player = sim.entities.get_mut(&actor).unwrap();
-        player.online = true;
+        assert!(player.online, "session spawn must make the player targetable");
         player.position = to;
         player.health = 1.;
         sim.step(0.01);

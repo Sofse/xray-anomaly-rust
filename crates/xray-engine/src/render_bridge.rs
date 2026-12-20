@@ -1238,7 +1238,7 @@ impl RenderBridge {
                 submeshes = posed;
                 animated = true;
             }
-            let xf = matrix_set_xyz_translate(ent.angle, ent.position);
+            let xf = entity_transform(&ent.role, ent.angle, ent.position);
             let tf_idx = matrices.len() as u32;
             matrices.push(xf);
 
@@ -3272,6 +3272,28 @@ fn gather_visible_lights(lights: &[GpuLight], cam_pos: [f32; 3], limit: usize) -
         .collect();
     ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
     ranked.into_iter().take(limit).map(|(_, l)| *l).collect()
+}
+
+fn entity_transform(role: &EntityRole, mut angles: [f32; 3], position: [f32; 3]) -> XRayMatrix {
+    // Routes and combat use atan2(dx, dz). Fmatrix::setHPB points
+    // its forward axis along (-sin(h), cos(h)) on the ground plane.
+    if matches!(role, EntityRole::Stalker | EntityRole::Mutant) {
+        angles[1] = -angles[1];
+    }
+    matrix_set_xyz_translate(angles, position)
+}
+
+#[test]
+fn npc_render_heading_matches_route_and_aim() {
+    use xray_formats::ogf::matrix_forward_dir;
+    for role in [EntityRole::Stalker, EntityRole::Mutant] {
+        for (x, z) in [(1.0_f32, 0.), (-1., 0.), (0., -1.), (0.6, 0.8)] {
+            let xf = entity_transform(&role, [0., x.atan2(z), 0.], [1., 2., 3.]);
+            let forward = matrix_forward_dir(&xf);
+            assert!((forward[0] - x).abs() < 1e-6 && (forward[2] - z).abs() < 1e-6);
+            assert_eq!(xf[3], [1., 2., 3., 1.]);
+        }
+    }
 }
 
 #[inline]
