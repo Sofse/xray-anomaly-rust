@@ -6,6 +6,12 @@ At a fixed guard post, the stalker faces the look point chosen by Anomaly’s Lu
 
 À un poste de garde fixe, le stalker se tourne vers le point de regard choisi par le gestionnaire de déplacement Lua d’Anomaly. Le cône de vision utilise cette orientation. Une action de combat ou une cible suspend le déplacement vers le poste. Le poste reste attribué tant que le membre est vivant et que le groupe reste sur le terrain. Le chemin est recalculé au retour au calme. Le scénario vérifie deux affectations et le déplacement vers un poste, sans échange de tirs sur place.
 
+## Stalker movement cycles
+
+The renderer samples `norm_walk_fwd_1` or `norm_idle_1`, the matching `norm_torso` cycle and `head_idle_0` from the model’s stalker animation library. It composes local bone transforms before skinning. The torso uses the equipped weapon’s `animation_slot`, falling back to the first owned firearm when no active weapon has been selected. A strapped weapon uses slot zero. Combat suspends these free-movement poses. Attached weapon rendering, gestures and stalker combat cycles remain open.
+
+Le moteur compose les mouvements des jambes, du torse et de la tête avant de déformer le maillage. Il choisit le cycle du torse selon l’arme équipée ou, à défaut, la première arme à feu possédée. Une arme rangée utilise le cycle sans arme. Le combat interrompt ces poses. L’affichage de l’arme attachée, les gestes et les cycles de combat des stalkers restent à intégrer.
+
 ## Cordon squad lifecycle
 
 The [ALife task integration](RAPPORT_ALIFE_LUA_TASKS.md) connects registered stalkers to the Lua squad and its Smart Terrain. Losing the last member cancels the route and releases the board reservation. Online stalkers and mutants use directed level links and avoid default spatial restrictions. A moving NPC with external velocity retains control of its movement. The stock monster registration callback gives the squad control of task selection. Each engaged member pauses its own route until the combat controller releases it.

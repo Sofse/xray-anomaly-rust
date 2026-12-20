@@ -204,6 +204,26 @@ impl Route {
 }
 
 impl AlifeManager {
+    /// (walking, weapon unstrapped) for free movement outside combat.
+    pub(crate) fn stalker_gait(&self, id: u16) -> Option<(bool, bool)> {
+        let member = self.entity(id)?;
+        if member.role != EntityRole::Stalker
+            || !member.online
+            || member.health <= 0.
+            || member.velocity != [0.; 3]
+            || self
+                .npc_combat_state(id)
+                .is_some_and(|(action, target)| action != NpcCombatAction::Idle || target.is_some())
+        {
+            return None;
+        }
+        if self.online_routes.walking(id) {
+            return Some((true, true));
+        }
+        let job = self.local_jobs.get(&id)?;
+        Some((false, job.unstrapped?))
+    }
+
     /// Advance active online orders after ALife has decided online/offline
     /// status. Never integrate velocity here: the ordinary step already did.
     pub fn step_online_squads(&mut self, dt: f32, ai: &LevelGraph) {
@@ -686,6 +706,7 @@ mod tests {
                 path: path.into(),
                 point: 0,
                 look: None,
+                unstrapped: None,
             },
         );
         for _ in 0..400 {

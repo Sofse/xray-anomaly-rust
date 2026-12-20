@@ -20,6 +20,7 @@
 //! deferred geometry is properly tonemapped and preserves sky/rain/foliage occlusion without
 //! wiping forward effects.
 
+pub(crate) mod stalker;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -486,6 +487,7 @@ pub struct RenderBridge {
     world_lights: Vec<GpuLight>,
     level_details: Option<LevelDetailState>,
     dynamic_ogf_cache: BTreeMap<String, Arc<[GpuOgfSubMesh]>>,
+    stalkers: stalker::PoseCache,
     posed_meshes: Vec<MeshHandle>,
     retired_world_meshes: Vec<MeshHandle>,
     hud_mesh_cache: BTreeMap<String, MeshHandle>,
@@ -569,6 +571,7 @@ impl RenderBridge {
             world_lights: Vec::new(),
             level_details: None,
             dynamic_ogf_cache: BTreeMap::new(),
+            stalkers: Default::default(),
             posed_meshes: Vec::new(),
             retired_world_meshes: Vec::new(),
             hud_mesh_cache: BTreeMap::new(),
@@ -618,6 +621,7 @@ impl RenderBridge {
     pub fn invalidate_world(&mut self) {
         self.retire_static_meshes();
         if self.clear_models_on_unload {
+            self.stalkers = Default::default();
             for submeshes in std::mem::take(&mut self.dynamic_ogf_cache).into_values() {
                 self.retired_world_meshes
                     .extend(submeshes.iter().map(|mesh| mesh.mesh_handle));
@@ -1210,7 +1214,12 @@ impl RenderBridge {
                 continue;
             }
             let mut animated = false;
-            if let Some(surfaces) = alife.npc_posed_surfaces(ent.id, elapsed_sec)
+            let surfaces = if ent.role == EntityRole::Stalker {
+                vfs.and_then(|fs| self.stalkers.pose(fs, alife, ent.id, inventory?, elapsed_sec))
+            } else {
+                alife.npc_posed_surfaces(ent.id, elapsed_sec)
+            };
+            if let Some(surfaces) = surfaces
                 && let Some(posed) = self.upload_posed_surfaces(renderer, surfaces, &submeshes)?
             {
                 submeshes = posed;

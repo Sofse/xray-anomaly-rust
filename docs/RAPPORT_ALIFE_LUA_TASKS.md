@@ -76,11 +76,17 @@ The host registers Cordon smart covers through the server side of `SMRT_C_S` and
 
 A path job uses directed `level.ai` links and the patrol graph’s weighted outgoing edges. The current walking speed is 1.4 m/s. Individual movement leaves the squad anchor in place and yields to combat, travel orders and offline simulation. The optional `JOB1` save chunk records the member, terrain, section, path and waypoint index. Lua checks restored assignments against the installed jobs. Reassignment releases the old section.
 
-The installed test `stock_lua_cordon_planning` loaded jobs for all 21 terrains. Two novices received `guard_1_walk` and `guard_3_walk` at `esc_smart_terrain_4_9`. The first reached level vertex 196748. A second reload preserved both assignments. Cancellation cleared both the Rust jobs and Lua section owners before the board selected another target. The test covers server jobs and navigation. Client animations, sleeping, trading, and non-path schemes at campfires and covers remain open.
+The installed test `stock_lua_cordon_planning` loaded jobs for all 21 terrains. Two novices received `guard_1_walk` and `guard_3_walk` at `esc_smart_terrain_4_9`. The first reached level vertex 196748. A second reload preserved both assignments. Cancellation cleared both the Rust jobs and Lua section owners before the board selected another target. The test covers server jobs and navigation. Sleeping, trading and non-path schemes at campfires and covers remain open.
 
 ### Fixed guard orientation
 
 For a single walk point, the bridge resolves `path_look` from the active job section. As in `move_mgr.script`, a zero walk flag uses the first look point. Other flags use `move_mgr.choose_look_point` with the original waypoint parameters and weights. The optional look path and index in `JOB1` preserve the choice across reloads. Earlier records still load. The guard turns on arrival. Timed changes of pose and scanning between multiple targets remain open.
+
+### Guard animation
+
+The selected look waypoint’s action goes through `xr_logic.pick_section_from_condlist` and `state_lib.states`. At the two guard posts the installed scripts selected different weapon postures. The renderer evaluates the original free-movement cycles for the legs, torso and head. A restored guard produced the same skinned vertices at the same sample time. The animation clock itself is session-local.
+
+To include a hidden DX12 frame, set `$env:XRAY_GUARD_DX12="1"` with the installed game root and run `cargo test --manifest-path crates/Cargo.toml -p xray-engine --lib stock_lua_cordon_planning -- --ignored --nocapture`. The test observed four animated G-buffer draws. This checks submission. Interactive visual review is pending.
 
 ## Scope
 
@@ -88,9 +94,11 @@ Automatic creation covers common groups without a scripted target in the Cordon.
 
 ## Résumé français
 
+Les deux postes ont donné des postures différentes selon les actions Lua. Le test compare la marche et la garde sur le modèle installé et retrouve les mêmes sommets après restauration au même instant d’échantillonnage. L’horloge d’animation reste propre à la session. DX12 a soumis quatre dessins animés dans une fenêtre masquée. La vérification visuelle interactive reste à faire.
+
 À un poste fixe, le gestionnaire Lua sélectionne un point de regard selon les indicateurs et les poids de `path_look`. Le garde se tourne vers ce point à son arrivée. Le chemin de regard et son indice sont conservés dans la sauvegarde. Les changements de pose et le balayage périodique restent à intégrer.
 
-Les 21 terrains du Cordon chargent leurs postes via `gulag_general`. À l’arrivée, `select_npc_job` choisit les postes disponibles. Le test a attribué deux gardes à `esc_smart_terrain_4_9` et vérifié le déplacement du premier PNJ vers la cellule 196748. Les postes et le point courant sont sauvegardés dans `JOB1`. Une nouvelle affectation libère les anciens postes. La marche utilise une vitesse fixe de 1,4 m/s. Les animations, le sommeil, les échanges et les activités sans chemin aux feux de camp ou aux abris restent à intégrer.
+Les 21 terrains du Cordon chargent leurs postes via `gulag_general`. À l’arrivée, `select_npc_job` choisit les postes disponibles. Le test a attribué deux gardes à `esc_smart_terrain_4_9` et vérifié le déplacement du premier PNJ vers la cellule 196748. Les postes et le point courant sont sauvegardés dans `JOB1`. Une nouvelle affectation libère les anciens postes. La marche utilise une vitesse fixe de 1,4 m/s. Le sommeil, les échanges et les activités sans chemin aux feux de camp ou aux abris restent à intégrer.
 
 À la création, ALife lit les profils XML du jeu, écarte les variantes déjà utilisées et applique le choix par défaut prévu par le C++ si nécessaire. Les clés de nom, la communauté, l’équipe, le modèle, le rang, la réputation et l’argent sont enregistrés dans la sauvegarde native. La restauration réutilise ces données sans nouveau tirage. Les anciens profils vides restent inchangés. La création appelle directement le gestionnaire `on_creation` de `xrs_rnd_npc_loadout`. Le script choisit les objets et le moteur les rattache au PNJ avec un chargeur plein. Les tests contrôlent le trajet, les bascules en ligne et la restauration des identifiants, des propriétaires, des munitions et des accessoires. Les autres abonnés à `se_stalker_on_spawn` et le butin des corps restent hors de ce scénario.
 

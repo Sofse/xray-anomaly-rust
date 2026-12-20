@@ -102,7 +102,7 @@ impl ScriptEngine {
         smart: u16,
         id: u16,
         saved: Option<usize>,
-    ) -> Result<Option<(String, usize)>, ScriptError> {
+    ) -> Result<Option<(String, usize, Option<bool>)>, ScriptError> {
         let index = saved.map_or_else(|| "nil".into(), |n| n.to_string());
         let row = self.planning_result(&format!(
             "debug.getregistry()['xray.alife.planning'].post_look({smart},{id},{index})"
@@ -114,8 +114,18 @@ impl ScriptEngine {
             source: "move_mgr.choose_look_point".into(),
             message: "invalid look point".into(),
         };
-        let (index, path) = row.split_once(' ').ok_or_else(error)?;
-        Ok(Some((path.into(), index.parse().map_err(|_| error())?)))
+        let mut fields = row.splitn(3, ' ');
+        let index = fields
+            .next()
+            .and_then(|n| n.parse().ok())
+            .ok_or_else(error)?;
+        let ready = match fields.next() {
+            Some("ready") => Some(true),
+            Some("relaxed") => Some(false),
+            _ => None,
+        };
+        let path = fields.next().ok_or_else(error)?;
+        Ok(Some((path.into(), index, ready)))
     }
 
     pub fn local_job(

@@ -41,6 +41,8 @@ pub(crate) struct LocalJob {
     pub path: String,
     pub point: usize,
     pub look: Option<(String, usize)>,
+    // Recomputed from the active Lua section and the saved look point.
+    pub unstrapped: Option<bool>,
 }
 pub use squads::SquadRegistrationError;
 pub use spatial::{RestrictionKind, SpatialZone};

@@ -2,9 +2,9 @@
 
 ## Smart Terrain jobs
 
-When a Cordon squad arrives, Anomaly’s Lua scripts assign individual jobs to its stalkers. Online guards follow the level navigation graph to their posts. Saves retain the job and patrol waypoint. At a fixed guard post, the stalker faces the look point chosen by Anomaly’s Lua movement manager.
+When a Cordon squad arrives, Anomaly’s Lua scripts assign individual jobs to its stalkers. Online guards follow the level navigation graph to their posts. Saves retain the job and patrol waypoint. At a fixed guard post, the stalker faces the look point chosen by Anomaly’s Lua movement manager. Online stalkers now use installed skeletal animation cycles for forward walking and relaxed standing at fixed guard posts.
 
-À l’arrivée d’une escouade au Cordon, les scripts Lua d’Anomaly attribuent des postes individuels aux stalkers. En ligne, les gardes rejoignent leur poste sur le graphe du niveau. La sauvegarde conserve le poste et le point de patrouille. À un poste de garde fixe, le stalker se tourne vers le point de regard choisi par le gestionnaire de déplacement Lua d’Anomaly.
+À l’arrivée d’une escouade au Cordon, les scripts Lua d’Anomaly attribuent des postes individuels aux stalkers. En ligne, les gardes rejoignent leur poste sur le graphe du niveau. La sauvegarde conserve le poste et le point de patrouille. À un poste de garde fixe, le stalker se tourne vers le point de regard choisi par le gestionnaire de déplacement Lua d’Anomaly. Les stalkers en ligne utilisent désormais les animations squelettiques installées pour marcher et monter la garde à un poste fixe.
 
 ## Online combat
 

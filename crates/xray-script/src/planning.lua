@@ -1,4 +1,9 @@
 local registry = debug.getregistry()
+-- MonsterSpace enums used by the installed state_lib and movement schemes.
+move=move or {walk=0,run=1,stand=2,crouch=0,standing=1}
+anim=anim or {danger=0,free=1,panic=2}
+look=look or {cur_dir=0,fire_point=10}
+CSightParams=CSightParams or {eSightTypeAnimationDirection=11}
 function game.get_game_time()
     local t=game.CTime()
     t:set(unpack(registry["xray.alife.clock"]))
@@ -111,15 +116,27 @@ function bridge.post_look(smart,id,saved)
     if not level.patrol_path_exists(name) then return end
     local look=patrol(name)
     local flag=patrol(walk):flags(0)
+    local info=utils_obj.path_parse_waypoints(name)
     local index
     if flag:get()==0 then
         index=0
     elseif saved and saved>=0 and saved<look:count() and look:flags(saved):equal(flag) then
         index=saved
     else
-        index=move_mgr.choose_look_point(look,utils_obj.path_parse_waypoints(name),flag)
+        index=move_mgr.choose_look_point(look,info,flag)
     end
-    if index then registry["xray.alife.result"]=index.." "..name end
+    if index then
+        local state=ini:r_string_ex(active,"def_state_standing") or "guard"
+        if flag:get()~=0 and info[index].a then
+            state=xr_logic.pick_section_from_condlist(db.actor,alife():object(id),info[index].a) or state
+        end
+        local def=state_lib and state_lib.states[state]
+        local posture="other"
+        if def and def.mental==anim.free and def.bodystate==move.standing and def.movement==move.stand then
+            posture=def.weapon=="unstrapped" and "ready" or "relaxed"
+        end
+        registry["xray.alife.result"]=index.." "..posture.." "..name
+    end
 end
 function bridge.stalker(id,community,profile,name,rank,reputation)
     local obj=assert(alife():object(id))

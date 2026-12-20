@@ -4,6 +4,9 @@
 
 ### Added
 
+- Online stalkers now use installed skeletal animation cycles for forward walking and relaxed standing at fixed guard posts.
+- Les stalkers en ligne utilisent désormais les animations squelettiques installées pour marcher et monter la garde à un poste fixe.
+
 - At a fixed guard post, the stalker faces the look point chosen by Anomaly’s Lua movement manager.
 - À un poste de garde fixe, le stalker se tourne vers le point de regard choisi par le gestionnaire de déplacement Lua d’Anomaly.
 

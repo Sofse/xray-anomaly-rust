@@ -1039,6 +1039,39 @@ impl OmfMotions {
         accumulate_world_pose(skeleton, &local_by_skel_id)
     }
 
+    /// Evaluate one cycle per named bone partition. Compose the local keys
+    /// together before computing world matrices so head and torso inherit
+    /// motion from the lower body even when their cycle lengths differ.
+    pub fn evaluate_partition_cycles(
+        &self,
+        skeleton: &OgfSkeleton,
+        cycles: &[(&str, &str)],
+        seconds: f32,
+    ) -> Result<Vec<XRayMatrix>, FormatError> {
+        let invalid = FormatError::InvalidValue;
+        if cycles.len() != self.partitions.len() || !seconds.is_finite() {
+            return Err(invalid("invalid partition cycle set"));
+        }
+        let remap = self.map_bones_to_skeleton(skeleton)?;
+        let mut local = vec![crate::ogf::XRAY_IDENTITY_MATRIX; remap.len()];
+        for (index, part) in self.partitions.iter().enumerate() {
+            let (_, name) = cycles.iter().find(|(key, _)| *key == part.name)
+                .ok_or(invalid("missing partition cycle"))?;
+            let (_, def) = self.find_def(name).filter(|(_, def)| {
+                !def.is_fx() && usize::from(def.bone_or_part) == index
+            }).ok_or(invalid("wrong motion partition"))?;
+            let clip = self.clips.get(usize::from(def.motion))
+                .filter(|clip| clip.tracks.len() == remap.len() && clip.frame_count > 0)
+                .ok_or(invalid("invalid partition clip"))?;
+            let time = (seconds * def.speed).rem_euclid(clip.duration_seconds());
+            for bone in &part.bones {
+                let track = bone.motion_bone_index as usize;
+                local[usize::from(remap[track])] = clip.tracks[track].sample_at_time(time).to_matrix();
+            }
+        }
+        accumulate_world_pose(skeleton, &local)
+    }
+
     /// Evaluate blended model-space pose matrices across two clips using per-bone quaternion SLERP
     /// + translation LERP before hierarchical FK composition (`CKinematicsAnimated::LL_BoneMatrixBuild`).
     pub fn evaluate_blended_pose(
@@ -1543,6 +1576,26 @@ mod tests {
         assert!((world_mats[1][3][0] - 2.0).abs() < 1e-4);
         assert!((world_mats[1][3][1] - 7.5).abs() < 1e-4);
         assert!((world_mats[1][3][2] - 3.0).abs() < 1e-4);
+
+        // Independent leg cycle moves the parent. The torso track still
+        // samples the first clip at its own speed and inherits that offset.
+        let mut layered = omf;
+        let pelvis = layered.partitions[0].bones.pop().unwrap();
+        layered.partitions.push(MotionPartition { name: "legs".into(), bones: vec![pelvis] });
+        let mut legs = layered.clips[0].clone();
+        legs.tracks[1].translation = BoneTranslationKeys::Static { init_t: [0., 4., 0.] };
+        layered.clips.push(legs);
+        layered.defs.push(MotionDef {
+            name: "step".into(), motion: 1, bone_or_part: 1, ..layered.defs[0].clone()
+        });
+        let pose = layered.evaluate_partition_cycles(
+            &skel, &[("legs", "step"), ("default", "idle_0")], SAMPLE_SPF / 1.5,
+        ).unwrap();
+        assert!((pose[0][3][1] - 4.).abs() < 1e-4);
+        assert!((pose[1][3][1] - 10.).abs() < 1e-4);
+        assert!(layered.evaluate_partition_cycles(
+            &skel, &[("legs", "idle_0"), ("default", "step")], 0.,
+        ).is_err());
     }
 
     #[test]

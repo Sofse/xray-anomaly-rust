@@ -77,6 +77,9 @@ impl EngineRuntime {
         self.scripts.load_anomaly_namespace("axr_companions")?;
         // Installs the stock exclusive-job conditions for traders and technicians.
         self.scripts.load_anomaly_namespace("axr_trade_manager")?;
+        if let Err(error) = self.scripts.load_anomaly_namespace("state_lib") {
+            eprintln!("[alife] resident animation states unavailable: {error}");
+        }
         let managed = manager
             .extra_chunks
             .iter()
@@ -184,7 +187,9 @@ impl EngineRuntime {
                     .filter(|j| j.section == section && j.path == path)
                     .and_then(|j| j.look.as_ref())
                     .map(|(_, n)| *n);
-                let look = self.scripts.post_look(smart, id, saved)?;
+                let pose = self.scripts.post_look(smart, id, saved)?;
+                let unstrapped = pose.as_ref().and_then(|p| p.2);
+                let look = pose.map(|(name, index, _)| (name, index));
                 sim.local_jobs.insert(
                     id,
                     crate::alife_manager::LocalJob {
@@ -193,6 +198,7 @@ impl EngineRuntime {
                         path,
                         point,
                         look,
+                        unstrapped,
                     },
                 );
             } else {
@@ -422,7 +428,12 @@ mod tests {
     fn runtime(vfs: Arc<VirtualFileSystem>, save: Option<&[u8]>, automatic: bool) -> EngineRuntime {
         let mut config = EngineConfig::default();
         config.window.visible = false;
-        let mut rt = EngineRuntime::new(config, false).unwrap();
+        let draw_guards =
+            !automatic && save.is_some() && std::env::var_os("XRAY_GUARD_DX12").is_some();
+        let mut rt = EngineRuntime::new(config, draw_guards).unwrap();
+        if draw_guards {
+            rt.vfs = Some(vfs.clone());
+        }
         rt.scripts.attach_vfs(vfs.clone());
         rt.scripts.bootstrap_anomaly("-fsltx stock").unwrap();
         rt.scripts.set_alife_active(true);
@@ -614,8 +625,17 @@ mod tests {
         assert_eq!(unique.len(), members.len());
         let (&guard, job) = jobs.iter().find(|(_, j)| !j.path.is_empty()).unwrap();
         let post = sim.patrol_paths[&job.path].points[job.point].clone();
+        assert_eq!(job.unstrapped, Some(true));
+        assert!(jobs.values().any(|j| j.unstrapped == Some(false)));
         let start = sim.entities[&guard].position;
         let ai = rt.world.as_ref().unwrap().level_ai.as_ref().unwrap();
+        let mut poses = crate::render_bridge::stalker::PoseCache::default();
+        sim.step_online_squads(0.1, ai);
+        assert_eq!(sim.stalker_gait(guard), Some((true, true)));
+        let walk = poses
+            .pose(&vfs, sim, guard, &rt.inventory, 0.1)
+            .expect("walking pose");
+        assert!(walk.iter().any(|mesh| !mesh.indices.is_empty()));
         for _ in 0..1200 {
             sim.step_online_squads(0.1, ai);
             if sim.entities[&guard].level_vertex_id == post.level_vertex_id
@@ -624,6 +644,18 @@ mod tests {
                 break;
             }
         }
+        sim.step_online_squads(0.1, ai);
+        assert_eq!(sim.stalker_gait(guard), Some((false, true)));
+        let idle = poses
+            .pose(&vfs, sim, guard, &rt.inventory, 0.1)
+            .expect("guard pose");
+        let later = poses.pose(&vfs, sim, guard, &rt.inventory, 0.45).unwrap();
+        assert!(idle != walk && idle != later);
+        assert!(
+            idle.iter()
+                .flat_map(|mesh| &mesh.vertices)
+                .all(|v| v.position.iter().all(|x| x.is_finite()))
+        );
         let resident = &sim.entities[&guard];
         eprintln!(
             "Resident {guard} moved from {start:?} to {:?} for {post:?}",
@@ -643,6 +675,26 @@ mod tests {
         let mut rt = runtime(vfs.clone(), Some(&bytes), false);
         rt.start_cordon_planning(&vfs).unwrap();
         assert_eq!(rt.alife.as_ref().unwrap().local_jobs, jobs);
+        let restored = poses
+            .pose(&vfs, rt.alife.as_ref().unwrap(), guard, &rt.inventory, 0.1)
+            .unwrap();
+        assert!(restored == idle);
+        if std::env::var_os("XRAY_GUARD_DX12").is_some() {
+            let [x, y, z] = post.pos;
+            rt.camera.position = [x, y + 1.1, z - 3.];
+            rt.camera.yaw = 0.;
+            rt.camera.pitch = 0.;
+            rt.elapsed_sec = 0.1;
+            rt.render_world_frame(0.016).unwrap();
+            let draws = rt
+                .render_bridge
+                .as_ref()
+                .unwrap()
+                .last_stats
+                .gbuffer_animated_draws;
+            eprintln!("Restored guard animated DX12 draws {draws}");
+            assert!(draws > 0);
+        }
         rt.execute_script(format!("assert(alife_object({id}).current_action==1); SIMBOARD.smarts[{target}].smrt.locked=true").as_bytes(),"@change_task.script").unwrap();
         rt.cancel_cordon_task(id).unwrap();
         assert!(rt.alife.as_ref().unwrap().local_jobs.is_empty());

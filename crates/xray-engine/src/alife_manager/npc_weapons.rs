@@ -33,7 +33,7 @@ impl AlifeManager {
         true
     }
 
-    fn npc_weapon(&self, npc: u16) -> Option<u16> {
+    pub(crate) fn npc_weapon(&self, npc: u16) -> Option<u16> {
         let id = self.npc_weapons.get(&npc)?.id;
         let owner = self.entities.get(&npc)?;
         let item = self.server_items.get(&id)?;
