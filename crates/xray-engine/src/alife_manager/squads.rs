@@ -474,6 +474,10 @@ impl AlifeManager {
                     write!(jobs, "\t{}", wait.as_nanos()).unwrap();
                 }
             }
+            if let Some(a) = &job.animpoint {
+                // A cover job has no patrol look point or remaining wait.
+                write!(jobs, "\t\t\t{} {} {}", a.cover, a.state, a.clip).unwrap();
+            }
             jobs.push('\n');
         }
         if !jobs.is_empty() {
@@ -510,6 +514,14 @@ impl AlifeManager {
                     let look_remaining = parts.next()
                         .and_then(|ns| ns.parse().ok())
                         .map(std::time::Duration::from_nanos);
+                    let animpoint = parts.next().and_then(|s| {
+                        let mut fields = s.split_whitespace();
+                        Some(Animpoint {
+                            cover: fields.next()?.parse().ok()?,
+                            state: fields.next()?.into(),
+                            clip: fields.next()?.into(),
+                        })
+                    });
                     let fields: Vec<_> = line.splitn(5, ' ').collect();
                     if let [id, smart, point, section, path] = fields.as_slice()
                         && let (Ok(id), Ok(smart), Ok(point)) =
@@ -522,6 +534,7 @@ impl AlifeManager {
                         self.local_jobs.insert(
                             id,
                             LocalJob {
+                                animpoint,
                                 smart,
                                 point,
                                 section: section.to_string(),

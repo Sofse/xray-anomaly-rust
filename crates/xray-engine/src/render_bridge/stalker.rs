@@ -47,6 +47,7 @@ pub(crate) struct PoseCache {
 
 #[derive(PartialEq)]
 pub(crate) struct StalkerPose {
+    pub at_animpoint: bool,
     #[cfg(test)]
     pub torso: String,
     pub surfaces: Vec<SkinnedMeshPart>,
@@ -211,11 +212,15 @@ impl PoseCache {
             .entry(visual.to_owned())
             .or_insert_with(|| Rig::load(vfs, visual))
             .as_ref()?;
-        let motions = self
-            .libraries
-            .entry(rig.reference.clone())
-            .or_insert_with(|| load_omf_from_vfs(vfs, &rig.reference).ok())
-            .as_ref()?;
+        let skeleton = rig.model.skeleton.as_ref()?;
+        let camp = if !walking && combat.is_none() {
+            alife
+                .local_jobs
+                .get(&id)
+                .and_then(|job| job.animpoint.as_ref())
+        } else {
+            None
+        };
         let weapon = if combat.is_some() {
             Some(alife.server_items().get(&alife.npc_weapon(id)?)?)
         } else if posture != WeaponPosture::Hidden {
@@ -243,58 +248,91 @@ impl PoseCache {
             .map_or(0, |(item, cfg)| {
                 cfg.read_i32(&item.section, "animation_slot", 0)
             });
-        let (legs, torso, torso_time) = if let Some(motion) = combat {
-            let cover = alife.npc_combat_state(id)?.0 == NpcCombatAction::Cover;
-            let body = if cover { "cr" } else { "norm" };
-            let cfg = inventory.item_settings.as_ref()?;
-            let condition = cfg
-                .read_str(&entity.section, "condition_sect")
-                .unwrap_or("");
-            let limping = entity.health < cfg.read_f32(condition, "limping_threshold", 0.);
-            let legs = if walking {
-                let gait = if limping { "walk" } else { "run" };
-                let dir = direction(entity.velocity, entity.angle[1]);
-                format!("{body}_{gait}_{dir}_0")
-            } else {
-                format!("{body}_idle_0")
-            };
-            let (torso, time) = combat_torso(motions, body, slot, motion, walking && !limping, now);
-            (legs, torso, time)
+        let (pose, torso) = if let Some(camp) = camp {
+            let mut sample = None;
+            for name in &skeleton.motion_refs {
+                let Some(library) = self
+                    .libraries
+                    .entry(name.clone())
+                    .or_insert_with(|| load_omf_from_vfs(vfs, name).ok())
+                    .as_ref()
+                else {
+                    continue;
+                };
+                let Some((_, def)) = library.find_def(&camp.clip) else {
+                    continue;
+                };
+                let index = usize::from(def.motion);
+                let clip = library.clips.get(index)?;
+                let time = (now * def.speed).rem_euclid(clip.duration_seconds());
+                sample = Some(library.evaluate_skeleton_pose(skeleton, index, time).ok()?);
+                break;
+            }
+            (sample?, camp.clip.clone())
         } else {
-            let (legs, action) = if walking {
-                ("norm_walk_fwd_1", "walk")
+            let motions = self
+                .libraries
+                .entry(rig.reference.clone())
+                .or_insert_with(|| load_omf_from_vfs(vfs, &rig.reference).ok())
+                .as_ref()?;
+            let (legs, torso, torso_time) = if let Some(motion) = combat {
+                let cover = alife.npc_combat_state(id)?.0 == NpcCombatAction::Cover;
+                let body = if cover { "cr" } else { "norm" };
+                let cfg = inventory.item_settings.as_ref()?;
+                let condition = cfg
+                    .read_str(&entity.section, "condition_sect")
+                    .unwrap_or("");
+                let limping = entity.health < cfg.read_f32(condition, "limping_threshold", 0.);
+                let legs = if walking {
+                    let gait = if limping { "walk" } else { "run" };
+                    let dir = direction(entity.velocity, entity.angle[1]);
+                    format!("{body}_{gait}_{dir}_0")
+                } else {
+                    format!("{body}_idle_0")
+                };
+                let (torso, time) =
+                    combat_torso(motions, body, slot, motion, walking && !limping, now);
+                (legs, torso, time)
             } else {
-                ("norm_idle_1", "idle")
+                let (legs, action) = if walking {
+                    ("norm_walk_fwd_1", "walk")
+                } else {
+                    ("norm_idle_1", "idle")
+                };
+                (
+                    legs.to_owned(),
+                    format!("norm_torso_{slot}_{action}_1"),
+                    now,
+                )
             };
-            (
-                legs.to_owned(),
-                format!("norm_torso_{slot}_{action}_1"),
-                now,
-            )
+            let cycles = [
+                ("legs", legs.as_str()),
+                ("torso", torso.as_str()),
+                ("head", "head_idle_0"),
+            ];
+            let pose = motions
+                .evaluate_partition_times(rig.model.skeleton.as_ref()?, &cycles, |part| {
+                    if part == "torso" { torso_time } else { now }
+                })
+                .ok()?;
+            (pose, torso)
         };
-        let cycles = [
-            ("legs", legs.as_str()),
-            ("torso", torso.as_str()),
-            ("head", "head_idle_0"),
-        ];
-        let pose = motions
-            .evaluate_partition_times(rig.model.skeleton.as_ref()?, &cycles, |part| {
-                if part == "torso" { torso_time } else { now }
-            })
-            .ok()?;
         let palette = BonePalette::from_model_transforms_with_bind(&rig.bind, &pose).ok()?;
-        let weapon = weapon.and_then(|item| {
-            weapon_model(
-                strapped,
-                torso.contains("_reload_"),
-                inventory,
-                &entity.section,
-                &item.section,
-                rig.model.skeleton.as_ref()?,
-                &pose,
-            )
-        });
+        let weapon = weapon
+            .filter(|_| camp.is_none() || strapped || posture == WeaponPosture::InHand)
+            .and_then(|item| {
+                weapon_model(
+                    strapped,
+                    torso.contains("_reload_"),
+                    inventory,
+                    &entity.section,
+                    &item.section,
+                    rig.model.skeleton.as_ref()?,
+                    &pose,
+                )
+            });
         Some(StalkerPose {
+            at_animpoint: camp.is_some(),
             #[cfg(test)]
             torso,
             surfaces: skin_ogf_hierarchy(&rig.model, &palette).ok()?,

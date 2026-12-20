@@ -111,6 +111,43 @@ impl ScriptEngine {
         }
         self.execute(code.as_bytes(), "@xray/patrols.lua")
     }
+    pub fn register_cover(&mut self, id: u16, description: &str) -> Result<(), ScriptError> {
+        self.execute(
+            format!(
+                "debug.getregistry()['xray.alife.planning'].cover({id},{})",
+                lua_string(description)
+            )
+            .as_bytes(),
+            "@xray/cover.lua",
+        )
+    }
+
+    pub fn animpoint(
+        &mut self,
+        smart: u16,
+        id: u16,
+        saved: &str,
+    ) -> Result<Option<(u16, String, String, WeaponPosture)>, ScriptError> {
+        let row = self.planning_result(&format!(
+            "debug.getregistry()['xray.alife.planning'].animpoint({smart},{id},{})",
+            lua_string(saved)
+        ))?;
+        let fields: Vec<_> = row.split_whitespace().collect();
+        let [cover, state, clip, weapon] = fields.as_slice() else {
+            return Ok(None);
+        };
+        let posture = match *weapon {
+            "strapped" => WeaponPosture::Strapped,
+            "unstrapped" => WeaponPosture::InHand,
+            "none" => WeaponPosture::Hidden,
+            _ => return Ok(None),
+        };
+        Ok(cover
+            .parse()
+            .ok()
+            .map(|id| (id, (*state).into(), (*clip).into(), posture)))
+    }
+
     pub fn post_look(
         &mut self,
         smart: u16,

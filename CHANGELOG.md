@@ -4,6 +4,9 @@
 
 ### Added
 
+- At `esc_smart_terrain_5_7` in the Cordon, a squad member can now walk to an assigned camp seat and use its seated animation while another stands guard.
+- Au Cordon, sur `esc_smart_terrain_5_7`, un membre de l’escouade peut rejoindre sa place au camp et s’asseoir pendant qu’un autre monte la garde.
+
 - Stationary guards now change their gaze on the schedule defined by the patrol points. Saving preserves the remaining wait.
 - Les gardes à poste fixe changent de direction selon les délais des points de patrouille. La sauvegarde conserve le temps restant.
 

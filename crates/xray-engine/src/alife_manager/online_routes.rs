@@ -226,6 +226,11 @@ impl AlifeManager {
             return Some((true, xray_script::WeaponPosture::InHand));
         }
         let job = self.local_jobs.get(&id)?;
+        if let Some(a) = &job.animpoint
+            && member.position != self.entity(a.cover)?.position
+        {
+            return None;
+        }
         Some((false, job.posture?))
     }
 
@@ -387,10 +392,17 @@ impl AlifeManager {
             if s.human.monster.smart_terrain_id != job.smart || !s.human.monster.task_reached {
                 continue;
             }
-            let Some(patrol) = self.patrol_paths.get(&job.path) else {
-                continue;
-            };
-            let Some(point) = patrol.points.get(job.point) else {
+            let patrol = self.patrol_paths.get(&job.path);
+            let cover = job
+                .animpoint
+                .as_ref()
+                .and_then(|a| self.entity(a.cover))
+                .filter(|e| e.role == EntityRole::SmartCover);
+            let (pos, level_id, game_id) = if let Some(c) = cover {
+                (c.position, c.level_vertex_id, c.game_vertex_id)
+            } else if let Some(point) = patrol.and_then(|p| p.points.get(job.point)) {
+                (point.pos, point.level_vertex_id, point.game_vertex_id)
+            } else {
                 continue;
             };
             let Some(game) = self.game_graph() else {
@@ -400,27 +412,25 @@ impl AlifeManager {
                 continue;
             };
             let level = member_vertex.level_id;
-            let destination = game.vertices.get(point.game_vertex_id as usize);
+            let destination = game.vertices.get(game_id as usize);
             if destination.is_some_and(|v| v.level_id != level)
                 || game
                     .cross_table_for_level(level)
                     .is_some_and(|t| t.header.level_guid != ai.header.guid)
-                || !point.pos.iter().all(|n| n.is_finite())
+                || !pos.iter().all(|n| n.is_finite())
             {
                 continue;
             }
-            let Some(goal) = Some(point.level_vertex_id)
+            let Some(goal) = Some(level_id)
                 .filter(|&v| {
                     ai.vertex_position(v)
-                        .is_some_and(|p| distance(p, point.pos) <= ai.header.cell_size * 2.)
+                        .is_some_and(|p| distance(p, pos) <= ai.header.cell_size * 2.)
                 })
-                .or_else(|| nearby_node(ai, point.pos))
+                .or_else(|| nearby_node(ai, pos))
             else {
                 continue;
             };
-            let endpoint = ai
-                .vertex_contains_xz(goal, point.pos[0], point.pos[2])
-                .then_some(point.pos);
+            let endpoint = ai.vertex_contains_xz(goal, pos[0], pos[2]).then_some(pos);
             let zones = zones.get_or_insert_with(restrictions);
             let mut route = Route::prepare(
                 old.remove(&id),
@@ -443,7 +453,7 @@ impl AlifeManager {
             };
             route.moved = route.position != m.position;
             let vertex = if node == goal && destination.is_some() {
-                point.game_vertex_id
+                game_id
             } else {
                 game.resolve_game_vertex_from_level(level, node)
                     .map(|p| p.0)
@@ -472,12 +482,20 @@ impl AlifeManager {
                     facing.push((id, dx.atan2(dz)));
                 }
             }
-            if done && let Some(next) = next_point(patrol, job.point, &mut cache.patrol_seed) {
+            if done && let Some(c) = cover {
+                // xr_animpoint angle_to_direction uses Fvector::setHP.
+                facing.push((id, -c.angle[1]));
+            }
+            if done
+                && let Some(patrol) = patrol
+                && let Some(next) = next_point(patrol, job.point, &mut cache.patrol_seed)
+            {
                 progress.push((id, next));
             }
             cache.paths.insert(id, route);
         }
-        let elapsed = std::time::Duration::try_from_secs_f32(dt).unwrap_or(std::time::Duration::MAX);
+        let elapsed =
+            std::time::Duration::try_from_secs_f32(dt).unwrap_or(std::time::Duration::MAX);
         for id in waiting {
             if let Some(left) = &mut self.local_jobs.get_mut(&id).unwrap().look_remaining {
                 *left = left.saturating_sub(elapsed);
@@ -720,6 +738,7 @@ mod tests {
         sim.local_jobs.insert(
             member,
             LocalJob {
+                animpoint: None,
                 smart: target.id,
                 section: format!("logic@{path}"),
                 path: path.into(),

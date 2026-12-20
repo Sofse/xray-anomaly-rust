@@ -63,8 +63,9 @@ function CALifeSmartTerrainTask(gvid,lvid,pos)
     graph:vertex(gvid)
     return setmetatable({gvid=gvid,lvid=lvid,pos=pos,path=path},task)
 end
-function bridge.cover(id)
+function bridge.cover(id,description)
     local obj=assert(alife():object(id))
+    obj.description=function() return description end
     obj:on_before_register()
     obj:on_register()
     bridge.covers[id]=obj
@@ -99,6 +100,37 @@ function bridge.job(smart,id,prior)
         assert(zone.npc_by_job_section[job.section]==id)
         registry["xray.alife.result"]=job.section.." "..(job.alife_task and job.alife_task.path or "")
     end
+end
+-- xr_animpoint:calculate_position resolves the active section against the
+-- registered server cover. Keep the chosen seat across planner ticks.
+function bridge.animpoint(smart,id,saved)
+    registry["xray.alife.result"]=""
+    local zone=assert(bridge.smarts[smart])
+    local job=assert(zone:getJob(id))
+    local ini=job.ltx or zone.ltx
+    local active=ini:r_string_ex(job.section,"active")
+    if not active or not active:match("^animpoint@") then return end
+    local name=ini:r_string_ex(active,"cover_name")
+    local cover=name and se_smart_cover.registered_smartcovers[name]
+    if not cover or not state_lib or not state_mgr_animstate_list_animpoint then return end
+    local state=cover:description()
+    local function seat(s) return s=="animpoint_sit" or s=="animpoint_sit_ass" or s=="animpoint_sit_knee" end
+    if seat(state) then
+        if seat(saved) then state=saved
+        else
+            local r=math.random(1,100)
+            state=r>66 and "animpoint_sit_ass" or r>33 and "animpoint_sit_knee" or "animpoint_sit"
+        end
+    end
+    local explicit=ini:r_string_ex(active,"avail_animations")
+    if explicit then state=explicit end
+    local def=state_lib.states[state]
+    if not def or not def.animstate then return end
+    bridge.animstates=bridge.animstates or state_mgr_animstate_list_animpoint.add_animation_list()
+    local entry=bridge.animstates[def.animstate]
+    local idle=entry and entry.idle and entry.idle[0]
+    if type(idle)~="string" then return end
+    registry["xray.alife.result"]=cover.id.." "..state.." "..idle.." "..def.weapon
 end
 -- Static walker posts use the same zero-based look selection as move_mgr.
 function bridge.post_look(smart,id,saved)

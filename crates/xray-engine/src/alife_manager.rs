@@ -35,7 +35,15 @@ mod online_routes;
 pub(crate) mod characters;
 pub mod cordon;
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Animpoint {
+    pub cover: u16,
+    pub state: String,
+    pub clip: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LocalJob {
+    pub animpoint: Option<Animpoint>,
     pub smart: u16,
     pub section: String,
     pub path: String,

@@ -80,6 +80,12 @@ impl EngineRuntime {
         if let Err(error) = self.scripts.load_anomaly_namespace("state_lib") {
             eprintln!("[alife] resident animation states unavailable: {error}");
         }
+        if let Err(error) = self
+            .scripts
+            .load_anomaly_namespace("state_mgr_animstate_list_animpoint")
+        {
+            eprintln!("[alife] animpoint cycles unavailable: {error}");
+        }
         let managed = manager
             .extra_chunks
             .iter()
@@ -124,10 +130,14 @@ impl EngineRuntime {
             .collect::<Vec<_>>();
         for id in covers {
             self.bind_planning_object(id, "SMRT_C_S")?;
-            self.scripts.execute(
-                format!("debug.getregistry()['xray.alife.planning'].cover({id})").as_bytes(),
-                "@xray/cover.lua",
-            )?;
+            if let Some(xray_formats::scop::ScopAlifePayload::SmartCover(cover)) =
+                self.alife.as_ref().unwrap().entities[&id]
+                    .source_scop
+                    .as_ref()
+                    .map(|s| &s.payload)
+            {
+                self.scripts.register_cover(id, &cover.description)?;
+            }
         }
         for s in &smarts {
             self.bind_planning_object(s.id, "SMRTTRRN")?;
@@ -186,14 +196,28 @@ impl EngineRuntime {
                 let prior = prior.filter(|j| j.section == section && j.path == path);
                 // Population updates must not reroll a standing action before
                 // its timeout. Restored jobs still need their Lua posture.
-                if prior
-                    .is_some_and(|j| j.look.is_some() && j.posture.is_some() && j.point == point)
-                {
+                if prior.is_some_and(|j| {
+                    (j.look.is_some() || j.animpoint.is_some())
+                        && j.posture.is_some()
+                        && j.point == point
+                }) {
                     continue;
                 }
                 let saved = prior.and_then(|j| j.look.as_ref()).map(|(_, n)| *n);
                 let pose = self.scripts.post_look(smart, id, saved)?;
-                let posture = pose.as_ref().and_then(|p| p.posture);
+                let mut posture = pose.as_ref().and_then(|p| p.posture);
+                let mut animpoint = None;
+                if path.is_empty() {
+                    let saved = prior
+                        .and_then(|j| j.animpoint.as_ref())
+                        .map_or("", |a| a.state.as_str());
+                    if let Some((cover, state, clip, weapon)) =
+                        self.scripts.animpoint(smart, id, saved)?
+                    {
+                        posture = Some(weapon);
+                        animpoint = Some(crate::alife_manager::Animpoint { cover, state, clip });
+                    }
+                }
                 let look_remaining = pose.as_ref().and_then(|p| {
                     let wait = p.wait?;
                     let remaining = prior
@@ -209,6 +233,7 @@ impl EngineRuntime {
                 sim.local_jobs.insert(
                     id,
                     crate::alife_manager::LocalJob {
+                        animpoint,
                         smart,
                         section,
                         path,
@@ -918,6 +943,68 @@ mod tests {
             sim.step_online_squads(wait, ai);
         }
         assert!(changed);
+        let sim = rt.alife.as_mut().unwrap();
+        let camp = sim.local_jobs[&member]
+            .animpoint
+            .clone()
+            .expect("assigned camp seat");
+        let cover = &sim.entities[&camp.cover];
+        assert_eq!(cover.name, "esc_smart_terrain_5_7_animpoint_kamp2");
+        let (seat, yaw, node) = (cover.position, -cover.angle[1], cover.level_vertex_id);
+        let ai = rt.world.as_ref().unwrap().level_ai.as_ref().unwrap();
+        for _ in 0..800 {
+            sim.step_online_squads(0.1, ai);
+            if sim.entities[&member].position == seat {
+                break;
+            }
+        }
+        sim.step_online_squads(0.1, ai);
+        let resident = &sim.entities[&member];
+        eprintln!(
+            "Camp {camp:?} at {:?}, expected {seat:?} node {node}",
+            resident.position
+        );
+        assert_eq!(resident.position, seat);
+        assert_eq!(resident.angle[1], yaw);
+        assert_eq!(resident.level_vertex_id, node);
+        let sitting = poses
+            .pose(&vfs, sim, member, &rt.inventory, 0.1)
+            .expect("seated pose");
+        assert_eq!(sitting.torso, camp.clip);
+        let later = poses.pose(&vfs, sim, member, &rt.inventory, 0.6).unwrap();
+        assert!(sitting.surfaces != later.surfaces);
+        assert!(
+            sitting
+                .surfaces
+                .iter()
+                .flat_map(|m| &m.vertices)
+                .all(|v| v.position.iter().all(|n| n.is_finite()))
+        );
+        let bytes = sim.export_to_scop(None).to_anomaly_scop_bytes().unwrap();
+        drop(rt);
+        let mut rt = runtime(vfs.clone(), Some(&bytes), false);
+        rt.start_cordon_planning(&vfs).unwrap();
+        let restored = rt.alife.as_ref().unwrap();
+        assert_eq!(restored.local_jobs[&member].animpoint.as_ref(), Some(&camp));
+        assert_eq!(restored.entities[&member].position, seat);
+        assert!(
+            poses
+                .pose(&vfs, restored, member, &rt.inventory, 0.1)
+                .unwrap()
+                == sitting
+        );
+        if std::env::var_os("XRAY_GUARD_DX12").is_some() {
+            rt.camera.position = [seat[0], seat[1] + 0.8, seat[2] - 2.];
+            rt.render_world_frame(0.016).unwrap();
+            let draws = rt
+                .render_bridge
+                .as_ref()
+                .unwrap()
+                .last_stats
+                .gbuffer_animpoint_draws;
+            eprintln!("Camp DX12 animpoint draws {draws}");
+            assert!(draws > 0);
+        }
         for (index, mid) in members.iter().enumerate() {
             let sim = rt.alife.as_ref().unwrap();
             assert!(sim.server_items().values().any(|i| i.parent_id == *mid));
