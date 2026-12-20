@@ -1,5 +1,9 @@
 # Cartographie de travail du portage — 18 décembre 2026
 
+## Perception en ligne
+
+Dans `crates/xray-engine/src/alife_manager/npc_combat.rs`, `Vision::exposure` et le rayon CFORM alimentent `Track::observe`. Le sélecteur conserve la dernière observation. `Brain::direct_sighting` conditionne les rapports et la lecture de l’arme dans `tactics.rs`. [Matrice IA](AI_PARITY_IMPLEMENTATION.md).
+
 ## Objets clients du niveau · 20 décembre 2026
 
 | Appel Lua | Source C++ | Source Rust | Vérification |

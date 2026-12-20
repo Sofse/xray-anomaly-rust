@@ -33,20 +33,60 @@ fn vision_accumulates_and_loss_preserves_the_observed_position() {
         decay: 0.01,
         velocity_factor: 0.1,
         transparency_threshold: 0.6,
+        still_visible_ms: 0,
     };
-    assert_eq!(vision.exposure(0., [0., 0., -5.], 0., 0.06), 0.);
-    assert_eq!(vision.exposure(0., [0., 0., 70.], 0., 0.06), 0.);
-    let exposure = vision.exposure(0., [0., 0., 5.], 0., 0.06);
+    assert_eq!(
+        vision.exposure(0_f32.sin_cos(), [0., 0., -5.], 0., 0.06),
+        Sight::Lost
+    );
+    assert_eq!(
+        vision.exposure(0_f32.sin_cos(), [0., 0., 70.], 0., 0.06),
+        Sight::BeyondReach
+    );
+    let exposure = vision.exposure(0_f32.sin_cos(), [0., 0., 5.], 0., 0.06);
     let mut track = Track::default();
     track.observe(1, [0., 0., 5.], 0.06, vision, exposure);
     assert!(track.observation.is_none());
     track.observe(1, [0., 0., 5.], 0.12, vision, exposure);
     assert!(track.observation.unwrap().visible);
-    track.observe(1, [2., 0., 5.], 0.18, vision, 0.);
+    track.observe(1, [2., 0., 5.], 0.18, vision, Sight::Lost);
     let last = track.observation.unwrap();
     assert!(!last.visible);
     assert_eq!(last.position, [0., 0., 5.]);
     assert_eq!(last.observed_at, 0.12);
+    assert_eq!(track.evidence, 0.);
+    track.observe(1, [2., 0., 5.], 0.24, vision, exposure);
+    assert!(!track.observation.unwrap().visible);
+    let partial = track.evidence;
+    track.observe(1, [0., 0., 70.], 0.30, vision, Sight::BeyondReach);
+    assert_eq!(track.evidence, partial - vision.decay);
+    track.observe(1, [0., 0., 5.], 0.36, vision, exposure);
+    assert!(track.observation.unwrap().visible);
+    let danger = Vision {
+        still_visible_ms: 200,
+        ..vision
+    };
+    track.observe(1, [5.; 3], 0.56, danger, Sight::Lost);
+    assert!(track.observation.unwrap().visible);
+    assert_eq!(track.observation.unwrap().position, [0., 0., 5.]);
+    let mut observer = Brain {
+        target: track.observation,
+        last_think: Some(0.36),
+        ..Brain::default()
+    };
+    assert!(observer.direct_sighting().is_some());
+    observer.last_think = Some(0.56);
+    assert!(observer.direct_sighting().is_none());
+    track.observe(1, [5.; 3], 0.561, danger, Sight::Lost);
+    assert!(!track.observation.unwrap().visible);
+    assert_eq!(track.observation.unwrap().observed_at, 0.36);
+    assert_eq!(
+        vision.exposure(0_f32.sin_cos(), [0., 0., -0.01], 0., 0.01),
+        Sight::Lost
+    );
+    assert!(
+        matches!(vision.exposure(0_f32.sin_cos(), [0.,0.,0.01], 0., 0.01), Sight::InRange(v) if v < vision.threshold)
+    );
 }
 
 #[test]
@@ -259,6 +299,27 @@ fn stock_stalker(
     entity
 }
 
+fn thread_cpu_time() -> std::time::Duration {
+    use windows::Win32::{
+        Foundation::FILETIME,
+        System::Threading::{GetCurrentThread, GetThreadTimes},
+    };
+    let [mut start, mut end, mut kernel, mut user] = [FILETIME::default(); 4];
+    // SAFETY: the pseudo-handle refers to this thread and all outputs are live, distinct FILETIMEs.
+    unsafe {
+        GetThreadTimes(
+            GetCurrentThread(),
+            &mut start,
+            &mut end,
+            &mut kernel,
+            &mut user,
+        )
+    }
+    .unwrap();
+    let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    std::time::Duration::from_nanos((ticks(kernel) + ticks(user)) * 100)
+}
+
 #[test]
 #[ignore = "requires XRAY_ANOMALY_ROOT with original Anomaly 1.5.2 archives"]
 fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
@@ -437,7 +498,16 @@ fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
         others.standing
     );
     let vision = Vision::read(&settings, "stalker", false).unwrap();
-    assert!(vision.exposure(own.yaw, delta(own.eye(), torso(pair.1, 1.)), 0., 0.25) > 0.);
+    assert_eq!(vision.still_visible_ms, 0);
+    assert_eq!(
+        Vision::read(&settings, "stalker", true)
+            .unwrap()
+            .still_visible_ms,
+        200
+    );
+    assert!(
+        matches!(vision.exposure(own.yaw.sin_cos(), delta(own.eye(), torso(pair.1, 1.)), 0., 0.25), Sight::InRange(v) if v > 0.)
+    );
     let gun = crate::actor::ServerItem::from_loadout(
         &settings,
         "wpn_pm",
@@ -520,6 +590,36 @@ fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
     config.window.visible = false;
     let dx12 = std::env::var_os("XRAY_NPC_DX12").is_some();
     let mut rt = EngineRuntime::new(config, dx12).unwrap();
+    // Execute the unmodified stock callback with local bindings, without
+    // changing the globals used by the later Anomaly bootstrap.
+    let callback = vfs
+        .read_to_string_lossy("scripts/visual_memory_manager.script")
+        .unwrap();
+    for danger in [false, true] {
+        let v = Vision::read(&settings, "stalker", danger).unwrap();
+        for (distance, speed) in [(0.01_f32, 0.), (5., 1.), (20., 3.)] {
+            let Sight::InRange(value) =
+                v.exposure(0_f32.sin_cos(), [0., 0., distance], speed, 0.06)
+            else {
+                panic!("expected an in-range target");
+            };
+            // Native object_visible_distance clamps the dot product before acos.
+            let fraction = 0.99999_f32.acos() / v.half_fov;
+            let reach = (1. - fraction) * (v.range * v.max - v.range * v.min) + v.range * v.min;
+            let source = format!(
+                r#"
+                local level_weathers = {{ bLevelUnderground = false }}
+                local get_visible_value
+                {callback}
+                local expected = get_visible_value(nil,nil,0.06,{},1,{}, {speed},{reach},{distance},{})
+                assert(math.abs(expected - {value}) < 0.0001, expected)
+            "#,
+                v.quant, v.velocity_factor, v.always
+            );
+            rt.execute_script(source.as_bytes(), "@npc_test/stock_visual_memory")
+                .unwrap();
+        }
+    }
     rt.inventory.item_settings = Some(settings.clone());
     rt.alife = Some(manager);
     let mut poses = crate::render_bridge::stalker::PoseCache::default();
@@ -866,35 +966,42 @@ fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
     assert!(mgr.npc_combat_state(npc).is_none());
     // Register a small crowded encounter to measure the cost of the same
     // perception and tactical loop, excluding world and archive loading.
-    for index in 0..16 {
-        let own = graph.find_vertex_by_position(pair.0).unwrap();
-        let start = graph.vertices[own as usize].link(index % 4).unwrap_or(own);
-        let location = graph.vertex_position(start).unwrap();
-        let faction = if index % 2 == 0 { 5 } else { 13 };
-        let entity = stock_stalker(mgr.host_actor().unwrap(), location, pair.1, faction);
-        let id = mgr.register_constructed_server_entity(entity).unwrap();
-        mgr.level_spawn_origins.insert(
-            id,
-            crate::level_transition::canonical_level_name(&mode.level_dir),
+    for count in [8, 16, 32] {
+        let mut scene = mgr.clone();
+        let mgr = &mut scene;
+        let mut cover_workspace = AiSearchWorkspace::default();
+        for index in 0..count {
+            let own = graph.find_vertex_by_position(pair.0).unwrap();
+            let start = graph.vertices[own as usize].link(index % 4).unwrap_or(own);
+            let location = graph.vertex_position(start).unwrap();
+            let faction = if index % 2 == 0 { 5 } else { 13 };
+            let entity = stock_stalker(mgr.host_actor().unwrap(), location, pair.1, faction);
+            let id = mgr.register_constructed_server_entity(entity).unwrap();
+            mgr.level_spawn_origins.insert(
+                id,
+                crate::level_transition::canonical_level_name(&mode.level_dir),
+            );
+        }
+        let started = std::time::Instant::now();
+        let cpu = thread_cpu_time();
+        for tick in 1..=90 {
+            orders.clear();
+            mgr.step_npc_combat(
+                &CombatFrame {
+                    now: now + 4. + tick as f32 / 60.,
+                    ..frame
+                },
+                &mut cover_workspace,
+                &mut orders,
+            );
+        }
+        assert_eq!(mgr.combat.brains.len(), count);
+        eprintln!(
+            "Cordon fixture: 90 updates with {count} unarmed controllers in {:?} (CPU {:?})",
+            started.elapsed(),
+            thread_cpu_time() - cpu
         );
     }
-    let started = std::time::Instant::now();
-    for tick in 1..=90 {
-        orders.clear();
-        mgr.step_npc_combat(
-            &CombatFrame {
-                now: now + 4. + tick as f32 / 60.,
-                ..frame
-            },
-            &mut cover_workspace,
-            &mut orders,
-        );
-    }
-    assert_eq!(mgr.combat.brains.len(), 16);
-    eprintln!(
-        "Cordon fixture: 90 updates with 16 unarmed controllers in {:?}",
-        started.elapsed()
-    );
     eprintln!(
         "Cordon fixture: acquisition, PM reload, projectile hit, search, cover, faction and mutant targets, squad contact sharing and removal"
     );
@@ -1080,7 +1187,8 @@ fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
                         .gait_clip_name()
                         .is_some_and(|clip| clip.starts_with("stand_idle_"));
                 }
-                monster::MonsterGait::Walk | monster::MonsterGait::Smelling
+                monster::MonsterGait::Walk
+                | monster::MonsterGait::Smelling
                 | monster::MonsterGait::InjuredWalk => panic!("unexpected home walk during combat"),
                 monster::MonsterGait::Run => {
                     submitted_run |= submitted;

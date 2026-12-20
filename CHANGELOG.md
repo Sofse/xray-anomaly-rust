@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- NPC sight now respects the configured visibility delay and clears detection progress on lost sight. Squad reports and enemy weapon updates require a direct observation. See the [AI parity report](docs/AI_PARITY_IMPLEMENTATION.md).
+
 - Corrected the east-west heading of stalkers and mutants in the renderer. Synced the live actor’s online flag after client spawn so hostile NPCs can detect the player.
 - Correction de l’orientation est-ouest des stalkers et mutants et de la détection du joueur après son apparition. Le test des chiens utilise désormais le démarrage de session.
 

@@ -1,5 +1,9 @@
 # Portage Rust d’Anomaly 1.5.2 — où investir le prochain sprint
 
+## Suite de la tranche perception
+
+[État de la parité IA](AI_PARITY_IMPLEMENTATION.md). Comparer la perception de nuit et en souterrain, puis exposer `accessible` et `set_dest_level_vertex_id` sur le graphe actif. Vérifier la reprise d’une patrouille après interruption, bascule hors ligne et rechargement avant d’étendre les tactiques.
+
 ## Mise à jour du 20 décembre 2026
 
 Les distances et orientations de vector sont intégrées. La [carte des appels](LUA_API_DEPENDENCIES.md) place maintenant la résolution des objets actifs et leur position en tête des dépendances transversales à vérifier. Suivre un objet réel de object_by_id à position puis à une condition de mission lors du passage hors ligne. Étendre ensuite le [banc différentiel](CPP_RUST_DIFFERENTIAL_TESTS.md) aux changements de tâche et à la restauration. Le bilan du 18 décembre ci-dessous est historique.

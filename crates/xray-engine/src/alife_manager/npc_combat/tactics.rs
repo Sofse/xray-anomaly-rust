@@ -46,7 +46,7 @@ impl AlifeManager {
         };
         let distance = length(delta(own.position, target.position));
         let id = own.id;
-        if target.visible && effectiveness.is_some() {
+        if brain.direct_sighting().is_some() && effectiveness.is_some() {
             brain.enemy_weapon = Some((target.id, self.observed_weapon_type(target.id, frame)));
         } else if brain.enemy_weapon.is_some_and(|(id, _)| id != target.id) {
             brain.enemy_weapon = None;

@@ -1,5 +1,9 @@
 # Reprise du portage Lua pour Anomaly 1.5.2 solo
 
+## Mémoire visuelle des PNJ
+
+La perception en ligne applique le délai du profil LTX et distingue le contact récent de la vue directe pour le partage en groupe et l’identification de l’arme adverse. [Mesures, tests et limites](AI_PARITY_IMPLEMENTATION.md).
+
 ## Live client objects · 20 December 2026
 
 Original Lua can resolve online clients by network ID and read a vector copy and stored level vertex. Installed-data tests exercised `alife_create`, moving mutants, offline stalkers, item destruction, save restoration and the Cordon to Garbage transition. The paired actor probe agreed after movement on position and vertex. Initial coordinates and raw Lua identity differ. See the [implementation report](LIVE_OBJECT_API_IMPLEMENTATION.md) for coverage and remaining work. No interactive Rust validation.

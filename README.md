@@ -1,5 +1,7 @@
 # X-Ray Monolith — Rust engine for Anomaly
 
+[AI parity report](docs/AI_PARITY_IMPLEMENTATION.md) · NPCs now distinguish losing sight from exceeding their effective detection range. The last seen position stays fixed during the configured visibility delay. The Cordon test exercises this combat loop with stock assets.
+
 The [Lua API map](docs/LUA_API_DEPENDENCIES.md) links installed scripts to native export candidates. [Generated bindings](docs/CPP_RUST_GENERATORS.md) expose Rust vector math to LuaJIT. The [differential test](docs/CPP_RUST_DIFFERENTIAL_TESTS.md) compares ten cases against the original xrCore header.
 
 [Version française](README.fr.md) · [Changelog](CHANGELOG.md)

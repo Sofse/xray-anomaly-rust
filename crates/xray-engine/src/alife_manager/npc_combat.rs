@@ -39,6 +39,7 @@ pub struct NpcContact {
     pub id: u16,
     pub position: [f32; 3],
     pub observed_at: f32,
+    /// Includes the LTX grace period. Only a fresh sighting updates position.
     pub visible: bool,
 }
 
@@ -119,6 +120,11 @@ impl CombatState {
 }
 
 impl Brain {
+    fn direct_sighting(&self) -> Option<NpcContact> {
+        self.target
+            .filter(|c| c.visible && Some(c.observed_at) == self.last_think)
+    }
+
     fn due(&self, now: f32) -> bool {
         self.last_think
             .is_none_or(|last| now - last >= THINK_PERIOD)
@@ -266,6 +272,14 @@ struct Vision {
     decay: f32,
     velocity_factor: f32,
     transparency_threshold: f32,
+    still_visible_ms: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Sight {
+    Lost,
+    BeyondReach,
+    InRange(f32),
 }
 
 impl Vision {
@@ -288,27 +302,46 @@ impl Vision {
             quant: doc.read_f32(block, "time_quant", 0.001).max(f32::EPSILON),
             decay: doc.read_f32(block, "decrease_value", 0.).max(0.),
             velocity_factor: doc.read_f32(block, "velocity_factor", 0.),
+            still_visible_ms: doc
+                .read_str(block, "still_visible_time")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0),
             transparency_threshold: doc.read_f32(block, "transparency_threshold", 0.6),
         })
     }
 
-    fn exposure(self, yaw: f32, delta: [f32; 3], speed: f32, dt: f32) -> f32 {
-        let distance = length(delta);
-        if distance <= self.always {
-            return self.threshold;
+    fn exposure(self, forward: (f32, f32), delta: [f32; 3], speed: f32, dt: f32) -> Sight {
+        let [x, y, z] = delta;
+        let squared = x * x + y * y + z * z;
+        if !squared.is_finite() || self.half_fov <= 0. || self.range <= 0. {
+            return Sight::Lost;
         }
-        let forward = [yaw.sin(), 0., yaw.cos()];
-        let cos = (forward[0] * delta[0] + forward[2] * delta[2]) / distance;
-        let angle = cos.clamp(-1., 1.).acos();
-        if self.half_fov <= 0. || angle > self.half_fov {
-            return 0.;
+        let distance = squared.sqrt();
+        let angle = if distance == 0. {
+            0.
+        } else {
+            ((forward.0 * x + forward.1 * z) / distance)
+                .clamp(-0.99999, 0.99999)
+                .acos()
+        };
+        if angle > self.half_fov {
+            return Sight::Lost;
         }
-        let reach = self.range * (self.max + (self.min - self.max) * angle / self.half_fov);
-        if distance >= reach {
-            return 0.;
+        let min = self.range * self.min;
+        let max = self.range * self.max;
+        let reach = (1. - angle / self.half_fov) * (max - min) + min;
+        if distance > reach {
+            return Sight::BeyondReach;
         }
-        // Anomaly's visual_memory_manager.script uses reach as the denominator.
-        dt / self.quant * (1. + self.velocity_factor * speed) * (reach - distance) / reach
+        // CVisualMemoryManager::get_visible_value compares the effective
+        // range (not the target distance) before invoking the Lua formula.
+        if reach <= self.always + 0.001 {
+            return Sight::InRange(self.threshold);
+        }
+        // visual_memory_manager.script uses reach as the denominator.
+        Sight::InRange(
+            dt / self.quant * (1. + self.velocity_factor * speed) * (reach - distance) / reach,
+        )
     }
 }
 
@@ -394,23 +427,28 @@ fn visible_ray(frame: &CombatFrame<'_, '_>, from: [f32; 3], to: [f32; 3], thresh
 }
 
 impl Track {
-    fn observe(&mut self, id: u16, pos: [f32; 3], now: f32, vision: Vision, exposure: f32) {
-        if exposure > 0. {
-            self.evidence = (self.evidence + exposure).min(vision.threshold);
-            if self.evidence >= vision.threshold {
-                self.observation = Some(NpcContact {
-                    id,
-                    position: pos,
-                    observed_at: now,
-                    visible: true,
-                });
-                return;
+    fn observe(&mut self, id: u16, pos: [f32; 3], now: f32, vision: Vision, sight: Sight) {
+        match sight {
+            Sight::InRange(exposure) => {
+                self.evidence = (self.evidence + exposure).min(vision.threshold);
+                if self.evidence >= vision.threshold {
+                    self.observation = Some(NpcContact {
+                        id,
+                        position: pos,
+                        observed_at: now,
+                        visible: true,
+                    });
+                    return;
+                }
             }
-        } else {
-            self.evidence = (self.evidence - vision.decay).max(0.);
+            // Native update clears unprocessed evidence, but decays objects
+            // still supplied by feel_vision_get beyond the angular range.
+            Sight::BeyondReach => self.evidence = (self.evidence - vision.decay).max(0.),
+            Sight::Lost => self.evidence = 0.,
         }
         if let Some(old) = &mut self.observation {
-            old.visible = false;
+            let elapsed_ms = ((now - old.observed_at) * 1000.).round() as u32;
+            old.visible &= elapsed_ms <= vision.still_visible_ms;
         }
     }
 }
@@ -814,7 +852,9 @@ impl AlifeManager {
                 let pursuit = brain.controller.is_some() && brain.waypoint < brain.path.len();
                 let active_path = pursuit || self.online_routes.walking(id);
                 let health = self.entities[&id].health;
-                let home_walk = self.local_jobs.get(&id)
+                let home_walk = self
+                    .local_jobs
+                    .get(&id)
                     .and_then(|job| job.home)
                     .filter(|_| !pursuit && brain.target.is_none())
                     .map(|home| home.walk(health).0);
@@ -910,8 +950,8 @@ impl AlifeManager {
                 let Some(contact) = state
                     .brains
                     .get(&reporter)
-                    .and_then(|b| b.target)
-                    .filter(|c| c.visible && candidates.contains_key(&c.id))
+                    .and_then(Brain::direct_sighting)
+                    .filter(|c| candidates.contains_key(&c.id))
                 else {
                     continue;
                 };
@@ -945,42 +985,56 @@ impl AlifeManager {
         let weapon_factor = frame.settings.read_f32(sense, "weapon", 10.);
         let npc_factor = frame.settings.read_f32(sense, "npc", 1.);
         let threshold = frame.settings.read_f32(section, "sound_threshold", 0.5);
+        let eye = own.eye();
+        let forward = own.yaw.sin_cos();
         for other in candidates.values().filter(|o| {
             o.id != own.id
                 && (own.hostile_to(o, frame.relations) || hit.is_some_and(|h| h.id == o.id))
         }) {
             let center = torso(other.position, other.center);
-            let mut exposure = vision.exposure(own.yaw, delta(own.eye(), center), other.speed, dt);
-            if exposure > 0.
-                && !visible_ray(frame, own.eye(), center, vision.transparency_threshold)
-            {
-                exposure = 0.;
+            let mut sight = vision.exposure(forward, delta(eye, center), other.speed, dt);
+            // An out-of-range object needs an occlusion query only while
+            // there is evidence to decay. Sound remains independent.
+            let check_ray = match sight {
+                Sight::Lost => false,
+                Sight::BeyondReach => brain.tracks.get(&other.id).is_some_and(|t| t.evidence > 0.),
+                Sight::InRange(_) => true,
+            };
+            if check_ray && !visible_ray(frame, eye, center, vision.transparency_threshold) {
+                sight = Sight::Lost;
             }
-            let sound = [
-                (SoundKind::Gunshot, weapon_factor),
-                (SoundKind::Footstep, npc_factor),
-            ]
-            .into_iter()
-            .filter_map(|(kind, factor)| {
-                let s = sounds.get(&(other.id, kind))?;
-                let distance = length(delta(own.eye(), s.position));
-                if distance >= s.distance {
-                    return None;
-                }
-                let obstruction = if clear_ray(frame.bvh, own.eye(), s.position) {
-                    1.
-                } else {
-                    0.25
-                };
-                ((1. - distance / s.distance) * factor * obstruction * s.gain >= threshold)
-                    .then_some(s)
-            })
-            .max_by(|a, b| a.time.total_cmp(&b.time));
-            if exposure == 0. && sound.is_none() && !brain.tracks.contains_key(&other.id) {
+            let sound = if sounds.is_empty() {
+                None
+            } else {
+                [
+                    (SoundKind::Gunshot, weapon_factor),
+                    (SoundKind::Footstep, npc_factor),
+                ]
+                .into_iter()
+                .filter_map(|(kind, factor)| {
+                    let s = sounds.get(&(other.id, kind))?;
+                    let distance = length(delta(eye, s.position));
+                    if distance >= s.distance {
+                        return None;
+                    }
+                    let obstruction = if clear_ray(frame.bvh, eye, s.position) {
+                        1.
+                    } else {
+                        0.25
+                    };
+                    ((1. - distance / s.distance) * factor * obstruction * s.gain >= threshold)
+                        .then_some(s)
+                })
+                .max_by(|a, b| a.time.total_cmp(&b.time))
+            };
+            if !matches!(sight, Sight::InRange(_))
+                && sound.is_none()
+                && !brain.tracks.contains_key(&other.id)
+            {
                 continue;
             }
             let track = brain.tracks.entry(other.id).or_default();
-            track.observe(other.id, other.position, frame.now, vision, exposure);
+            track.observe(other.id, other.position, frame.now, vision, sight);
             if let Some(s) = sound
                 && track.observation.is_none_or(|c| c.observed_at < s.time)
             {
