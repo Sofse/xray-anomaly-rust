@@ -4,6 +4,9 @@
 
 ### Added
 
+- Connected Lua `level.object_by_id`, `:position()` and `:level_vertex_id()` to active ALife clients and the existing Factory. Added lifecycle tests and a [paired actor probe](docs/CPP_RUST_DIFFERENTIAL_TESTS.md#objets-clients).
+- Les scripts d’origine peuvent créer une escouade depuis un client actif. Les tests couvrent aussi les anciennes références après destruction et transition. Voir le [bilan et les écarts](docs/LIVE_OBJECT_API_IMPLEMENTATION.md).
+
 - Generated Lua vector bindings, installed-script dependency ranking and a paired xrCore/Rust test. ALife planning now shares native distance calculations with the original Lua scripts.
 - Génération des bindings vectoriels Lua, classement des dépendances des scripts installés et comparaison xrCore/Rust. La planification ALife partage les calculs de distance natifs avec les scripts originaux.
 

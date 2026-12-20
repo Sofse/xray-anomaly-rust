@@ -29,6 +29,7 @@ mod npc_combat;
 mod npc_weapons;
 pub use npc_combat::{NpcCombatAction, NpcContact};
 pub(crate) use npc_combat::{CombatFrame, CombatOrder, StalkerWeaponMotion};
+mod level_objects;
 mod spatial;
 mod squads;
 mod online_routes;
@@ -341,6 +342,8 @@ pub struct AlifeManager {
     server_items: BTreeMap<u16, crate::actor::ServerWeaponItem>,
     combat: npc_combat::CombatState,
     npc_weapons: BTreeMap<u16, npc_weapons::NpcWeapon>,
+    // IDs retired since the last Lua publication, including same-tick reuse.
+    retired_clients: BTreeSet<u16>,
     active_level: Option<String>,
     has_level_ai: bool,
     level_spawn_origins: BTreeMap<u16, String>,
@@ -387,6 +390,7 @@ impl Default for AlifeManager {
             server_items: BTreeMap::new(),
             combat: npc_combat::CombatState::default(),
             npc_weapons: BTreeMap::new(),
+            retired_clients: BTreeSet::new(),
             active_level: None,
             has_level_ai: false,
             level_spawn_origins: BTreeMap::new(),
@@ -1014,6 +1018,7 @@ impl AlifeManager {
             server_items: BTreeMap::new(),
             combat: npc_combat::CombatState::default(),
             npc_weapons: BTreeMap::new(),
+            retired_clients: BTreeSet::new(),
             active_level: None,
             has_level_ai: false,
             level_spawn_origins: BTreeMap::new(),
@@ -1098,6 +1103,7 @@ impl AlifeManager {
     /// Insert or replace an entity while maintaining `host_actor_id`, `story_id_index`, and `next_dynamic_id`.
     pub fn insert_entity(&mut self, entity: LiveAlifeEntity) {
         if let Some(previous) = self.entities.get(&entity.id) {
+            self.retired_clients.insert(entity.id);
             self.combat.remove(entity.id);
             if self.story_id_index.get(&previous.story_id) == Some(&entity.id) {
                 self.story_id_index.remove(&previous.story_id);
@@ -1134,6 +1140,7 @@ impl AlifeManager {
 
     fn remove_registry_entry(&mut self, id: u16) -> Option<LiveAlifeEntity> {
         let entity = self.entities.remove(&id)?;
+        self.retired_clients.insert(id);
         self.scheduled_objects.remove(&id);
         for entries in self.graph_objects.values_mut() {
             entries.remove(&id);

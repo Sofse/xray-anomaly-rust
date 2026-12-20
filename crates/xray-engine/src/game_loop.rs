@@ -932,6 +932,7 @@ impl EngineRuntime {
 
     /// Destroy active Lua and Rust server/client actor & weapon objects cleanly.
     pub fn destroy_session_entities(&mut self) {
+        self.clear_level_clients();
         self.retire_script_squads();
         self.mounts.clear();
         self.hud_weapon.mounted = None;
@@ -1205,6 +1206,30 @@ impl EngineRuntime {
         self.network = Some(session);
     }
 
+    // A successful level switch keeps server entities, but client userdata
+    // retained by scripts from the source level must never become live again.
+    fn rebind_level_clients(&mut self) -> Result<(), ScriptError> {
+        self.clear_level_clients();
+        if !self.scripts.has_factory_class("S_ACTOR") {
+            return Ok(());
+        }
+        if let Some(actor) = self.client_actor.as_ref().filter(|a| a.spawned) {
+            self.scripts.destroy_client_object(actor.id)?;
+            self.scripts.create_client_object("S_ACTOR", actor.id)?;
+            self.item_owner_transform = None;
+        }
+        for (&id, item) in &self.client_items {
+            if !self.alife.as_ref().is_some_and(|m| m.server_item(id).is_some_and(|i| i.online)) {
+                continue;
+            }
+            self.scripts.destroy_client_object(id)?;
+            let class = std::str::from_utf8(&item.class).expect("ASCII CLSID").trim_end();
+            self.scripts.create_client_object(class, id)?;
+            self.scripts.publish_item(item, false, "")?;
+        }
+        Ok(())
+    }
+
     /// Attach a streamed level world bundle.
     pub fn attach_world(&mut self, world: LoadedWorld) {
         let lvl = canonical_level_name(&world.level_dir);
@@ -1218,6 +1243,10 @@ impl EngineRuntime {
     }
 
     fn set_world(&mut self, mut world: LoadedWorld) {
+        self.clear_level_clients();
+        if let Some(manager) = &mut self.alife {
+            manager.set_spatial_level(&world.level_dir, world.level_ai.is_some());
+        }
         self.hud_weapon.reset_locomotion();
         if let Some(alife) = &self.alife {
             world.weather.apply_scop_weather(&alife.weather_snapshot);
@@ -1295,6 +1324,7 @@ impl EngineRuntime {
 
     /// Attach an ALife simulation manager and synchronize camera, physics, inventory & weather initial state.
     pub fn attach_alife(&mut self, mut alife: AlifeManager) {
+        self.clear_level_clients();
         if let Some(world) = &self.world {
             alife.set_spatial_level(&world.level_dir, world.level_ai.is_some());
         }
@@ -1411,6 +1441,12 @@ impl EngineRuntime {
             client.yaw = self.camera.yaw;
         }
 
+        alife.set_host_camera_transform(
+            self.physics.feet_position,
+            self.camera.yaw,
+            self.camera.pitch,
+            self.physics.velocity,
+        );
         self.inventory.actor_stats.health = hp.clamp(0.0, 1.0);
         self.hud.health = self.inventory.actor_stats.health.clamp(0.0, 1.0);
         self.hud.stamina = self.inventory.actor_stats.stamina.clamp(0.0, 1.0);
@@ -1429,6 +1465,7 @@ impl EngineRuntime {
         self.retire_script_squads();
         self.alife = Some(alife);
         self.scripts.set_alife_active(true);
+        self.refresh_level_clients();
         self.level_transition.discover_changers_with_vfs(
             &lvl,
             self.world.as_ref(),
@@ -2023,6 +2060,7 @@ impl EngineRuntime {
                 }
             }
             if step_out.completed {
+                self.rebind_level_clients()?;
                 if let Some(mgr) = self.alife.as_mut() {
                     mgr.update_item_levels();
                     if let (Some(client), Some(server)) = (self.client_actor.as_mut(), mgr.server_actor_mut()) {

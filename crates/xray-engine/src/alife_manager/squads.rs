@@ -432,6 +432,9 @@ impl AlifeManager {
             for mid in members {
                 let member = self.entities.get_mut(&mid).unwrap();
                 inventory_switch |= member.role == EntityRole::Stalker && member.online != online;
+                if member.online && !online {
+                    self.retired_clients.insert(mid);
+                }
                 member.dirty_net_sync |= member.online != online;
                 member.online = online;
                 if !online {

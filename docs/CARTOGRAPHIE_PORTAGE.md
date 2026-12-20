@@ -1,5 +1,15 @@
 # Cartographie de travail du portage — 18 décembre 2026
 
+## Objets clients du niveau · 20 décembre 2026
+
+| Appel Lua | Source C++ | Source Rust | Vérification |
+|---|---|---|---|
+| `level.object_by_id(id)` | `Level().Objects.net_Find` | Clients actifs issus de `AlifeManager.entities` et de la Factory | Acteur, stalker, mutant, arme, absences et invalidations |
+| `obj:position()` | `CGameObject::Position` | Copie vectorielle de la position de l’entité | Mouvement, dépôt et restauration |
+| `obj:level_vertex_id()` | `ai_location` | `level_vertex_id` enregistré | Changement de nœud et de niveau |
+
+La carte des appels a guidé le choix de `_g` et `utils_obj`. Le parcours `alife_create` transmet la position et les deux vertex à une escouade serveur. Les trois appels sont intégrés et testés. Seul l’acteur a été comparé au client C++. La validation interactive Rust reste ouverte. Voir le [rapport](LIVE_OBJECT_API_IMPLEMENTATION.md).
+
 ## Ajout du 20 décembre 2026
 
 | Fonction | Identifiée et extraite | Implémentée et intégrée | Testée | Comparée au C++ | En jeu |

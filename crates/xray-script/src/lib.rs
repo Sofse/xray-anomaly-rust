@@ -908,6 +908,7 @@ impl ScriptEngine {
             local registry = debug.getregistry()
             local clients = registry['xray.engine.client_objects']
             if not clients or clients[{key}] == nil then return end
+            clients[{key}]:_retire_client()
             clients[{key}] = nil
             registry['xray.engine.last_destroyed'] = true
             "#
@@ -1894,6 +1895,8 @@ unsafe extern "C" fn xray_rust_time_global_async(userdata: *mut c_void) -> u32 {
     .unwrap_or(0)
 }
 
+mod level_objects;
+pub use level_objects::LevelLocation;
 mod vector;
 mod console;
 pub mod item;

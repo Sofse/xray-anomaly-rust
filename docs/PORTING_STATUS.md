@@ -1,5 +1,9 @@
 # Reprise du portage Lua pour Anomaly 1.5.2 solo
 
+## Live client objects · 20 December 2026
+
+Original Lua can resolve online clients by network ID and read a vector copy and stored level vertex. Installed-data tests exercised `alife_create`, moving mutants, offline stalkers, item destruction, save restoration and the Cordon to Garbage transition. The paired actor probe agreed after movement on position and vertex. Initial coordinates and raw Lua identity differ. See the [implementation report](LIVE_OBJECT_API_IMPLEMENTATION.md) for coverage and remaining work. No interactive Rust validation.
+
 ## Vector bindings · 20 December 2026
 
 The stock Lua functions for 3D distance, angle and turn direction now call Rust through the existing luabind bridge. ALife planning uses the same native distances. The isolated test tree passed 31 script unit tests and the installed Lua test. Ten paired xrCore and LuaJIT cases matched within explicit tolerances. Cordon planning, pack stays and autonomous squads passed with installed data. The autonomous test now creates a real unavailable-target case and checks the ten-second deadline after reload. No interactive validation for this change.

@@ -618,6 +618,7 @@ impl EngineRuntime {
             }
             self.client_items.insert(item.id, state);
         }
+        self.refresh_level_clients();
         Ok(())
     }
 

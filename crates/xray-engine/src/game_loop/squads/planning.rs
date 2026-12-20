@@ -638,6 +638,9 @@ mod tests {
         world_loader::{LevelLoadConfig, WorldLoader},
     };
     use xray_formats::vfs_bridge::load_ltx_tree_from_vfs;
+    #[path = "live_objects.rs"]
+    mod live_objects;
+
     fn runtime(vfs: Arc<VirtualFileSystem>, save: Option<&[u8]>, automatic: bool) -> EngineRuntime {
         let mut config = EngineConfig::default();
         config.window.visible = false;

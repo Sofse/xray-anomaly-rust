@@ -1017,6 +1017,8 @@ public:
     }
 };
 
+int lookup_level_object(lua_State *L);
+
 int register_ui(lua_State *L)
 {
     using namespace luabind;
@@ -1144,16 +1146,7 @@ int register_ui(lua_State *L)
         return 1;
     }, 1);
     lua_setfield(L, -2, "present");
-    lua_pushcfunction(L, [](lua_State *state) {
-        const auto id = luaL_checkinteger(state, 1);
-        lua_getfield(state, LUA_REGISTRYINDEX, "xray.engine.client_objects");
-        if (id < 0 || id >= 0xffff || !lua_istable(state, -1)) {
-            lua_pushnil(state);
-        } else {
-            lua_rawgeti(state, -1, static_cast<int>(id));
-        }
-        return 1;
-    });
+    lua_pushcfunction(L, lookup_level_object);
     lua_setfield(L, -2, "object_by_id");
     lua_setglobal(L, "level");
     lua_newtable(L);
@@ -1275,6 +1268,24 @@ struct ScriptGameObjectBase : FactoryClient, ScriptSheduled, ScriptCollidable, S
     char m_visual[256] = {};
     XrayScriptVector m_position;
     XrayScriptVector m_angle;
+    uint32_t m_level_vertex = UINT32_MAX;
+    uint16_t m_game_vertex = UINT16_MAX;
+    static uint32_t game_vertex(lua_State *L, ScriptGameObjectBase *self) {
+        if (!self->live) luaL_error(L, "game_vertex_id on retired level object");
+        return self->m_game_vertex;
+    }
+    bool live = false;
+    bool world_client = false;
+    void retire() { live = false; m_spawned = false; }
+    static XrayScriptVector position(lua_State *L, ScriptGameObjectBase *self) {
+        if (!self->live) luaL_error(L, "position on retired level object");
+        return self->m_position;
+    }
+    static uint32_t level_vertex(lua_State *L, ScriptGameObjectBase *self) {
+        if (!self->live) luaL_error(L, "level_vertex_id on retired level object");
+        return self->m_level_vertex;
+    }
+    uint16_t id() const { return m_id; }
 
     uint16_t ammo_elapsed = 0, capacity = 0;
     int ammo_type = 0, addon_flags = 0;
@@ -1339,6 +1350,8 @@ struct ScriptGameObjectBase : FactoryClient, ScriptSheduled, ScriptCollidable, S
         return this;
     }
 };
+
+#include "level_objects.inc"
 
 // CActorCondition mirroring src/xrGame/ActorCondition_script.cpp
 struct ScriptActorCondition {
@@ -1947,9 +1960,12 @@ int register_entities(lua_State *L) {
             .def_readonly("ammo_type", &ScriptGameObjectBase::ammo_type)
             .def_readonly("addon_flags", &ScriptGameObjectBase::addon_flags)
             .def("section_name", &ScriptGameObjectBase::section_name)
-            .def_readonly("id", &ScriptGameObjectBase::m_id)
+            .def("id", &ScriptGameObjectBase::id)
+            .def("_retire_client", &ScriptGameObjectBase::retire)
+            .def("game_vertex_id", &ScriptGameObjectBase::game_vertex, luabind::raw<1>())
+            .def("level_vertex_id", &ScriptGameObjectBase::level_vertex, luabind::raw<1>())
             .def_readonly("parent_id", &ScriptGameObjectBase::m_parent_id)
-            .def_readonly("position", &ScriptGameObjectBase::m_position)
+            .def("position", &ScriptGameObjectBase::position, luabind::raw<1>())
             .def_readonly("condition", &ScriptGameObjectBase::condition)
             .def_readonly("ammo_elapsed", &ScriptGameObjectBase::ammo_elapsed)
             .def_readonly("ammo_mag_size", &ScriptGameObjectBase::capacity),

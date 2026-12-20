@@ -278,6 +278,7 @@ impl EngineRuntime {
     }
 
     pub(super) fn refresh_script_squads(&mut self) {
+        self.refresh_level_clients();
         if self.script_squads.is_empty() {
             return;
         }

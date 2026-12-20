@@ -24,3 +24,23 @@ Les tests Python vérifient les classifications avec des traces volontairement m
 ### Régression ALife
 
 Le test stock_autonomous_cordon supposait qu’au moins une escouade manquerait de place. Deux démarrages du même binaire avec math.randomseed(152) ont donné zéro puis trois groupes sans cible. Pour exercer la sauvegarde du délai dans les deux cas, le test annule une affectation distincte du groupe en déplacement et ferme temporairement les terrains pendant une mise à jour. Il vérifie l’absence de cible, le délai exact de 10 000 ms calculé par le moteur et sa restauration. Le test rétablit les verrouillages d’origine avant la sauvegarde. Ce scénario ne change aucune règle de jeu.
+
+## Objets clients
+
+Le scénario utilise la même sonde `scripts/live_object_probe.lua` sur l’acteur de `fake_start` dans le client DX9 installé et dans le moteur Rust sans fenêtre. Depuis la racine du dépôt sous PowerShell, avec Anomaly installé dans le dossier voisin, exécuter les commandes dans cet ordre.
+
+```powershell
+$env:XRAY_ANOMALY_ROOT = (Resolve-Path ../anomaly).Path
+cargo test --locked --manifest-path crates/Cargo.toml -p xray-engine --lib -- --ignored --nocapture --test-threads=1 stock_live_trace *> "$env:TEMP/live-rust.log"
+if ($LASTEXITCODE) { throw "Échec de la capture Rust" }
+python -B scripts/live_object_diff.py ../anomaly "$env:TEMP/live-rust.log" "$env:TEMP/live.json"
+```
+
+Le premier argument accepte également un journal C++ existant. Le lancement automatique utilise un répertoire temporaire avec ses propres données utilisateur. Deux lignes `XR_LIVE` sont requises par moteur. Le comparateur reprend les tolérances absolue et relative de `vector_diff.py` (1e-6) pour les coordonnées et exige l’égalité exacte des autres champs.
+
+| Étape | C++ | Rust |
+|---|---|---|
+| Apparition | (0.0189797785, 0.00771662593, -0.0190599822) | (0.0189800002, 0.0149841309, -0.0190609992) |
+| Déplacement imposé | (0.100000001, 0.200000003, 0.100000001) | (0.100000001, 0.200000003, 0.100000001) |
+
+Dans les deux captures, les moteurs concordent sur l’ID 0, le vertex 315, la copie du vecteur et l’absence de l’ID 65535. L’identité brute Lua diffère volontairement. Les écarts initiaux sur Y et Z restent hors tolérance. Le résultat observé est donc `unexplained` (code 1). Les autres codes sont 0 pour un accord complet, 2 pour des traces incomparables et 3 pour des écarts attendus seuls. Le [rapport](LIVE_OBJECT_API_IMPLEMENTATION.md) distingue les phases de mesure et les tests Rust supplémentaires.
