@@ -486,7 +486,7 @@ mod tests {
         );
         let manager = runtime.alife.as_mut().unwrap();
         manager.entities.get_mut(&member).unwrap().health = 0.;
-        manager.step(1. / 60.);
+        manager.notify_combat_death(member);
         runtime.execute_script(format!(
             "local group = assert(alife_object({id})); assert(group:npc_count() == 0);              assert(group:commander_id() == 65535 and not group:used_ai_locations())"
         ).as_bytes(), "@inspect_script_squad_member_after_death.script").unwrap();

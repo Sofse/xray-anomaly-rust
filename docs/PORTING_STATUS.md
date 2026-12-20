@@ -1,5 +1,11 @@
 # Reprise du portage Lua pour Anomaly 1.5.2 solo
 
+## Online combat
+
+Online squads keep their Smart Terrain reservation during combat. The [Cordon encounter](RAPPORT_NPC_COMBAT_AI.md) exercises pursuit, a timed bite and return to the Lua route. Stalkers use weapons and ammunition they already own. Automatic XML equipment generation remains open.
+
+Les escouades en ligne conservent leur réservation pendant le combat. Le [test du Cordon](RAPPORT_NPC_COMBAT_AI.md) vérifie la poursuite, la morsure et la reprise du trajet Lua. Les stalkers utilisent les armes et les munitions déjà en leur possession. L’équipement automatique depuis les profils XML reste à intégrer.
+
 ## Cordon squad planning
 
 The [installed-data test](RAPPORT_ALIFE_LUA_TASKS.md) covers the original squad factory, Lua task selection, competing reservations, offline travel and restart. Earlier notes about a missing `cse_alife_online_offline_group` describe previous builds. The host now populates the Cordon with common stalker and bandit squads and mutant packs through Anomaly’s Lua scripts. Online members walk the links in `level.ai`. Saves retain the terrain cooldowns and each group’s origin. Local jobs and simulation across levels remain open.

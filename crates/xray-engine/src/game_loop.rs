@@ -174,6 +174,7 @@ pub struct EngineRuntime {
     /// Real server/client session state for the active local player (explicitly distinct
     /// from raw `all.spawn` templates and `AlifeManager.entities` projections).
     client_actor: Option<crate::actor::ClientActor>,
+    npc_path_search: xray_formats::ai_graph::AiSearchWorkspace,
     client_items: BTreeMap<u16, xray_script::item::ItemState>,
     script_squads: BTreeMap<u16, squads::ScriptSquadSnapshot>,
     cordon_population: Option<squads::CordonPopulation>,
@@ -343,6 +344,7 @@ impl EngineRuntime {
             display_selection: (startup.monitor, startup.resolution),
             visibility_scale: 1.0,
             client_actor: None,
+            npc_path_search: xray_formats::ai_graph::AiSearchWorkspace::default(),
             client_items: BTreeMap::new(),
             script_squads: BTreeMap::new(),
             cordon_population: None,
@@ -575,6 +577,7 @@ impl EngineRuntime {
     }
 
     fn load_gameplay_assets(&mut self, vfs: &VirtualFileSystem) {
+        self.scripts.ensure_relations(vfs);
         self.hud_weapon.particles.load(vfs);
         self.inventory.load_ui_layouts(vfs);
         let mut grid_index = ItemGridIndex::load_from_vfs(vfs);
@@ -2233,6 +2236,7 @@ impl EngineRuntime {
         // 5. Fixed-timestep simulation steps (capsule physics, footsteps, ALife, network sync)
         let fixed_dt = self.config.fixed_dt;
         let level_ai = self.world.as_ref().and_then(|w| w.level_ai.as_ref());
+        let now = self.elapsed_sec;
         let physics = &mut self.physics;
         let camera = &self.camera;
         let net = &mut self.network;
@@ -2251,7 +2255,7 @@ impl EngineRuntime {
                 cform_bvh.as_ref(),
             );
             let horiz_speed = physics.velocity[0].hypot(physics.velocity[2]);
-            audio.step_footsteps(
+            let footstep = audio.step_footsteps(
                 f_dt,
                 physics.feet_position,
                 horiz_speed,
@@ -2284,6 +2288,11 @@ impl EngineRuntime {
                 if let Some(actor) = mgr.host_actor() {
                     hud.health = actor.health.clamp(0.0, 1.0);
                 }
+                if let Some((distance, gain)) =
+                    footstep.and_then(|voice| audio.ai_sound_parameters(voice))
+                {
+                    mgr.remember_footstep(physics.feet_position, now, distance, gain);
+                }
                 mgr.step(f_dt);
                 if let Some(ai) = level_ai {
                     mgr.step_online_squads(f_dt, ai);
@@ -2295,6 +2304,34 @@ impl EngineRuntime {
                 }
             }
         });
+        let mut combat_orders = Vec::new();
+        if dt > 0.
+            && self.network.as_ref().is_none_or(NetworkSession::is_host)
+            && let (Some(manager), Some(relations), Some(settings), Some(world), Some(bvh)) = (
+                &mut self.alife,
+                self.scripts.relations(),
+                &self.inventory.item_settings,
+                &self.world,
+                cform_bvh.as_ref(),
+            )
+        {
+            manager.step_npc_combat(
+                &crate::alife_manager::CombatFrame {
+                    now: self.elapsed_sec,
+                    vfs: self.vfs.as_deref(),
+                    dt,
+                    relations,
+                    settings,
+                    inventory: &self.inventory,
+                    graph: world.level_ai.as_ref(),
+                    cross: world.level_gct.as_ref(),
+                    bvh,
+                    materials: world.gamemtl.as_ref(),
+                },
+                &mut self.npc_path_search,
+                &mut combat_orders,
+            );
+        }
         self.update_actor_camera(dt);
         self.hud.health = self.inventory.actor_stats.health.clamp(0.0, 1.0);
         self.hud.stamina = self.inventory.actor_stats.stamina.clamp(0.0, 1.0);
@@ -2364,6 +2401,22 @@ impl EngineRuntime {
             .as_ref()
             .and_then(|m| m.host_actor())
             .map(|a| a.health);
+        for order in combat_orders {
+            use crate::alife_manager::CombatOrder;
+            match order {
+                CombatOrder::Reload(id) => {
+                    self.reload_npc_weapon(id)?;
+                }
+                CombatOrder::Fire(id, origin, direction) => {
+                    self.fire_npc_weapon(id, origin, direction)?;
+                }
+                CombatOrder::MeleeHit { source, victim, power } => {
+                    if let Some(manager) = &mut self.alife {
+                        manager.apply_npc_melee_hit(source, victim, power, self.elapsed_sec);
+                    }
+                }
+            }
+        }
         self.advance_grenades(dt);
         let _shot = self.hud_weapon.step(
             dt,

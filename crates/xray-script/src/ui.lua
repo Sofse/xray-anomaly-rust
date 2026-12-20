@@ -225,56 +225,6 @@ function CUIWindow:SetTextureColor(color) CUIStatic.SetTextureColor(self, color)
 function CUIWindow:InitTexture(name) CUIStatic.InitTexture(self, name) end
 function CUIWindow:SetStretchTexture(enable) CUIStatic.SetStretchTexture(self, enable) end
 
--- Real `relation_registry` backed by stock `creatures/game_relations.ltx` (`[communities_relations]`).
-relation_registry = relation_registry or {}
-do
-    local rel_cache = nil
-    local function ensure_relations()
-        if rel_cache then return rel_cache end
-        rel_cache = {order={}, index={}, matrix={}}
-        local ok, ini = pcall(function() return ini_file("creatures\\game_relations.ltx") end)
-        if not ok or not ini or not ini:section_exist("game_relations") then
-            return rel_cache
-        end
-        local list = ini:r_string("game_relations", "communities")
-        local tokens = {}
-        for tok in string.gmatch(list or "", "[^,%s]+") do
-            table.insert(tokens, tok)
-        end
-        for i = 1, #tokens, 2 do
-            local name = tokens[i]
-            local idx = tonumber(tokens[i + 1])
-            if name and idx ~= nil then
-                rel_cache.order[idx + 1] = name
-                rel_cache.index[name] = idx
-            end
-        end
-        for _, row_name in ipairs(rel_cache.order) do
-            if ini:line_exist("communities_relations", row_name) then
-                local row = {}
-                local line = ini:r_string("communities_relations", row_name)
-                local col = 1
-                for num in string.gmatch(line or "", "[^,%s]+") do
-                    row[rel_cache.order[col] or col] = tonumber(num) or 0
-                    col = col + 1
-                end
-                rel_cache.matrix[row_name] = row
-            end
-        end
-        return rel_cache
-    end
-    function relation_registry.community_relation(from_comm, to_comm)
-        local data = ensure_relations()
-        local row = data.matrix[from_comm]
-        if row and row[to_comm] ~= nil then return row[to_comm] end
-        return 0
-    end
-    function relation_registry.set_community_relation(from_comm, to_comm, value)
-        local data = ensure_relations()
-        data.matrix[from_comm] = data.matrix[from_comm] or {}
-        data.matrix[from_comm][to_comm] = value
-    end
-end
 for _,class in ipairs({CUIButton,CUI3tButton}) do
     class.TextControl = function(w) return w end
     class.SetTextST = function(w,text) set_text(w, game.translate_string(text)) end

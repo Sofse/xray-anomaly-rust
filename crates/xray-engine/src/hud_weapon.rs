@@ -91,7 +91,7 @@ fn load_hud_motion(
     clip: &str,
 ) -> Option<(OmfMotions, usize)> {
     let mut result = None;
-    visit_hud_motion_libraries(vfs, skeleton, model_path, |motions| {
+    visit_model_motion_libraries(vfs, skeleton, model_path, |motions| {
         let Some(index) = motions
             .clips
             .iter()
@@ -113,7 +113,7 @@ fn load_hud_motion(
 
 // Visit referenced OMFs before motions embedded in the OGF, in the same order
 // for both the single-action and locomotion clip lookups.
-fn visit_hud_motion_libraries(
+pub(crate) fn visit_model_motion_libraries(
     vfs: &VirtualFileSystem,
     skeleton: &OgfSkeleton,
     model_path: &str,
@@ -1398,7 +1398,7 @@ impl HudWeaponController {
             .cached_ogf(&path)
             .and_then(|asset| asset.model.skeleton.as_ref())
         {
-            visit_hud_motion_libraries(vfs, skeleton, &path, |mut motions| {
+            visit_model_motion_libraries(vfs, skeleton, &path, |mut motions| {
                 let Ok(bones) = motions.map_bones_to_skeleton(skeleton) else {
                     return false;
                 };
@@ -2822,9 +2822,9 @@ impl HudWeaponController {
         self.kick_camera(&spec_snapshot, camera, queue_shots);
 
         // Trigger 3D gunshot report
-        if let Some(aud) = audio.as_deref_mut() {
-            self.play_report(aud, &spec_snapshot, muzzle_world_pos, player_velocity, true);
-        }
+        let hearing_distance = audio.as_deref_mut().map_or(0., |aud| {
+            self.play_report(aud, &spec_snapshot, muzzle_world_pos, player_velocity, true)
+        });
 
         if spec_snapshot
             .operation
@@ -2837,6 +2837,11 @@ impl HudWeaponController {
                 self.queue_axis=forward;
             }
             let initial=spec_snapshot.operation.as_ref().is_some_and(|op|queue_shots<=op.base_shots);
+            if let Some(mgr) = alife.as_deref_mut()
+                && let Some(id) = mgr.host_actor_id
+            {
+                mgr.remember_gunshot(id, muzzle_world_pos, elapsed_sec, hearing_distance);
+            }
             self.launch(
                 spec_snapshot,
                 alife.as_ref().and_then(|a| a.level_id),
@@ -3405,7 +3410,7 @@ fn build_quad_wallmark_fallback(
     })
 }
 
-fn raycast_alife_entities(
+pub(crate) fn raycast_alife_entities(
     alife: &AlifeManager,
     origin: [f32; 3],
     dir: [f32; 3],
@@ -3417,6 +3422,7 @@ fn raycast_alife_entities(
     for ent in alife.entities.values() {
         if !ent.online
             || ent.health <= 0.0
+            || (npc.is_some() && !alife.npc_ballistic_target_in_level(ent))
             || (!fragment && Some(ent.id) == npc)
             || !(matches!(
                 ent.role,

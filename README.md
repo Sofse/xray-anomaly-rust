@@ -176,6 +176,7 @@ Co-op gameplay synchronization includes:
 ## Compatibility limits
 
 - The original Lua menu and New Game path are experimental. Lua exports, menu screens, NPC simulation, and quest progression remain incomplete.
+- Online squads keep their Smart Terrain reservation during combat. The [Cordon encounter](docs/RAPPORT_NPC_COMBAT_AI.md) exercises pursuit, a timed bite and return to the Lua route. Stalkers use weapons and ammunition they already own. Automatic XML equipment generation remains open.
 - Weapon families, save/reload and level transitions have targeted coverage. Visual and audio parity, special weapon classes, and a complete solo playthrough remain open.
 
 ## License and credits

@@ -107,10 +107,12 @@ impl WeaponSounds {
         velocity: [f32; 3],
         hud: bool,
         random: &mut u64,
-    ) {
+    ) -> f32 {
         let Some(layers) = self.layers.get(key) else {
-            return;
+            return 0.;
         };
+        let report = matches!(key, "snd_shoot" | "snd_silncer_shot" | "snd_shoot_grenade");
+        let mut hearing_distance: f32 = 0.;
         for layer in layers {
             if layer.is_empty() {
                 continue;
@@ -118,8 +120,14 @@ impl WeaponSounds {
             *random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
             let sample = &layer[((*random >> 32) as usize) % layer.len()];
             let gain = sample.volume * if hud { self.hud_volume } else { 1. };
-            aud.play_weapon_layer(&sample.path, pos, velocity, hud, gain, sample.delay);
+            let voice = aud.play_weapon_layer(&sample.path, pos, velocity, hud, gain, sample.delay);
+            if report
+                && let Some((distance, _)) = voice.and_then(|id| aud.ai_sound_parameters(id))
+            {
+                hearing_distance = hearing_distance.max(distance);
+            }
         }
+        hearing_distance
     }
 }
 
@@ -260,7 +268,7 @@ impl HudWeaponController {
         pos: [f32; 3],
         velocity: [f32; 3],
         hud: bool,
-    ) {
+    ) -> f32 {
         if let Some(op) = &spec.operation {
             let key = if op.grenade_mode {
                 "snd_shoot_grenade"
@@ -270,9 +278,10 @@ impl HudWeaponController {
                 "snd_shoot"
             };
             op.sounds
-                .play(aud, key, pos, velocity, hud, &mut self.sound_random);
+                .play(aud, key, pos, velocity, hud, &mut self.sound_random)
         } else {
             aud.play_weapon_fire_3d(&spec.shoot_sound, pos, velocity);
+            0.
         }
     }
 }

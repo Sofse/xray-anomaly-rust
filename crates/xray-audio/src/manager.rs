@@ -420,6 +420,13 @@ impl AudioManager {
         None
     }
 
+    /// Authored AI reach and source gain for a newly emitted spatial sound.
+    pub fn ai_sound_parameters(&self, voice: VoiceId) -> Option<(f32, f32)> {
+        let mixer = self.mixer.lock().ok()?;
+        let source = mixer.get_voice(voice)?;
+        Some((source.clip.xray_params.max_ai_dist, source.emitter.gain))
+    }
+
     /// Register a VFS clip decoded off the audio caller's thread.
     pub fn cache_vfs_clip(&mut self, clip: Arc<SoundClip>) {
         let key = clip.name.trim().to_ascii_lowercase();

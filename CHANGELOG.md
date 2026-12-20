@@ -4,6 +4,9 @@
 
 ### Added
 
+- Online stalkers share contacts and use cover, inventory and ballistics. Boars, dogs, cats, flesh and tushkanos use the installed movement and melee clips. A member resumes its route after losing its combat target.
+- Les stalkers partagent leurs observations et utilisent les couverts, leur inventaire et la balistique du moteur. Les sangliers, chiens, chats, chairs et tushkanos utilisent leurs animations de déplacement et de mêlée. Après le combat, le membre reprend son trajet.
+
 - Cordon terrain scripts now spawn mutant packs through the Anomaly server factory. Members retain their class, visual, Smart Terrain and movement order across saves.
 - Au Cordon, les scripts des terrains créent des meutes via la fabrique serveur d’Anomaly. La reprise conserve les classes, les modèles, la destination et le trajet.
 

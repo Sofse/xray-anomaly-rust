@@ -213,6 +213,7 @@ impl HudWeaponController {
         let Some(mgr) = alife else {
             return;
         };
+        let mut deaths = Vec::new();
         for ent in mgr.entities.values_mut().filter(|e| {
             e.online
                 && e.health > 0.
@@ -254,6 +255,9 @@ impl HudWeaponController {
             let effect = radius * radius / (2. * d * d + radius * radius);
             let damage = power * effect * transmission;
             ent.health = (ent.health - damage).max(0.);
+            if ent.health == 0. {
+                deaths.push(ent.id);
+            }
             ent.dirty_net_sync = true;
             if bullet.npc.is_none()
                 && bullet.shot == self.shots_fired
@@ -271,6 +275,9 @@ impl HudWeaponController {
                     hit_entity_id: Some(ent.id),
                 });
             }
+        }
+        for id in deaths {
+            mgr.notify_combat_death(id);
         }
     }
 
@@ -329,10 +336,8 @@ impl HudWeaponController {
                     }
                     let speed = length(bullet.sample(bullet.age + step * d / len).1);
                     let damage = bullet.spec.base_damage * speed / op.speed;
-                    if let Some(ent) = mgr.entities.get_mut(&id) {
-                        ent.health = (ent.health - damage * 0.01).clamp(0., 1.);
-                        ent.dirty_net_sync = true;
-                    }
+                    let source = bullet.npc.or(mgr.host_actor_id).map(|id| (id, bullet.origin));
+                    mgr.apply_combat_damage(id, damage * 0.01, source, now);
                     let normal = dir.map(|v| -v);
                     let surface = SurfaceMaterialCategory::Dirt;
                     let sparks = self.spawn_impact_sparks(point, normal, surface);

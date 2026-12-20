@@ -660,4 +660,180 @@ mod tests {
         rt.retire_script_squads();
         rt.scripts.execute(b"assert(next(SIMBOARD.smarts)==nil and next(SIMBOARD.squads)==nil and not debug.getregistry()['xray.alife.planning'])","@retire_population").unwrap();
     }
+
+    #[test]
+    #[ignore = "requires stock Anomaly 1.5.2 archives"]
+    fn stock_dog_encounter_resumes_lua_order() {
+        use crate::alife_manager::{CombatFrame, CombatOrder, NpcCombatAction};
+        let (_overlay, vfs) =
+            stock_overlay::StockOverlay::mount(std::env::var_os("XRAY_ANOMALY_ROOT").unwrap())
+                .unwrap();
+        let vfs = Arc::new(vfs);
+        let mut rt = runtime(vfs.clone(), None, false);
+        let smarts = rt.start_cordon_planning(&vfs).unwrap();
+        let origin = smarts
+            .iter()
+            .find(|s| s.name == "esc_smart_terrain_1_11")
+            .unwrap();
+        rt.execute_script(
+            format!(
+                "math.randomseed(152); SIMBOARD.smarts[{}].smrt.locked=true",
+                origin.id
+            )
+            .as_bytes(),
+            "@dog_origin",
+        )
+        .unwrap();
+        let (group, members) = rt.spawn_cordon_squad("simulation_dog", origin).unwrap();
+        let leader = members[0];
+        let target = rt.plan_cordon_squad(group, 3.).unwrap();
+        let sim = rt.alife.as_mut().unwrap();
+        let goal = sim.squad_destination(group).unwrap();
+        let world = rt.world.as_ref().unwrap();
+        let graph = world.level_ai.as_ref().unwrap();
+        let bvh = world.cform.as_ref().unwrap().build_bvh();
+        let mut workspace = Default::default();
+        let actor = sim.host_actor_id.unwrap();
+        // Find an unobstructed stretch of the installed AI graph.
+        let (node, from, to) = graph
+            .vertices
+            .iter()
+            .enumerate()
+            .step_by(101)
+            .find_map(|(i, v)| {
+                let from = graph.vertex_position(i as u32)?;
+                let step = graph.vertex_position(v.link(0)?)?;
+                let end = [
+                    from[0] + (step[0] - from[0]) * 8.,
+                    from[1],
+                    from[2] + (step[2] - from[2]) * 8.,
+                ];
+                let to = graph.vertex_position(graph.find_vertex_by_position(end)?)?;
+                let d = [to[0] - from[0], 0., to[2] - from[2]];
+                let len = d[0].hypot(d[2]);
+                if len < 4.
+                    || (from[1] - to[1]).abs() > 0.15
+                    || bvh
+                        .raycast_nearest(
+                            [from[0], from[1] + 0.4, from[2]],
+                            d.map(|x| x / len),
+                            len,
+                            false,
+                        )
+                        .is_some()
+                {
+                    return None;
+                }
+                Some((i as u32, from, to))
+            })
+            .unwrap();
+        let game = sim.game_graph().unwrap();
+        let level = game.vertices[origin.game_vertex_id as usize].level_id;
+        let gv = game.resolve_game_vertex_from_level(level, node).unwrap().0;
+        sim.move_actor_graph_vertex(gv, node);
+        for &id in &members {
+            let dog = sim.entities.get_mut(&id).unwrap();
+            dog.position = from;
+            dog.angle[1] = (to[0] - from[0]).atan2(to[2] - from[2]);
+            dog.level_vertex_id = node;
+            dog.game_vertex_id = gv;
+        }
+        let player = sim.entities.get_mut(&actor).unwrap();
+        player.online = true;
+        player.position = to;
+        player.health = 1.;
+        sim.step(0.01);
+        let mut orders = Vec::new();
+        let mut chased = BTreeSet::new();
+        let mut winding_up = BTreeSet::new();
+        let mut hit = false;
+        for tick in 1..=600 {
+            let dt = 1. / 60.;
+            let now = tick as f32 * dt;
+            let frame = CombatFrame {
+                now,
+                dt,
+                vfs: Some(&vfs),
+                settings: rt.inventory.item_settings.as_ref().unwrap(),
+                inventory: &rt.inventory,
+                graph: Some(graph),
+                cross: world.level_gct.as_ref(),
+                bvh: &bvh,
+                materials: world.gamemtl.as_ref(),
+                relations: rt.scripts.relations().unwrap(),
+            };
+            sim.step_npc_combat(&frame, &mut workspace, &mut orders);
+            let mut active = Vec::new();
+            for &member in &members {
+                let (action, contact) = sim.npc_combat_state(member).unwrap();
+                if let Some(target) = contact {
+                    assert_eq!(target.id, actor);
+                    let pos = sim.entities[&member].position;
+                    active.push((member, pos));
+                    if action == NpcCombatAction::Advance && pos != from {
+                        chased.insert(member);
+                    }
+                    if action == NpcCombatAction::Melee && orders.is_empty() {
+                        winding_up.insert(member);
+                    }
+                }
+            }
+            sim.step_online_squads(dt, graph);
+            for (member, pos) in active {
+                assert_eq!(sim.entities[&member].position, pos);
+            }
+            for order in orders.drain(..) {
+                if let CombatOrder::MeleeHit {
+                    source,
+                    victim,
+                    power,
+                } = order
+                {
+                    assert_eq!(victim, actor);
+                    assert!(members.contains(&source));
+                    assert!(chased.contains(&source) && winding_up.contains(&source));
+                    eprintln!("dog {source} hit {victim} at {now}s with power {power}");
+                    sim.apply_npc_melee_hit(source, victim, power, now);
+                    hit = true;
+                }
+            }
+            if hit {
+                break;
+            }
+        }
+        assert!(
+            hit && chased.contains(&leader),
+            "chase={chased:?} windup={winding_up:?} hit={hit} {:?} {:?} {from:?} {to:?}",
+            sim.npc_combat_state(leader),
+            sim.entities[&leader].position
+        );
+        assert!(sim.entities[&actor].health < 1.);
+        assert_eq!(sim.squad_destination(group), Some(goal));
+        assert_eq!(sim.squad_smart(group), Some(target));
+        sim.entities.get_mut(&actor).unwrap().health = 0.;
+        let before = sim.entities[&leader].position;
+        sim.step_npc_combat(
+            &CombatFrame {
+                now: 12.,
+                dt: 0.02,
+                vfs: Some(&vfs),
+                settings: rt.inventory.item_settings.as_ref().unwrap(),
+                inventory: &rt.inventory,
+                graph: Some(graph),
+                cross: world.level_gct.as_ref(),
+                bvh: &bvh,
+                materials: world.gamemtl.as_ref(),
+                relations: rt.scripts.relations().unwrap(),
+            },
+            &mut workspace,
+            &mut orders,
+        );
+        assert_eq!(
+            sim.npc_combat_state(leader).unwrap().0,
+            NpcCombatAction::Idle
+        );
+        sim.step_online_squads(0.1, graph);
+        assert_ne!(before, sim.entities[&leader].position);
+        assert_eq!(sim.squad_smart(group), Some(target));
+    }
 }

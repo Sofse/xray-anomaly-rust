@@ -10,6 +10,12 @@ pub(super) struct OnlineRoutes {
     paths: BTreeMap<u16, Route>,
 }
 
+impl OnlineRoutes {
+    pub(super) fn walking(&self, id: u16) -> bool {
+        self.paths.get(&id).is_some_and(|route| route.moved)
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Route {
     group: u16,
@@ -20,6 +26,7 @@ struct Route {
     next: usize,
     delay: f32,
     retry: f32,
+    moved: bool,
 }
 
 fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -174,6 +181,9 @@ impl AlifeManager {
                         && m.health > 0.
                         && self.entity_on_active_level(m)
                         && m.velocity == [0.; 3]
+                        && self
+                            .npc_combat_state(id)
+                            .is_none_or(|(_, target)| target.is_none())
                 }) else {
                     arrived = false;
                     continue;
@@ -195,6 +205,7 @@ impl AlifeManager {
                         next: 0,
                         delay: 0.,
                         retry: 0.,
+                        moved: false,
                     });
                 if route.nodes.is_empty() {
                     route.retry -= dt;
@@ -232,6 +243,7 @@ impl AlifeManager {
                     arrived = false;
                     continue;
                 };
+                route.moved = route.position != m.position;
                 arrived &= done;
                 let vertex = if node == goal {
                     order.goal

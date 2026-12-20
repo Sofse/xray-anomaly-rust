@@ -43,4 +43,6 @@ Les sondes qui utilisent Anomaly demandent `XRAY_ANOMALY_ROOT`. Certains scénar
 
 Les exports Lua, les écrans secondaires, la simulation des PNJ, les quêtes et la validation interactive de bout en bout restent partiels. La parité du rendu, du son et des classes d’armes spéciales reste à vérifier. Le CLI assure les sessions directes. STUN et le relais XRRL restent disponibles au niveau de la bibliothèque.
 
+Les escouades en ligne conservent leur réservation pendant le combat. Le [test du Cordon](docs/RAPPORT_NPC_COMBAT_AI.md) vérifie la poursuite, la morsure et la reprise du trajet Lua. Les stalkers utilisent les armes et les munitions déjà en leur possession. L’équipement automatique depuis les profils XML reste à intégrer.
+
 Voir les [conditions de redistribution non commerciale de GSC Game World](License.txt), les [crédits des dépendances natives](docs/LUA_RUNTIME.md#source-provenance-and-notices) et le [guide d’architecture](docs/ARCHITECTURE.md).

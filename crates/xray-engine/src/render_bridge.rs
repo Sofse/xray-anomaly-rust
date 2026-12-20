@@ -167,6 +167,7 @@ pub struct FrameRenderStats {
     pub scene_depth_copied: bool,
     pub gbuffer_static_draws: u32,
     pub gbuffer_dynamic_draws: u32,
+    pub gbuffer_animated_draws: u32,
     pub csm_cascade_draws: [u32; 3],
     pub combine_light_count: u32,
     pub combine_csm_active: bool,
@@ -226,6 +227,7 @@ struct GpuOgfSubMesh {
 
 struct DynamicDrawInstance {
     submeshes: Arc<[GpuOgfSubMesh]>,
+    animated: bool,
     transform_index: u32,
     transform: [[f32; 4]; 4],
     visibility: DynamicVisibility,
@@ -484,6 +486,7 @@ pub struct RenderBridge {
     world_lights: Vec<GpuLight>,
     level_details: Option<LevelDetailState>,
     dynamic_ogf_cache: BTreeMap<String, Arc<[GpuOgfSubMesh]>>,
+    posed_meshes: Vec<MeshHandle>,
     retired_world_meshes: Vec<MeshHandle>,
     hud_mesh_cache: BTreeMap<String, MeshHandle>,
     hud_textures: BTreeMap<(String, bool), HudTextures>,
@@ -566,6 +569,7 @@ impl RenderBridge {
             world_lights: Vec::new(),
             level_details: None,
             dynamic_ogf_cache: BTreeMap::new(),
+            posed_meshes: Vec::new(),
             retired_world_meshes: Vec::new(),
             hud_mesh_cache: BTreeMap::new(),
             hud_textures: BTreeMap::new(),
@@ -1104,6 +1108,31 @@ impl RenderBridge {
         Ok(())
     }
 
+    fn upload_posed_surfaces(
+        &mut self,
+        renderer: &mut Dx12Renderer,
+        mut surfaces: Vec<xray_formats::skinning::SkinnedMeshPart>,
+        rest: &[GpuOgfSubMesh],
+    ) -> WinResult<Option<Arc<[GpuOgfSubMesh]>>> {
+        surfaces.retain(|part| !part.vertices.is_empty() && !part.indices.is_empty());
+        if surfaces.len() != rest.len() {
+            return Ok(None);
+        }
+        let mut posed = Vec::with_capacity(rest.len());
+        for (part, material) in surfaces.into_iter().zip(rest) {
+            let vertices: Vec<_> = part.vertices.iter().map(|vertex| XRayVertex {
+                position: vertex.position,
+                normal: vertex.normal,
+                uv: vertex.uv,
+                tangent: vertex.tangent,
+            }).collect();
+            let mesh_handle = renderer.create_mesh(&vertices, &part.indices)?;
+            self.posed_meshes.push(mesh_handle);
+            posed.push(GpuOgfSubMesh { mesh_handle, ..material.clone() });
+        }
+        Ok(Some(posed.into()))
+    }
+
     fn prepare_dynamic_draws(
         &mut self,
         renderer: &mut Dx12Renderer,
@@ -1114,6 +1143,7 @@ impl RenderBridge {
         alife: Option<&AlifeManager>,
         vfs: Option<&VirtualFileSystem>,
         inventory: Option<&InventoryManager>,
+        elapsed_sec: f32,
     ) -> WinResult<Vec<DynamicDrawInstance>> {
         let mut matrices: Vec<[[f32; 4]; 4]> = vec![XRAY_IDENTITY_MATRIX];
         let mut draws = Vec::new();
@@ -1179,12 +1209,20 @@ impl RenderBridge {
             if submeshes.is_empty() {
                 continue;
             }
+            let mut animated = false;
+            if let Some(surfaces) = alife.npc_posed_surfaces(ent.id, elapsed_sec)
+                && let Some(posed) = self.upload_posed_surfaces(renderer, surfaces, &submeshes)?
+            {
+                submeshes = posed;
+                animated = true;
+            }
             let xf = matrix_set_xyz_translate(ent.angle, ent.position);
             let tf_idx = matrices.len() as u32;
             matrices.push(xf);
 
             draws.push(DynamicDrawInstance {
                 submeshes,
+                animated,
                 transform_index: tf_idx,
                 transform: xf,
                 visibility,
@@ -1208,6 +1246,7 @@ impl RenderBridge {
                 self.ensure_dynamic_ogf_cached(renderer, vfs, visual_key, world, true)?;
             draws.push(DynamicDrawInstance {
                 submeshes,
+                animated: false,
                 transform_index: tf_idx,
                 transform: xf,
                 visibility,
@@ -1946,6 +1985,9 @@ impl RenderBridge {
         dt: f32,
         elapsed_sec: f32,
     ) -> WinResult<FrameRenderStats> {
+        for handle in self.posed_meshes.drain(..) {
+            renderer.destroy_mesh(handle);
+        }
         let cursor = self.queued_cursor.take();
         self.ui_cursor_drawn = false;
         if let Some(w) = world
@@ -2098,6 +2140,7 @@ impl RenderBridge {
             alife,
             vfs,
             inventory,
+            elapsed_sec,
         )?;
         let mut forward_draws = Vec::new();
         for mesh in &self.world_meshes {
@@ -2158,6 +2201,7 @@ impl RenderBridge {
                     inst.transform_index,
                 )?;
                 stats.gbuffer_dynamic_draws += 1;
+                stats.gbuffer_animated_draws += u32::from(inst.animated);
             }
         }
         if self.config.render_details

@@ -592,6 +592,24 @@ impl LevelGraph {
         )
     }
 
+    /// Find a path through vertices admitted by a dynamic restriction predicate.
+    /// The starting vertex can be outside the allowed region so it can leave it.
+    pub fn find_path_astar_restricted(
+        &self,
+        start: u32,
+        goal: u32,
+        params: &AiSearchParams,
+        workspace: &mut AiSearchWorkspace,
+        mut accessible: impl FnMut([f32; 3]) -> bool,
+    ) -> Option<AiSearchOutcome> {
+        if !self.vertex_position(goal).is_some_and(&mut accessible) {
+            return None;
+        }
+        self.find_path_astar_internal(start, goal, params, None, workspace, |_, pos, cost| {
+            if accessible(pos) { cost } else { f32::INFINITY }
+        })
+    }
+
     /// Cover-weighted A* pathfinding preferring nodes with stronger directional cover away from `enemy_pos`.
     #[allow(clippy::too_many_arguments)]
     pub fn find_path_astar_cover_weighted(
@@ -702,7 +720,7 @@ impl LevelGraph {
                 let base_step = dist3(cur_pos, next_pos);
                 let step = edge_cost(next, next_pos, base_step);
                 let tentative_g = cur_g + step;
-                if tentative_g > params.max_range {
+                if !tentative_g.is_finite() || tentative_g > params.max_range {
                     continue;
                 }
 

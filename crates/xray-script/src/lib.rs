@@ -227,6 +227,7 @@ pub struct ScriptSquadLocation {
 #[derive(Default)]
 struct HostState {
     vfs: Option<Arc<VirtualFileSystem>>,
+    relations: Option<relations::RelationRegistry>,
     elapsed_seconds: f64,
     started: Option<Instant>,
     logs: Vec<String>,
@@ -388,6 +389,9 @@ impl ScriptEngine {
                     self.host.keys.apply_line(line);
                 }
             }
+        }
+        if self.host.vfs.as_ref().is_none_or(|current| !Arc::ptr_eq(current, &vfs)) {
+            self.host.relations = relations::RelationRegistry::load(&vfs).ok();
         }
         self.host.vfs = Some(vfs);
         self.host.localization = None;
@@ -1879,6 +1883,7 @@ unsafe extern "C" fn xray_rust_time_global_async(userdata: *mut c_void) -> u32 {
 
 mod console;
 pub mod item;
+pub mod relations;
 pub use console::EngineCommand;
 
 #[unsafe(no_mangle)]

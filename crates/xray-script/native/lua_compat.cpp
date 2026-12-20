@@ -52,6 +52,8 @@ int xray_rust_alife_active(void *);
 int xray_rust_create_script_squad(void *, const char *, float, float, float, uint32_t, uint16_t, ScriptSquadRegistration *);
 void xray_rust_finish_script_squad(void *, uint16_t, int);
 int xray_rust_change_script_squad_member(void *, uint16_t, uint16_t, int, ScriptSquadLocation *);
+int xray_rust_community_relation(void *, const char *, const char *);
+void xray_rust_set_community_relation(void *, const char *, const char *, int);
 int xray_rust_dik_to_bind(void *, int);
 int xray_rust_bind_to_dik(void *, int, int);
 int xray_rust_main_menu_available(void *);
@@ -2218,6 +2220,27 @@ static int setup_luabind_callbacks(lua_State *L)
     lua_pushlightuserdata(L, &luabind_host_registry_key);
     lua_pushlightuserdata(L, host);
     lua_rawset(L, LUA_REGISTRYINDEX);
+    lua_newtable(L);
+    lua_pushlightuserdata(L, host);
+    lua_pushcclosure(L, [](lua_State *state) -> int {
+        const char *from = luaL_checkstring(state, 1);
+        const char *to = luaL_checkstring(state, 2);
+        void *userdata = lua_touserdata(state, lua_upvalueindex(1));
+        lua_pushinteger(state, xray_rust_community_relation(userdata, from, to));
+        return 1;
+    }, 1);
+    lua_setfield(L, -2, "community_relation");
+    lua_pushlightuserdata(L, host);
+    lua_pushcclosure(L, [](lua_State *state) -> int {
+        const char *from = luaL_checkstring(state, 1);
+        const char *to = luaL_checkstring(state, 2);
+        const int value = luaL_checkint(state, 3);
+        void *userdata = lua_touserdata(state, lua_upvalueindex(1));
+        xray_rust_set_community_relation(userdata, from, to, value);
+        return 0;
+    }, 1);
+    lua_setfield(L, -2, "set_community_relation");
+    lua_setglobal(L, "relation_registry");
     luabind::set_error_callback(luabind_error_callback);
     luabind::set_error_callback_not_crash(luabind_error_callback_not_crash);
     luabind::set_cast_failed_callback(luabind_cast_failed_callback);

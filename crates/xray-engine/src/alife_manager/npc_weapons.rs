@@ -46,6 +46,64 @@ impl AlifeManager {
             .then_some(id)
     }
 
+    pub(super) fn npc_reload_ammo<'a>(
+        &self,
+        gun: &crate::actor::ServerItem,
+        cfg: &'a xray_core::ltx_loader::OwnedLtxDocument,
+    ) -> Option<(u8, &'a str)> {
+        let types = cfg
+            .read_str(&gun.section, "ammo_class")?
+            .split(',')
+            .map(str::trim);
+        let selected = usize::from(gun.ammo_type);
+        let preferred = types
+            .clone()
+            .nth(selected)
+            .map(|section| (selected, section));
+        let alternatives = types
+            .take(usize::from(u8::MAX) + 1)
+            .enumerate()
+            .filter(|&(index, _)| gun.ammo_elapsed == 0 && index != selected);
+        preferred
+            .into_iter()
+            .chain(alternatives)
+            .find_map(|(index, section)| {
+                self.npc_ammo_boxes(gun.parent_id, section)
+                    .next()
+                    .map(|_| (index as u8, section))
+            })
+    }
+
+    pub(super) fn npc_compatible_rounds(
+        &self,
+        gun: &crate::actor::ServerItem,
+        cfg: &xray_core::ltx_loader::OwnedLtxDocument,
+    ) -> u32 {
+        let reserve = cfg
+            .read_str(&gun.section, "ammo_class")
+            .into_iter()
+            .flat_map(|list| list.split(',').map(str::trim))
+            .flat_map(|section| self.npc_ammo_boxes(gun.parent_id, section))
+            .map(|id| u32::from(self.server_items[&id].ammo_elapsed))
+            .fold(0, u32::saturating_add);
+        reserve.saturating_add(u32::from(gun.ammo_elapsed))
+    }
+
+    fn npc_ammo_boxes<'a>(
+        &'a self,
+        owner: u16,
+        section: &'a str,
+    ) -> impl Iterator<Item = u16> + 'a {
+        self.server_items.values().filter_map(move |item| {
+            (item.parent_id == owner
+                && item.online
+                && item.is_ammo_box()
+                && item.section == section
+                && item.ammo_elapsed > 0)
+                .then_some(item.id)
+        })
+    }
+
     /// Called at the reload mark. Shell-fed weapons transfer one cartridge per mark.
     pub(crate) fn npc_reload(
         &mut self,
@@ -69,35 +127,10 @@ impl AlifeManager {
         if needed == 0 {
             return false;
         }
-        let Some(ammo) = cfg.read_str(&gun.section, "ammo_class") else {
+        let Some((index, section)) = self.npc_reload_ammo(gun, cfg) else {
             return false;
         };
-        let types: Vec<_> = ammo.split(',').map(str::trim).collect();
-        let selected = usize::from(gun.ammo_type);
-        let mut sources = Vec::new();
-        let mut index = selected;
-        for kind in std::iter::once(selected)
-            .chain((0..types.len()).filter(|&i| i != selected && gun.ammo_elapsed == 0))
-        {
-            let Some(name) = types.get(kind) else {
-                continue;
-            };
-            sources.extend(
-                self.server_items
-                    .values()
-                    .filter(|s| {
-                        s.parent_id == npc
-                            && s.is_ammo_box()
-                            && s.section == *name
-                            && s.ammo_elapsed > 0
-                    })
-                    .map(|s| s.id),
-            );
-            if !sources.is_empty() {
-                index = kind;
-                break;
-            }
-        }
+        let sources: Vec<_> = self.npc_ammo_boxes(npc, section).collect();
         let mut loaded = 0;
         for source in sources {
             let item = self.server_items.get_mut(&source).unwrap();
@@ -117,7 +150,7 @@ impl AlifeManager {
             return false;
         }
         let gun = self.server_items.get_mut(&id).unwrap();
-        gun.ammo_type = index as u8;
+        gun.ammo_type = index;
         gun.ammo_elapsed += loaded;
         if super::items::shotgun(gun.class()) {
             gun.cartridges

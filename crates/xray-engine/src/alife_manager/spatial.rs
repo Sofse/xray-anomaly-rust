@@ -1,4 +1,4 @@
-use super::{AlifeManager, LiveAlifeEntity, ScopAlifeEntity, ScopAlifePayload};
+use super::{AlifeManager, EntityRole, LiveAlifeEntity, ScopAlifeEntity, ScopAlifePayload};
 use crate::level_transition::{canonical_level_name, point_in_server_shape};
 use xray_formats::spawns::{AlifeSpaceRestrictorState, ServerShapeDef};
 
@@ -92,7 +92,11 @@ fn valid_geometry(entity: &LiveAlifeEntity, state: &AlifeSpaceRestrictorState) -
 
 impl AlifeManager {
     pub fn set_spatial_level(&mut self, level: &str, has_level_ai: bool) {
-        self.active_level = Some(canonical_level_name(level));
+        let level = canonical_level_name(level);
+        if self.active_level.as_ref() != Some(&level) {
+            self.reset_npc_combat();
+        }
+        self.active_level = Some(level);
         self.has_level_ai = has_level_ai;
     }
 
@@ -101,6 +105,15 @@ impl AlifeManager {
         RestrictionKind::decode(state.restrictor_type)?;
         let entity = LiveAlifeEntity::from_scop_entity(source);
         valid_geometry(&entity, state).then_some(entity)
+    }
+
+    pub(super) fn resolve_local_game_vertex(&self, node: u32) -> Option<u16> {
+        let active = self.active_level.as_ref()?;
+        let graph = self.game_graph()?;
+        let level = graph.header.levels.iter().find(|level|
+            canonical_level_name(&level.name) == *active
+        )?;
+        graph.resolve_game_vertex_from_level(level.id, node).map(|(vertex, _)| vertex)
     }
 
     pub(super) fn entity_on_active_level(&self, entity: &LiveAlifeEntity) -> bool {
@@ -119,6 +132,12 @@ impl AlifeManager {
         graph.header.levels.iter().any(|level| {
             level.id == vertex.level_id && canonical_level_name(&level.name) == *active
         })
+    }
+
+    pub(crate) fn npc_ballistic_target_in_level(&self, entity: &LiveAlifeEntity) -> bool {
+        entity.role == EntityRole::LocalHostActor
+            || self.active_level.is_none()
+            || self.entity_on_active_level(entity)
     }
 
     pub fn spatial_zones(&self) -> impl Iterator<Item = SpatialZone<'_>> {

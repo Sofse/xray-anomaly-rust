@@ -450,8 +450,9 @@ impl EngineRuntime {
                 velocity,
             );
         }
-        self.hud_weapon
+        let hearing_distance = self.hud_weapon
             .play_report(&mut self.audio, &spec, origin, velocity, false);
+        manager.remember_gunshot(npc, origin, self.elapsed_sec, hearing_distance);
         self.hud_weapon.launch(
             spec,
             manager.level_id,

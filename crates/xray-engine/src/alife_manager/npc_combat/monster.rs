@@ -1,0 +1,602 @@
+use super::*;
+use std::sync::Arc;
+use xray_formats::vfs_bridge::load_ogf_from_vfs;
+use xray_formats::{
+    ogf::{BonePoseMatrices, OgfModel},
+    omf::OmfMotions,
+    skinning::{BonePalette, SkinnedMeshPart, skin_ogf_hierarchy},
+};
+use xray_vfs::normalize_virtual_path;
+
+#[derive(Clone, Debug)]
+pub(super) struct MonsterProfile {
+    attacks: Vec<AttackClip>,
+    animation: Arc<MonsterAnimation>,
+    min_distance: f32,
+    max_distance: f32,
+    min_adapted_distance: f32,
+    distance_step: f32,
+    run_speed: f32,
+    injured_speed: f32,
+    injured_threshold: f32,
+    body: [f32; 3],
+}
+
+#[derive(Debug)]
+struct MonsterAnimation {
+    model: OgfModel,
+    bind_pose: Vec<BonePoseMatrices>,
+    libraries: Vec<OmfMotions>,
+    locomotion: BTreeMap<MonsterGait, MonsterMotion>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum MonsterGait {
+    #[default]
+    Idle,
+    InjuredIdle,
+    Run,
+    InjuredRun,
+}
+
+impl MonsterGait {
+    fn variant(species: &str, name: &str) -> Option<(Self, u32)> {
+        let run = if matches!(species, "boar" | "cat") {
+            "stand_run_fwd_"
+        } else {
+            "stand_run_"
+        };
+        [
+            (Self::Idle, "stand_idle_"),
+            (Self::Run, run),
+            (Self::InjuredIdle, "stand_idle_dmg_"),
+            (Self::InjuredRun, "stand_run_dmg_"),
+        ]
+        .into_iter()
+        .find_map(|(gait, prefix)| match (gait, species) {
+            (Self::InjuredRun, "tushkano") => None,
+            (Self::InjuredIdle, s) if s != "cat" => None,
+            _ => Some((gait, name.strip_prefix(prefix)?.parse().ok()?)),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct MonsterMotion {
+    library: usize,
+    clip: usize,
+    speed: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct AttackClip {
+    duration: f32,
+    impact_at: f32,
+    motion: Option<MonsterMotion>,
+    power: f32,
+    yaw: [f32; 2],
+    pitch: [f32; 2],
+    reach: f32,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct MonsterState {
+    cycle: Option<AttackCycle>,
+    animation: Arc<MonsterAnimation>,
+    next_clip: usize,
+    distance: f32,
+    previous_hit: Option<bool>,
+    pub(super) gait: MonsterGait,
+    gait_started_at: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct AttackCycle {
+    clip: AttackClip,
+    started_at: f32,
+    delivered: bool,
+}
+
+impl AttackCycle {
+    fn impact(&mut self, now: f32) -> Option<AttackClip> {
+        if self.delivered || now - self.started_at < self.clip.impact_at {
+            return None;
+        }
+        self.delivered = true;
+        Some(self.clip)
+    }
+}
+
+impl MonsterProfile {
+    pub(super) fn load(
+        vfs: &VirtualFileSystem,
+        doc: &OwnedLtxDocument,
+        section: &str,
+        visual: &str,
+    ) -> Option<Self> {
+        let visual = normalize_virtual_path(visual)
+            .ok()?
+            .replace(char::from(b'\\'), "/");
+        let mut path = if visual.starts_with("meshes/") {
+            visual
+        } else {
+            format!("meshes/{visual}")
+        };
+        if !path.ends_with(".ogf") {
+            path.push_str(".ogf");
+        }
+        let model = load_ogf_from_vfs(vfs, &path).ok()?;
+        let skeleton = model.skeleton.as_ref()?;
+        let species = doc.read_str(section, "species")?;
+        let params = doc.read_str(section, "attack_params")?;
+        let bind_pose = skeleton.compute_bind_pose_matrices()?;
+        let mut variants = BTreeMap::new();
+        let mut libraries = Vec::new();
+        let mut locomotion = BTreeMap::<MonsterGait, (u32, MonsterMotion)>::new();
+        crate::hud_weapon::visit_model_motion_libraries(vfs, skeleton, &path, |motions| {
+            let mut used = false;
+            for def in motions.defs.iter().filter(|def| !def.is_fx()) {
+                let Some(clip) = motions.clips.get(usize::from(def.motion)) else {
+                    continue;
+                };
+                if clip.tracks.len() != skeleton.bones.len() {
+                    continue;
+                }
+                let speed = def.quantized_speed();
+                if speed <= 0. {
+                    continue;
+                }
+                let motion = MonsterMotion {
+                    library: libraries.len(),
+                    clip: usize::from(def.motion),
+                    speed,
+                };
+                if let Some((gait, variant)) = MonsterGait::variant(species, &def.name) {
+                    if locomotion
+                        .get(&gait)
+                        .is_none_or(|(current, _)| variant < *current)
+                    {
+                        locomotion.insert(gait, (variant, motion));
+                        used = true;
+                    }
+                    continue;
+                }
+                let Some(index) = def
+                    .name
+                    .strip_prefix("stand_attack_")
+                    .and_then(|suffix| suffix.parse::<u32>().ok())
+                else {
+                    continue;
+                };
+                let duration = clip.duration_seconds() / speed;
+                if let Some(mut attack) = doc
+                    .read_str(params, &def.name)
+                    .and_then(|line| AttackClip::read(line, duration))
+                    && let std::collections::btree_map::Entry::Vacant(slot) = variants.entry(index)
+                {
+                    attack.motion = Some(motion);
+                    slot.insert(attack);
+                    used = true;
+                }
+            }
+            if used {
+                libraries.push(motions);
+            }
+            false
+        });
+        if variants.is_empty() {
+            return None;
+        }
+        let read = |key| doc.read_str(section, key)?.trim().parse::<f32>().ok();
+        let speed = |key| {
+            doc.read_str(section, key)?
+                .split(',')
+                .next()?
+                .trim()
+                .parse::<f32>()
+                .ok()
+        };
+        let body = config_vector(doc.read_str(section, "ph_box1_size")?)?;
+        let profile = Self {
+            attacks: variants.into_values().collect(),
+            animation: Arc::new(MonsterAnimation {
+                model,
+                bind_pose,
+                libraries,
+                locomotion: locomotion
+                    .into_iter()
+                    .map(|(gait, (_, motion))| (gait, motion))
+                    .collect(),
+            }),
+            min_distance: read("MinAttackDist")?,
+            max_distance: read("MaxAttackDist")?,
+            min_adapted_distance: read("as_min_dist")?,
+            distance_step: read("as_step")?,
+            run_speed: speed("Velocity_RunFwdNormal")?,
+            injured_speed: speed("Velocity_RunFwdDamaged")?,
+            injured_threshold: read("DamagedThreshold")?,
+            body,
+        };
+        (profile.min_distance > 0.
+            && profile.max_distance >= profile.min_distance
+            && profile.min_adapted_distance > 0.
+            && profile.min_adapted_distance <= profile.min_distance
+            && profile.distance_step.is_finite()
+            && profile.distance_step >= 0.
+            && profile.run_speed.is_finite()
+            && profile.run_speed > 0.
+            && profile.injured_speed.is_finite()
+            && profile.injured_speed > 0.
+            && profile.body.iter().all(|v| v.is_finite() && *v > 0.))
+        .then_some(profile)
+    }
+
+    pub(super) fn speed(&self, health: f32) -> f32 {
+        if health < self.injured_threshold {
+            self.injured_speed
+        } else {
+            self.run_speed
+        }
+    }
+
+    pub(super) fn controller(&self, position: [f32; 3]) -> StalkerController {
+        let mut controller = StalkerController::new(position);
+        controller.config.radius = self.body[0].max(self.body[2]);
+        controller.config.height = self.body[1] * 2.;
+        controller.config.crouch_height = controller.config.height;
+        controller
+    }
+}
+
+fn config_vector(line: &str) -> Option<[f32; 3]> {
+    let v = floats(line)?;
+    v.try_into().ok()
+}
+
+fn floats(line: &str) -> Option<Vec<f32>> {
+    line.split(',')
+        .map(|value| value.trim().parse::<f32>().ok().filter(|v| v.is_finite()))
+        .collect()
+}
+
+impl AttackClip {
+    fn read(line: &str, duration: f32) -> Option<Self> {
+        let values = floats(line)?;
+        let [
+            phase,
+            power,
+            _,
+            _,
+            _,
+            _,
+            yaw_from,
+            yaw_to,
+            pitch_from,
+            pitch_to,
+            reach,
+        ] = values.as_slice()
+        else {
+            return None;
+        };
+        if !duration.is_finite()
+            || duration <= 0.
+            || !(0. ..=1.).contains(phase)
+            || *power <= 0.
+            || *reach <= 0.
+        {
+            return None;
+        }
+        let angle = |v: f32| v.clamp(-1.5698, 1.5698);
+        Some(Self {
+            duration,
+            impact_at: duration * phase,
+            motion: None,
+            power: *power,
+            yaw: [angle(*yaw_from), angle(*yaw_to)],
+            pitch: [angle(*pitch_from), angle(*pitch_to)],
+            reach: *reach,
+        })
+    }
+
+    fn reaches(self, origin: [f32; 3], yaw: f32, position: [f32; 3]) -> bool {
+        let d = delta(origin, position);
+        let horizontal = d[0].hypot(d[2]);
+        let offset = yaw - d[0].atan2(d[2]);
+        let yaw_offset = (offset + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+            - std::f32::consts::PI;
+        let pitch_offset = d[1].atan2(horizontal);
+        length(d) <= self.reach
+            && (self.yaw[0]..=self.yaw[1]).contains(&yaw_offset)
+            && (self.pitch[0]..=self.pitch[1]).contains(&pitch_offset)
+    }
+}
+
+impl MonsterState {
+    pub(super) fn new(profile: &MonsterProfile, now: f32) -> Self {
+        Self {
+            cycle: None,
+            animation: Arc::clone(&profile.animation),
+            next_clip: 0,
+            distance: profile.min_distance,
+            previous_hit: None,
+            gait: MonsterGait::Idle,
+            gait_started_at: now,
+        }
+    }
+
+    pub(super) fn stop_attack(&mut self) {
+        self.cycle = None;
+    }
+
+    pub(super) fn update_gait(
+        &mut self,
+        profile: &MonsterProfile,
+        active_path: bool,
+        health: f32,
+        now: f32,
+    ) {
+        let injured = health < profile.injured_threshold;
+        let gait = if !active_path {
+            if injured
+                && self
+                    .animation
+                    .locomotion
+                    .contains_key(&MonsterGait::InjuredIdle)
+            {
+                MonsterGait::InjuredIdle
+            } else {
+                MonsterGait::Idle
+            }
+        } else if injured
+            && self
+                .animation
+                .locomotion
+                .contains_key(&MonsterGait::InjuredRun)
+        {
+            MonsterGait::InjuredRun
+        } else {
+            MonsterGait::Run
+        };
+        if self.gait != gait {
+            self.gait = gait;
+            self.gait_started_at = now;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn gait_clip_name(&self) -> Option<&str> {
+        let motion = self.animation.locomotion.get(&self.gait)?;
+        Some(&self.animation.libraries[motion.library].clips[motion.clip].name)
+    }
+
+    pub(super) fn posed_surfaces(&self, now: f32) -> Option<Vec<SkinnedMeshPart>> {
+        let (motion, elapsed, looped) = if let Some(cycle) = self.cycle {
+            (
+                cycle.clip.motion?,
+                (now - cycle.started_at).clamp(0., cycle.clip.duration),
+                false,
+            )
+        } else {
+            let motion = *self.animation.locomotion.get(&self.gait).or_else(|| {
+                (self.gait == MonsterGait::InjuredRun)
+                    .then(|| self.animation.locomotion.get(&MonsterGait::Run))
+                    .flatten()
+            })?;
+            (motion, (now - self.gait_started_at).max(0.), true)
+        };
+        let model = &self.animation.model;
+        let skeleton = model.skeleton.as_ref()?;
+        let library = &self.animation.libraries[motion.library];
+        let clip = &library.clips[motion.clip];
+        let sample_time = elapsed * motion.speed;
+        let time = if looped {
+            sample_time.rem_euclid(clip.duration_seconds())
+        } else {
+            sample_time
+                .min(clip.frame_count.saturating_sub(1) as f32 * xray_formats::omf::SAMPLE_SPF)
+        };
+        let pose = library
+            .evaluate_skeleton_pose(skeleton, motion.clip, time)
+            .ok()?;
+        let palette =
+            BonePalette::from_model_transforms_with_bind(&self.animation.bind_pose, &pose).ok()?;
+        skin_ogf_hierarchy(model, &palette).ok()
+    }
+
+    fn record_attempt(&mut self, hit: bool, profile: &MonsterProfile) {
+        if self.previous_hit == Some(hit) {
+            let change = if hit {
+                profile.distance_step
+            } else {
+                -profile.distance_step
+            };
+            self.distance =
+                (self.distance + change).clamp(profile.min_adapted_distance, profile.min_distance);
+        }
+        self.previous_hit = Some(hit);
+    }
+}
+
+impl AlifeManager {
+    pub(super) fn plan_monster_action(
+        &mut self,
+        id: u16,
+        brain: &mut Brain,
+        profile: &MonsterProfile,
+        frame: &CombatFrame<'_, '_>,
+        workspace: &mut AiSearchWorkspace,
+    ) {
+        let Some(target) = brain.target else {
+            brain.clear_order();
+            if let Some(monster) = &mut brain.monster {
+                monster.distance = profile.min_distance;
+                monster.previous_hit = None;
+            }
+            return;
+        };
+        let monster = brain
+            .monster
+            .get_or_insert_with(|| MonsterState::new(profile, frame.now));
+        let entity = self.entities.get_mut(&id).unwrap();
+        let direction = delta(entity.position, target.position);
+        let distance = length(direction);
+        let look = direction[0].atan2(direction[2]);
+        if direction[0].hypot(direction[2]) > f32::EPSILON && entity.angle[1] != look {
+            entity.angle[1] = look;
+            entity.dirty_net_sync = true;
+        }
+        let stop_distance = profile.max_distance - (profile.min_distance - monster.distance);
+        let melee = if brain.action == NpcCombatAction::Melee {
+            distance <= stop_distance
+        } else {
+            target.visible && distance < monster.distance
+        };
+        if melee {
+            brain.action = NpcCombatAction::Melee;
+            brain.path.clear();
+            brain.goal = None;
+            return;
+        }
+        monster.cycle = None;
+        brain.action = if target.visible {
+            NpcCombatAction::Advance
+        } else {
+            NpcCombatAction::Search
+        };
+        if let Some(graph) = frame.graph
+            && let Some(here) = graph.find_vertex_by_position(entity.position)
+            && let Some(goal) = graph.find_vertex_by_position(target.position)
+        {
+            self.set_combat_path(brain, graph, here, goal, workspace);
+        } else {
+            brain.path.clear();
+            brain.goal = None;
+        }
+    }
+
+    pub(super) fn step_monster_attack(
+        &self,
+        id: u16,
+        brain: &mut Brain,
+        profile: &MonsterProfile,
+        frame: &CombatFrame<'_, '_>,
+        orders: &mut Vec<CombatOrder>,
+    ) {
+        let Some(target) = brain.target else { return };
+        let Some(monster) = brain.monster.as_mut() else {
+            return;
+        };
+        if brain.action != NpcCombatAction::Melee {
+            return;
+        }
+        if monster.cycle.is_none_or(|cycle| {
+            cycle.delivered && frame.now - cycle.started_at >= cycle.clip.duration
+        }) {
+            let clip = profile.attacks[monster.next_clip];
+            monster.next_clip = (monster.next_clip + 1) % profile.attacks.len();
+            monster.cycle = Some(AttackCycle {
+                clip,
+                started_at: frame.now,
+                delivered: false,
+            });
+        }
+        let cycle = monster.cycle.as_mut().unwrap();
+        if let Some(clip) = cycle.impact(frame.now) {
+            let source = &self.entities[&id];
+            let hit = self.entities.get(&target.id).is_some_and(|victim| {
+                victim.online
+                    && victim.health > 0.
+                    && clip.reaches(source.position, source.angle[1], victim.position)
+                    && clear_ray(
+                        frame.bvh,
+                        torso(source.position, profile.body[1]),
+                        torso(victim.position, body_center(frame.settings, victim)),
+                    )
+            });
+            if hit {
+                orders.push(CombatOrder::MeleeHit {
+                    source: id,
+                    victim: target.id,
+                    power: clip.power,
+                });
+            }
+            monster.record_attempt(hit, profile);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires installed Anomaly 1.5.2 models and motions"]
+    fn stock_pack_motion_profiles() {
+        let vfs =
+            VirtualFileSystem::mount_game_root(std::env::var_os("XRAY_ANOMALY_ROOT").unwrap())
+                .unwrap();
+        let settings =
+            xray_formats::vfs_bridge::load_ltx_tree_from_vfs(&vfs, "configs/system.ltx", &[])
+                .unwrap();
+        for section in [
+            "boar_normal",
+            "dog_normal_red",
+            "tushkano_normal",
+            "cat_normal_a",
+            "flesh_01a_normal",
+        ] {
+            let visual = settings.read_str(section, "visual").unwrap();
+            let profile = MonsterProfile::load(&vfs, &settings, section, visual)
+                .unwrap_or_else(|| panic!("{section}"));
+            let mut state = MonsterState::new(&profile, 0.);
+            for (moving, health) in [(false, 1.), (true, 1.), (true, 0.1), (false, 0.1)] {
+                state.update_gait(&profile, moving, health, 0.);
+                eprintln!("{section} {:?} {:?}", state.gait, state.gait_clip_name());
+                let name = state.gait_clip_name().unwrap();
+                assert!(name.starts_with(if moving { "stand_run_" } else { "stand_idle_" }));
+                assert_eq!(
+                    name.contains("dmg"),
+                    health < 0.2
+                        && if moving {
+                            section != "tushkano_normal"
+                        } else {
+                            section == "cat_normal_a"
+                        }
+                );
+                assert!(!state.posed_surfaces(0.1).unwrap().is_empty());
+            }
+            for &clip in &profile.attacks {
+                state.cycle = Some(AttackCycle {
+                    clip,
+                    started_at: 0.,
+                    delivered: false,
+                });
+                let a = state.posed_surfaces(0.).unwrap();
+                let b = state.posed_surfaces(clip.impact_at).unwrap();
+                assert!(a.iter().zip(&b).any(|(a, b)| {
+                    a.vertices
+                        .iter()
+                        .zip(&b.vertices)
+                        .any(|(a, b)| a.position != b.position)
+                }));
+            }
+        }
+    }
+
+    #[test]
+    fn melee_impact_uses_authored_phase_and_reaches_only_the_front_arc() {
+        let clip = AttackClip::read("0.3, 0.65, 50, 0, 0.5, 0.5, -1, 1, -1, 1, 2.3", 2.).unwrap();
+        let mut cycle = AttackCycle {
+            clip,
+            started_at: 4.,
+            delivered: false,
+        };
+        assert!(cycle.impact(4.5).is_none());
+        let hit = cycle.impact(4.7).unwrap();
+        assert_eq!(hit.power, 0.65);
+        assert!(hit.reaches([0.; 3], 0., [0., 0., 2.]));
+        assert!(!hit.reaches([0.; 3], 0., [0., 0., -2.]));
+        assert!(!hit.reaches([0.; 3], 0., [0., 0., 2.4]));
+        assert!(cycle.impact(5.).is_none());
+    }
+}

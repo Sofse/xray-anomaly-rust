@@ -25,7 +25,10 @@ use xray_vfs::VirtualFileSystem;
 
 mod items;
 pub(crate) use items::{hand_grenade,throwable};
+mod npc_combat;
 mod npc_weapons;
+pub use npc_combat::{NpcCombatAction, NpcContact};
+pub(crate) use npc_combat::{CombatFrame, CombatOrder};
 mod spatial;
 mod squads;
 mod online_routes;
@@ -181,12 +184,17 @@ impl LiveAlifeEntity {
         cloned.spawn.position = self.position;
         cloned.spawn.angle = self.angle;
         cloned.spawn.parent_id = self.parent_id;
+        if matches!(
+            &cloned.payload,
+            ScopAlifePayload::Actor(_) | ScopAlifePayload::Stalker(_) | ScopAlifePayload::Mutant(_)
+        )
+            && cloned.update_payload.len() >= 4
+        {
+            cloned.update_payload[..4].copy_from_slice(&self.health.to_le_bytes());
+        }
         if matches!(&cloned.payload, ScopAlifePayload::Actor(_)) {
             let complete_update =
                 xray_formats::spawns::AlifeActorUpdate::parse(&cloned.update_payload).is_ok();
-            if cloned.update_payload.len() >= 4 {
-                cloned.update_payload[..4].copy_from_slice(&self.health.to_le_bytes());
-            }
             if complete_update {
                 for (index, coordinate) in self.position.iter().enumerate() {
                     let offset = 9 + index * 4;
@@ -281,6 +289,7 @@ pub struct AlifeManager {
     scheduled_objects: BTreeSet<u16>,
     server_actor: Option<crate::actor::ServerActor>,
     server_items: BTreeMap<u16, crate::actor::ServerWeaponItem>,
+    combat: npc_combat::CombatState,
     npc_weapons: BTreeMap<u16, npc_weapons::NpcWeapon>,
     active_level: Option<String>,
     has_level_ai: bool,
@@ -320,6 +329,7 @@ impl Default for AlifeManager {
             scheduled_objects: BTreeSet::new(),
             server_actor: None,
             server_items: BTreeMap::new(),
+            combat: npc_combat::CombatState::default(),
             npc_weapons: BTreeMap::new(),
             active_level: None,
             has_level_ai: false,
@@ -933,6 +943,7 @@ impl AlifeManager {
             scheduled_objects: BTreeSet::new(),
             server_actor: None,
             server_items: BTreeMap::new(),
+            combat: npc_combat::CombatState::default(),
             npc_weapons: BTreeMap::new(),
             active_level: None,
             has_level_ai: false,
@@ -1018,6 +1029,7 @@ impl AlifeManager {
     /// Insert or replace an entity while maintaining `host_actor_id`, `story_id_index`, and `next_dynamic_id`.
     pub fn insert_entity(&mut self, entity: LiveAlifeEntity) {
         if let Some(previous) = self.entities.get(&entity.id) {
+            self.combat.remove(entity.id);
             if self.story_id_index.get(&previous.story_id) == Some(&entity.id) {
                 self.story_id_index.remove(&previous.story_id);
             }
@@ -1057,6 +1069,20 @@ impl AlifeManager {
         for entries in self.graph_objects.values_mut() {
             entries.remove(&id);
         }
+        self.combat.remove(id);
+        if matches!(entity.role, EntityRole::LocalHostActor | EntityRole::RemotePeerActor { .. }
+            | EntityRole::Stalker | EntityRole::Trader)
+        {
+            let relations = &mut self.graph_and_quests.registries.character_relations;
+            relations.retain_mut(|(owner, data)| {
+                if *owner == id {
+                    return false;
+                }
+                data.personal.retain(|(target, _)| *target != id);
+                !data.personal.is_empty() || !data.communities.is_empty()
+            });
+        }
+
         if matches!(entity.role, EntityRole::Stalker | EntityRole::Mutant) {
             self.unregister_squad_member(id);
         } else if let Some(group) = Self::squad_state(&entity) {
@@ -1076,6 +1102,19 @@ impl AlifeManager {
             self.story_id_index.remove(&entity.story_id);
         }
         Some(entity)
+    }
+
+    pub(crate) fn notify_combat_death(&mut self, id: u16) {
+        let Some(entity) = self.entities.get_mut(&id) else {
+            return;
+        };
+        if !matches!(entity.role, EntityRole::Stalker | EntityRole::Mutant) {
+            return;
+        }
+        entity.velocity = [0.; 3];
+        self.combat.remove(id);
+        self.npc_weapons.remove(&id);
+        self.unregister_squad_member(id);
     }
 
     /// Allocate the next free entity ID below [`INVALID_OBJECT_ID`] (`0xFFFF`).
@@ -1152,7 +1191,8 @@ impl AlifeManager {
             } else {
                 pkt.id
             };
-            if spatial {
+            let creature = matches!(kind, ScopAlifeKind::Stalker | ScopAlifeKind::Mutant);
+            if spatial || creature {
                 let mut packet = pkt.clone();
                 packet.id = entity_id;
                 let record = SaveObjectRecord {
@@ -1160,9 +1200,15 @@ impl AlifeManager {
                     update_msg_id: M_UPDATE,
                     update_payload: Vec::new(),
                 };
-                if let Ok(source) = ScopAlifeEntity::from_save_object(&record)
-                    && let Some(live) = Self::validated_spatial_entity(&source)
-                {
+                let decoded = ScopAlifeEntity::from_save_object(&record).ok();
+                let live = decoded.as_ref().and_then(|source| {
+                    if spatial {
+                        Self::validated_spatial_entity(source)
+                    } else {
+                        (source.kind() == kind).then(|| LiveAlifeEntity::from_scop_entity(source))
+                    }
+                });
+                if let Some(live) = live {
                     match self.register_entity(live) {
                         Ok(()) => {
                             self.level_spawn_origins.insert(entity_id, origin.clone());
@@ -1174,7 +1220,7 @@ impl AlifeManager {
                     continue;
                 }
                 eprintln!(
-                    "[alife] Cannot activate malformed zone {} ({})",
+                    "[alife] Cannot activate typed spawn {} ({})",
                     pkt.section, pkt.id
                 );
                 // Retain the existing entity fallback for damaged packets.
@@ -1409,6 +1455,8 @@ impl AlifeManager {
         let mut zones = None;
         for entity in self.entities.values() {
             if !entity.online
+                || (matches!(entity.role, EntityRole::Stalker | EntityRole::Mutant) && entity.health <= 0.)
+                || self.combat.drives(entity.id)
                 || entity.role == EntityRole::LocalHostActor
                 || entity.velocity == [0.0; 3]
             {
