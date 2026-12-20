@@ -51,6 +51,16 @@ impl EngineRuntime {
             .alife
             .as_mut()
             .ok_or_else(|| squad_error("missing ALife world"))?;
+        if manager.character_catalog.is_none() {
+            let settings = self
+                .inventory
+                .item_settings
+                .as_deref()
+                .ok_or_else(|| squad_error("missing system.ltx"))?;
+            let catalog = crate::alife_manager::characters::CharacterCatalog::load(vfs, settings)
+                .map_err(squad_error)?;
+            manager.character_catalog = Some(std::sync::Arc::new(catalog));
+        }
         let smarts = manager.register_cordon_smarts(vfs).map_err(squad_error)?;
         let graph = manager
             .game_graph()
@@ -136,7 +146,20 @@ impl EngineRuntime {
             .read_str(&entity.section, "class")
             .ok_or_else(|| squad_error("missing creature class"))?;
         self.bind_planning_object(member, class)?;
-        if class.starts_with("SM_") {
+        if class == "AI_STL_S" {
+            let world = self.alife.as_ref().unwrap();
+            let record = world.entities[&member].source_scop.as_ref().unwrap();
+            if let xray_formats::scop::ScopAlifePayload::Stalker(state) = &record.payload {
+                let trader = &state.human.trader;
+                if let Some(name) = world
+                    .character_catalog
+                    .as_ref()
+                    .and_then(|c| c.community_name(trader.community_index))
+                {
+                    self.scripts.bind_stalker_profile(member, name, trader)?;
+                }
+            }
+        } else if class.starts_with("SM_") {
             self.scripts.execute(
                 format!("debug.getregistry()['xray.alife.planning'].monster({member})").as_bytes(),
                 "@xray/monster.lua",
@@ -358,6 +381,7 @@ mod tests {
             .unwrap();
         let (id, members) = spawn(&mut rt, origin);
         let member = members[0];
+        rt.scripts.execute(format!("local n=alife():object({member}); assert(n:community()=='stalker' and n:rank()>=500 and n:character_name_str():find('name_stalker_') and n:profile_name():find('sim_default_stalker'))").as_bytes(),"@novice_profile").unwrap();
         eprintln!("Initial squad contains {} members", members.len());
         // The origin is itself eligible. Exercise the stock lock so that the
         // travel test must traverse game graph edges, regardless of RNG.
@@ -485,6 +509,46 @@ mod tests {
         let mut rt = runtime(vfs.clone(), None, true);
         let ids = rt.script_squads.keys().copied().collect::<Vec<_>>();
         let sim = rt.alife.as_ref().unwrap();
+        let identities = |world: &crate::alife_manager::AlifeManager| {
+            world
+                .entities
+                .iter()
+                .filter_map(|(&id, entity)| {
+                    let xray_formats::scop::ScopAlifePayload::Stalker(stalker) =
+                        &entity.source_scop.as_ref()?.payload
+                    else {
+                        return None;
+                    };
+                    let human = &stalker.human;
+                    let data = &human.trader;
+                    assert!(!data.specific_character.is_empty() && !data.character_name.is_empty());
+                    assert!(
+                        data.community_index >= 0
+                            && data.rank != -i32::MAX
+                            && data.reputation != -i32::MAX
+                    );
+                    assert!(
+                        world
+                            .graph_and_quests
+                            .registries
+                            .specific_characters
+                            .iter()
+                            .any(|(key, _)| key == &data.specific_character)
+                    );
+                    let creature = &human.monster.creature;
+                    assert_eq!(
+                        entity.visual_name.as_ref(),
+                        Some(&creature.base.visual.visual_name)
+                    );
+                    Some((
+                        id,
+                        (data.clone(), creature.team, entity.visual_name.clone()),
+                    ))
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let initial_characters = identities(sim);
+        assert!(!initial_characters.is_empty());
         eprintln!("Initial autonomous groups {ids:?}");
         assert!(!ids.is_empty());
         for &id in &ids {
@@ -594,6 +658,16 @@ mod tests {
                 .map(|&id| sim.squad_smart(id))
                 .collect::<Vec<_>>()
         );
+        assert_eq!(identities(sim), initial_characters);
+        for (id, (data, _, _)) in &initial_characters {
+            let code = format!(
+                "local n=alife():object({id}); assert(n:rank()=={} and n:reputation()=={})",
+                data.rank, data.reputation
+            );
+            rt.scripts
+                .execute(code.as_bytes(), "@restored_stalker")
+                .unwrap();
+        }
         assert_eq!(String::from_utf8(state(sim)).unwrap(), snapshot);
         assert_eq!(
             rt.scripts.population_state(&ids, None).unwrap(),

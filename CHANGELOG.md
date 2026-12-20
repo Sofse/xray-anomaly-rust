@@ -4,6 +4,9 @@
 
 ### Added
 
+- Cordon squad creation now resolves installed XML character variants, records their IDs in ALife and exposes profile data to Lua after creation and reload.
+- La création des escouades du Cordon sélectionne les variantes XML installées, inscrit leurs identifiants dans ALife et expose les profils à Lua après création et rechargement.
+
 - Online stalkers share contacts and use cover, inventory and ballistics. Boars, dogs, cats, flesh and tushkanos use the installed movement and melee clips. A member resumes its route after losing its combat target.
 - Les stalkers partagent leurs observations et utilisent les couverts, leur inventaire et la balistique du moteur. Les sangliers, chiens, chats, chairs et tushkanos utilisent leurs animations de déplacement et de mêlée. Après le combat, le membre reprend son trajet.
 

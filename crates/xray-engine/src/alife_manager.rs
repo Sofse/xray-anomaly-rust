@@ -32,6 +32,7 @@ pub(crate) use npc_combat::{CombatFrame, CombatOrder};
 mod spatial;
 mod squads;
 mod online_routes;
+pub(crate) mod characters;
 pub mod cordon;
 pub use squads::SquadRegistrationError;
 pub use spatial::{RestrictionKind, SpatialZone};
@@ -278,6 +279,8 @@ pub struct AlifeManager {
     pub host_actor_id: Option<u16>,
     pub actor_stats: ScopActorStats,
     pub graph_and_quests: ScopGraphAndQuests,
+    pub(crate) character_catalog: Option<std::sync::Arc<characters::CharacterCatalog>>,
+    character_seed: u32,
     squad_sim: squads::SquadSimulation,
     online_routes: online_routes::OnlineRoutes,
     pub(crate) game_graph: Option<GameGraph>,
@@ -318,6 +321,9 @@ impl Default for AlifeManager {
             host_actor_id: None,
             actor_stats: ScopActorStats::default(),
             graph_and_quests: ScopGraphAndQuests::default(),
+            character_catalog: None,
+            character_seed: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos(),
             squad_sim: Default::default(),
             online_routes: Default::default(),
             game_graph: None,
@@ -932,6 +938,9 @@ impl AlifeManager {
             host_actor_id: None,
             actor_stats: scop.header.actor_stats.clone(),
             graph_and_quests: scop.graph_and_quests.clone(),
+            character_catalog: None,
+            character_seed: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos(),
             squad_sim: Default::default(),
             online_routes: Default::default(),
             game_graph: None,
@@ -1070,6 +1079,15 @@ impl AlifeManager {
             entries.remove(&id);
         }
         self.combat.remove(id);
+        if let Some(ScopAlifePayload::Stalker(state)) = entity.source_scop.as_ref().map(|r| &r.payload) {
+            let key = &state.human.trader.specific_character;
+            if !key.is_empty() && !self.entities.values().any(|other| {
+                matches!(other.source_scop.as_ref().map(|r| &r.payload),
+                    Some(ScopAlifePayload::Stalker(s)) if &s.human.trader.specific_character == key)
+            }) {
+                self.graph_and_quests.registries.specific_characters.retain(|(id, _)| id != key);
+            }
+        }
         if matches!(entity.role, EntityRole::LocalHostActor | EntityRole::RemotePeerActor { .. }
             | EntityRole::Stalker | EntityRole::Trader)
         {

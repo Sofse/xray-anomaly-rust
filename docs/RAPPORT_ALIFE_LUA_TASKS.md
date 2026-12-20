@@ -58,10 +58,18 @@ A second run selected the travelling pack with the most room to cross the instal
 
 The [pack encounter](RAPPORT_NPC_COMBAT_AI.md) starts with a Lua-selected terrain. An engaged member suspends local route following while the combat controller moves it. Once the target disappears, the member computes a new local path from its current position. The group retains its original order throughout the encounter.
 
+## Stalker identity
+
+The Cordon planner loads the XML lists in the installed `[profiles]` section once per world. New stalkers follow `CSE_ALifeTraderAbstract` selection, including explicit IDs, class matching, exclusion of registered IDs and the `team_default` fallback. The host stores name keys, community index, team, model, rank, reputation and money in the native save fields. The character generator uses the xrCore random formula independently of Lua. Reloading binds the saved values without drawing another profile. Older empty profiles remain unchanged.
+
+The installed test `stock_character_catalog_resolves_variants_and_supplies` checks the selection rules. `stock_lua_cordon_planning` exercises the server getters and `stock_autonomous_cordon` compares identities across a save and a fresh runtime. The name getter returns translation keys. Generating inventory through `xrs_rnd_npc_loadout.script` is still pending.
+
 ## Scope
 
-Automatic creation covers common groups without a scripted target in the Cordon. Story roles, faction-controlled respawn tables, tactical navigation, crowd collisions, patrol paths, XML loadouts, individual gulag jobs, Warfare and inter-level simulation remain outside this scenario. The particle and sound resources needed by xr_effects and surge_manager are resolved at script load. Playback is outside the scenario. An interactive game session was not exercised.
+Automatic creation covers common groups without a scripted target in the Cordon. Story roles, faction-controlled respawn tables, tactical navigation, crowd collisions, patrol paths, automatic inventories, individual gulag jobs, Warfare and inter-level simulation remain outside this scenario. The particle and sound resources needed by xr_effects and surge_manager are resolved at script load. Playback is outside the scenario. An interactive game session was not exercised.
 
 ## Résumé français
+
+À la création, ALife lit les profils XML du jeu, écarte les variantes déjà utilisées et applique le choix par défaut prévu par le C++ si nécessaire. Les clés de nom, la communauté, l’équipe, le modèle, le rang, la réputation et l’argent sont enregistrés dans la sauvegarde native. La restauration réutilise ces données sans nouveau tirage. Les anciens profils vides restent inchangés. Le script d’équipement automatique reste à raccorder.
 
 Le scénario charge le Cordon installé, ses 21 Smart Terrains et les profils de l’escouade novice. Les scripts d’origine choisissent la destination et réservent une place par groupe. Le test verrouille le terrain de départ et fixe la graine aléatoire pour reproduire le trajet. Il recrée le moteur et la machine Lua à partir de la sauvegarde, vérifie la réservation, puis contrôle la réaffectation et la libération des places. Au Cordon, l’hôte utilise les scripts Lua d’Anomaly pour créer des groupes de stalkers, de bandits et de mutants. En ligne, les membres suivent les liens de `level.ai`. La sauvegarde conserve les délais de réapparition et l’origine de chaque groupe. La sauvegarde a restitué les 17 groupes et leurs affectations. Le test a suivi une meute de quatre chiens, vérifié la libération du compteur après dissolution et observé le renouvellement de la population après une journée simulée. Un second essai a suivi quatre tushkanos en ligne puis hors ligne, avec remplacement du chef après sa disparition. La poursuite et la mêlée interrompent temporairement le trajet du membre engagé. Les postes individuels et les trajets entre niveaux restent à intégrer.

@@ -30,6 +30,14 @@ function CALifeSmartTerrainTask(gvid,lvid)
 end
 
 local bridge = {smarts={},members={},monsters={}}
+function bridge.stalker(id,community,profile,name,rank,reputation)
+    local obj=assert(alife():object(id))
+    obj.community=function() return community end
+    obj.profile_name=function() return profile end
+    obj.character_name_str=function() return name end
+    obj.rank=function() return rank end
+    obj.reputation=function() return reputation end
+end
 function bridge.monster(id)
     local obj=assert(alife():object(id))
     if bridge.monsters[id]==obj then return end

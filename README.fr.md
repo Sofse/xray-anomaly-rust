@@ -2,6 +2,8 @@
 
 [English README](README.md) · [Journal des changements](CHANGELOG.md)
 
+Les nouveaux stalkers du Cordon reçoivent leur identité, leur faction, leur modèle, leur rang, leur réputation et leur argent à partir des profils installés. Ils conservent ces valeurs après rechargement.
+
 Au Cordon, l’hôte utilise les scripts Lua d’Anomaly pour créer des groupes de stalkers, de bandits et de mutants. En ligne, les membres suivent les liens de `level.ai`. La sauvegarde conserve les délais de réapparition et l’origine de chaque groupe.
 
 L’API Rust d’ALife permet de créer une escouade, d’y inscrire des membres vivants et de fixer une destination avec `order_squad_travel`. En ligne, le groupe suit son chef. Hors ligne, il se déplace entre les sommets d’un même niveau de `game.graph`. La sauvegarde conserve sa position, sa destination et sa vitesse. La commande `cargo test --manifest-path crates/Cargo.toml -p xray-engine --test world_alife_integration squad_lifecycle` reproduit le scénario synthétique à deux membres. Le [scénario ALife du Cordon](docs/RAPPORT_ALIFE_LUA_TASKS.md) utilise les scripts Lua d’Anomaly pour choisir parmi 21 Smart Terrains et restaure la réservation après redémarrage du moteur.

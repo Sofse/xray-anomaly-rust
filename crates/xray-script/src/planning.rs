@@ -2,6 +2,23 @@ use super::*;
 use std::fmt::Write;
 
 impl ScriptEngine {
+    pub fn bind_stalker_profile(
+        &mut self,
+        id: u16,
+        community: &str,
+        trader: &xray_formats::spawns::AlifeTraderAbstractState,
+    ) -> Result<(), ScriptError> {
+        let code = format!(
+            "debug.getregistry()['xray.alife.planning'].stalker({id},{},{},{},{},{})",
+            lua_string(community),
+            lua_string(&trader.character_profile),
+            lua_string(&trader.character_name),
+            trader.rank,
+            trader.reputation
+        );
+        self.execute(code.as_bytes(), "@xray/stalker.lua")
+    }
+
     pub fn bind_planning_graph(
         &mut self,
         graph: &xray_formats::ai_graph::GameGraph,

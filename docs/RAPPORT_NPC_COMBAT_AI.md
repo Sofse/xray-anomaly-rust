@@ -32,7 +32,7 @@ cargo test --manifest-path crates/Cargo.toml -p xray-engine --lib -- npc_combat:
 - Five installed profiles produced idle and running poses. The test compared skinned vertices at the beginning and impact of every loaded standing attack.
 - A separate controlled encounter exercised a bandit with a PM, reloading, projectile damage, contact sharing, cover, removal and Lua hostility changes. A boar pursued the actor, changed gait after injury and delivered a hit. DX12 submitted its running and attack poses to the G-buffer.
 
-The test does not establish full campaign combat parity. The host uses the collision box to estimate mutant sight height. Tactical memory is transient. Automatic XML loadouts, species-specific jumps, charge attacks, damage protection, dynamic crowd collisions and interactive visual review remain open.
+The test does not establish full campaign combat parity. The host uses the collision box to estimate mutant sight height. Tactical memory is transient. Automatic NPC inventories, species-specific jumps, charge attacks, damage protection, dynamic crowd collisions and interactive visual review remain open.
 
 ## Résumé français
 

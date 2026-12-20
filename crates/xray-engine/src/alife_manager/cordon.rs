@@ -247,6 +247,7 @@ impl AlifeManager {
             task_reached: false,
             trailing: vec![],
         };
+        let mut chosen = None;
         let payload = if kind == ScopAlifeKind::Mutant {
             // CSE_ALifeMonsterBase::STATE_Write appends the physics skeleton and
             // the special object ID after CSE_ALifeMonsterAbstract.
@@ -260,7 +261,7 @@ impl AlifeManager {
             let profile = settings
                 .read_str(section, "character_profile")
                 .ok_or("missing stalker profile")?;
-            let trader = AlifeTraderAbstractState {
+            let mut trader = AlifeTraderAbstractState {
                 money: settings.read_i32(section, "money", 0).max(0) as u32,
                 specific_character: String::new(),
                 trader_flags: 0,
@@ -272,6 +273,30 @@ impl AlifeManager {
                 deadbody_can_take: true,
                 deadbody_closed: false,
             };
+            let mut monster = monster;
+            if let Some(catalog) = &self.character_catalog {
+                let used = &self.graph_and_quests.registries.specific_characters;
+                // xrCore/_random.h CRandom::randI, separate from the Lua board RNG.
+                let seed = &mut self.character_seed;
+                let mut draw = |max: u32| {
+                    *seed = seed.wrapping_mul(214013).wrapping_add(2531011);
+                    ((*seed >> 16) & 0x7fff) % max
+                };
+                let variant = catalog.select(profile, used, &mut draw)?;
+                trader.character_name = variant.resolve_name(settings, &mut draw)?;
+                trader.specific_character.clone_from(&variant.id);
+                trader.community_index = variant.community;
+                trader.rank = variant.rank;
+                trader.reputation = variant.reputation;
+                if variant.money != 0 {
+                    trader.money = variant.money;
+                }
+                monster.creature.team = variant.team;
+                if !variant.visual.is_empty() {
+                    monster.creature.base.visual.visual_name = variant.visual;
+                }
+                chosen = Some(variant.id);
+            }
             let human = AlifeHumanAbstractState {
                 trader,
                 monster,
@@ -296,6 +321,12 @@ impl AlifeManager {
         let id = self
             .register_constructed_server_entity(LiveAlifeEntity::from_scop_entity(&source))
             .map_err(|e| format!("{section}: {e:?}"))?;
+        if let Some(key) = chosen {
+            let used = &mut self.graph_and_quests.registries.specific_characters;
+            if !used.iter().any(|(id, _)| id == &key) {
+                used.push((key, 1));
+            }
+        }
         let member = self.entities.get_mut(&id).unwrap();
         member.name = format!("{section}{id:04}");
         let record = member.source_scop.as_mut().unwrap();
