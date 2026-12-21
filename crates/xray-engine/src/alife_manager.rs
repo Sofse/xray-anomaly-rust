@@ -40,6 +40,7 @@ pub(crate) mod characters;
 pub mod cordon;
 mod level_objects;
 mod lua_navigation;
+mod online_offline;
 mod online_routes;
 mod spatial;
 mod squads;
@@ -1141,10 +1142,16 @@ impl AlifeManager {
 
     /// Insert or replace an entity while maintaining `host_actor_id`, `story_id_index`, and `next_dynamic_id`.
     pub fn insert_entity(&mut self, entity: LiveAlifeEntity) {
+        let pinned_level = self.level_spawn_origins.get(&entity.id).cloned();
         if let Some(previous) = self.entities.get(&entity.id) {
             self.retired_clients.insert(entity.id);
             self.online_routes.retire(entity.id);
-            self.combat.remove(entity.id);
+            let same_identity = previous.story_id == entity.story_id
+                && previous.section == entity.section
+                && previous.role == entity.role;
+            if !same_identity {
+                self.combat.remove(entity.id);
+            }
             if self.story_id_index.get(&previous.story_id) == Some(&entity.id) {
                 self.story_id_index.remove(&previous.story_id);
             }
@@ -1161,7 +1168,11 @@ impl AlifeManager {
         if entity.id >= self.next_dynamic_id && entity.id < INVALID_OBJECT_ID {
             self.next_dynamic_id = entity.id.saturating_add(1);
         }
-        self.level_spawn_origins.remove(&entity.id);
+        if let Some(level) = pinned_level {
+            self.level_spawn_origins.insert(entity.id, level);
+        } else {
+            self.level_spawn_origins.remove(&entity.id);
+        }
         self.track_squad(&entity);
         self.entities.insert(entity.id, entity);
     }
@@ -1630,6 +1641,7 @@ impl AlifeManager {
             }
         }
         self.step_squads(fixed_dt);
+        self.update_standalone_online_offline_switches();
     }
 
     /// Current calendar date/time derived from `game_time_ms`.
