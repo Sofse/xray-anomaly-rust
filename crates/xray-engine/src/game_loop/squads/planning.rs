@@ -1886,9 +1886,15 @@ mod tests {
     #[test]
     #[ignore = "requires stock Anomaly 1.5.2 archives"]
     fn stock_pack_encounters() {
-        for species in ["cat", "tushkano", "flesh"] {
+        for species in ["cat", "tushkano"] {
             pack_encounter(species);
         }
+    }
+
+    #[test]
+    #[ignore = "requires stock Anomaly 1.5.2 archives"]
+    fn stock_flesh_retreat_and_counterattack() {
+        pack_encounter("flesh");
     }
 
     fn pack_encounter(species: &str) {
@@ -1984,6 +1990,8 @@ mod tests {
         let mut chased = BTreeSet::new();
         let mut winding_up = BTreeSet::new();
         let mut hit = false;
+        let mut retreated = false;
+        let mut saw_retreat = false;
         for tick in 1..=600 {
             let dt = 1. / 60.;
             let now = tick as f32 * dt;
@@ -2007,6 +2015,20 @@ mod tests {
                     assert_eq!(target.id, actor);
                     let pos = sim.entities[&member].position;
                     active.push((member, pos));
+                    if species == "flesh" && member == leader && !retreated {
+                        if !saw_retreat && !target.visible && action == NpcCombatAction::Search {
+                            // A pack report may precede the leader's own observation.
+                            continue;
+                        }
+                        assert_eq!(action, NpcCombatAction::Retreat, "before the first wound {target:?}");
+                        saw_retreat |= target.visible;
+                        let range = |p: [f32; 3]| (p[0] - to[0]).hypot(p[2] - to[2]);
+                        if range(pos) > range(from) + 0.3 {
+                            eprintln!("Flesh retreated from {} to {} m before the wound", range(from), range(pos));
+                            sim.apply_combat_damage(member, 0.1, Some((actor, to)), now);
+                            retreated = true;
+                        }
+                    }
                     if action == NpcCombatAction::Advance && pos != from {
                         chased.insert(member);
                     }
@@ -2059,6 +2081,9 @@ mod tests {
             sim.entities[&leader].position
         );
         assert!(sim.entities[&actor].health < 1.);
+        if species == "flesh" {
+            assert!(saw_retreat && retreated && sim.entities[&leader].health < 1.);
+        }
         assert_eq!(sim.squad_destination(group), Some(goal));
         assert_eq!(sim.squad_smart(group), Some(target));
         sim.entities.get_mut(&actor).unwrap().health = 0.;

@@ -756,6 +756,40 @@ fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
     let known = mgr.npc_combat_state(npc).unwrap().1.unwrap();
     assert_eq!(known.id, actor);
 
+    // Isolate the same armed encounter. The installed XML overrides are
+    // zero, so vary only this catalog entry to exercise the native override.
+    {
+        let mut scene = mgr.clone();
+        let mut catalog = catalog;
+        let Some(ScopAlifePayload::Stalker(state)) =
+            scene.entities[&npc].source_scop.as_ref().map(|s| &s.payload) else { unreachable!() };
+        let key = state.human.trader.specific_character.clone();
+        catalog.panic_thresholds.insert(key, 1.);
+        scene.character_catalog = Some(std::sync::Arc::new(catalog));
+        let start = rt.elapsed_sec + 0.25;
+        for (elapsed, retreat) in [(0., true), (1.75, true), (2., false)] {
+            if elapsed > 0. {
+                scene.character_catalog = None;
+            }
+            let mut orders = Vec::new();
+            scene.step_npc_combat(
+                &CombatFrame {
+                    now: start + elapsed, dt: 1. / 60., vfs: Some(&vfs),
+                    settings: &settings, inventory: &rt.inventory, graph: Some(graph),
+                    cross: world.level_gct.as_ref(), bvh: &bvh,
+                    materials: world.gamemtl.as_ref(), relations: &relations,
+                },
+                &mut cover_workspace, &mut orders,
+            );
+            let (action, contact) = scene.npc_combat_state(npc).unwrap();
+            assert_eq!(contact.unwrap().id, actor);
+            assert_eq!(action == NpcCombatAction::Retreat, retreat, "{elapsed} {action:?}");
+            if retreat {
+                assert!(orders.is_empty());
+            }
+        }
+    }
+
     // Lost contact uses the stored observation, then death cancels that order.
     let d = delta(pair.1, pair.0);
     mgr.entities.get_mut(&actor).unwrap().position = std::array::from_fn(|i| pair.0[i] + d[i] * 2.);
@@ -1012,6 +1046,8 @@ fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
     assert!(mgr.npc_combat_state(npc).is_none());
     // Register a small crowded encounter to measure the cost of the same
     // perception and tactical loop, excluding world and archive loading.
+    let tables = std::sync::Arc::new(weapon_effectiveness::Victory::load(&vfs).unwrap());
+    let weapons = std::sync::Arc::new(effectiveness);
     for count in [8, 16, 32] {
         let mut scene = mgr.clone();
         let mgr = &mut scene;
@@ -1028,6 +1064,9 @@ fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
                 crate::level_transition::canonical_level_name(&mode.level_dir),
             );
         }
+        // Preload the same EFD tables as the live frame without timing VFS reads.
+        mgr.combat.victory = Some(Some(tables.clone()));
+        mgr.combat.weapon_effectiveness = Some(Some(weapons.clone()));
         let started = std::time::Instant::now();
         let cpu = thread_cpu_time();
         for tick in 1..=90 {
@@ -1042,6 +1081,7 @@ fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
             );
         }
         assert_eq!(mgr.combat.brains.len(), count);
+        assert!(!mgr.combat.stalker_decisions.is_empty(), "expected an EFD decision");
         eprintln!(
             "Cordon fixture: 90 updates with {count} unarmed controllers in {:?} (CPU {:?})",
             started.elapsed(),

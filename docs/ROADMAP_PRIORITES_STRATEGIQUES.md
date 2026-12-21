@@ -2,9 +2,9 @@
 
 ## Suite des rencontres avec les mutants
 
-[Comparaisons des mutants](AI_PARITY_IMPLEMENTATION.md#mutants). Relier `dwfChooseAction` et les tables de probabilité de victoire à la panique et au repli. Comparer les attaques en course du sanglier et les sauts du chien et du chat. Valider les territoires définis par plusieurs points, la recherche prolongée, les sons et les changements de cible en jeu.
+[Comparaisons des mutants](AI_PARITY_IMPLEMENTATION.md#mutants). Comparer les trajectoires de fuite et les changements de groupe pendant une alerte avec le moteur natif. Comparer les attaques en course du sanglier et les sauts du chien et du chat. Valider les territoires définis par plusieurs points, la recherche prolongée, les sons et les changements de cible en jeu.
 
-Dans les archives installées, `VictoryProbability.efd` (66) prend `FinCreatureEffectiveness` (65) et `AccWeaponEffectiveness` (64). La première dépend de `IntCreatureEffectiveness` (63), puis de `CreatureEffectiveness` (62). La seconde dépend de `WeaponEffectiveness` (61), déjà lu par les tactiques. Réutiliser le lecteur de motifs et vérifier la discrétisation des variables contre `ef_storage.cpp` avant d’appliquer les seuils de panique.
+Dans les archives installées, `VictoryProbability.efd` (66) prend `FinCreatureEffectiveness` (65) et `AccWeaponEffectiveness` (64). La première dépend de `IntCreatureEffectiveness` (63), puis de `CreatureEffectiveness` (62). La seconde dépend de `WeaponEffectiveness` (61), déjà lu par les tactiques. Le [banc de décision](AI_PARITY_IMPLEMENTATION.md#panique-et-repli) couvre cette chaîne. Vérifier en partie les dérogations Lua aux profils et les rangs de combat enregistrés par le gestionnaire de groupe.
 
 ## Suite de la navigation Lua
 

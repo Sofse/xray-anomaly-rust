@@ -1,5 +1,9 @@
 # Reprise du portage Lua pour Anomaly 1.5.2 solo
 
+## Panique et repli en ligne
+
+Les six tables EFD alimentent la décision de repli des stalkers et des cinq familles de mutants déjà raccordées. Le test du Cordon distingue le signalement indirect, la fuite du flesh et sa contre-attaque après une blessure. [Résultats et limites](AI_PARITY_IMPLEMENTATION.md#panique-et-repli).
+
 ## Mémoire des mutants en ligne
 
 La sélection de cible utilise la dernière position connue, la relation entre espèces et le rayon du territoire autour du Smart Terrain. Les tests confrontent les impacts aux événements des animations originales. [Couverture et écarts par famille](AI_PARITY_IMPLEMENTATION.md#mutants).

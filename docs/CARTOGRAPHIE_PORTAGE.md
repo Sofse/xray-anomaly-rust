@@ -1,5 +1,9 @@
 # Cartographie de travail du portage — 18 décembre 2026
 
+## De la perception au repli
+
+Dans `alife_manager/npc_combat/`, `weapon_effectiveness.rs` décode les tables 61 à 66 et calcule les probabilités. `panic.rs` regroupe les combattants proches, applique le seuil et choisit la direction de fuite des mutants. `tactics.rs` conserve le choix des couverts pour les stalkers et exécute les deux types de trajet. [Comparaison C++](AI_PARITY_IMPLEMENTATION.md#panique-et-repli).
+
 ## Du contact à la frappe du mutant
 
 `xray-script/src/relations.rs` traduit les valeurs de `monster_relations`. Dans `alife_manager/npc_combat.rs`, les observations alimentent `monster.rs`, qui classe les ennemis mémorisés et déclenche la frappe selon le mouvement OMF et les données LTX. Le scénario `pack_encounter` de `game_loop/squads/planning.rs` contrôle les dégâts et la reprise des ordres. [Résultats](AI_PARITY_IMPLEMENTATION.md#mutants).

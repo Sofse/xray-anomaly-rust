@@ -63,6 +63,7 @@ struct Variant {
 pub(crate) struct CharacterCatalog {
     profiles: BTreeMap<String, XmlNode>,
     variants: Vec<Variant>,
+    pub(super) panic_thresholds: BTreeMap<String, f32>,
     communities: BTreeMap<String, (i32, u8)>,
 }
 
@@ -118,6 +119,7 @@ impl CharacterCatalog {
         }
         let mut profiles = BTreeMap::new();
         let mut variants = Vec::new();
+        let mut panic_thresholds = BTreeMap::new();
         for (key, tag) in [
             ("files", "character"),
             ("specific_characters_files", "specific_character"),
@@ -137,6 +139,12 @@ impl CharacterCatalog {
                             .entry(id.to_owned())
                             .or_insert_with(|| node.clone());
                         continue;
+                    }
+                    // CAI_Stalker keeps the section value for a zero XML override.
+                    if let Ok(value) = text(node, "panic_threshold").parse::<f32>()
+                        && value.is_finite() && value.abs() >= 1e-5
+                    {
+                        panic_thresholds.entry(id.to_owned()).or_insert(value);
                     }
                     let money = node
                         .navigate("money", 0)
@@ -167,6 +175,7 @@ impl CharacterCatalog {
         Ok(Self {
             profiles,
             variants,
+            panic_thresholds,
             communities,
         })
     }

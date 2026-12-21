@@ -21,6 +21,7 @@ pub(super) struct MonsterProfile {
     injured_speed: f32,
     injured_threshold: f32,
     body: [f32; 3],
+    pub(super) panic_threshold: f32,
     hit_range: f32,
     sound_range: f32,
 }
@@ -270,6 +271,7 @@ impl MonsterProfile {
             injured_speed: speed("Velocity_RunFwdDamaged")?,
             injured_threshold: read("DamagedThreshold")?,
             body,
+            panic_threshold: read("panic_threshold")?,
             hit_range: doc.read_f32(section, "feel_enemy_who_just_hit_max_distance", 20.),
             sound_range: doc.read_f32(section, "feel_enemy_who_made_sound_max_distance", 49.),
         };

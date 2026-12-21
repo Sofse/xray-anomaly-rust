@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Connected the original victory tables to stalker and mutant retreat decisions. Dogs share a timed home alert, and wounded fleshes can interrupt flight to fight back.
+
 - Mutants now prioritize remembered enemies inside their home radius, apply species hostility and use the native 20-second memory window. Melee uses the original angle checks and draws animation variants with the X-Ray random generator.
 
 - Bound Lua level vertex queries, `accessible`, `accessible_nearest` and `set_dest_level_vertex_id` to the active graph. Stalker orders now survive save/load on the same level. Combat, patrol and squad paths account for personal restrictions.

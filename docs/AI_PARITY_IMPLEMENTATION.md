@@ -11,11 +11,11 @@ Une cible occultée ou sortie du champ perd sa progression de détection. Si ell
 | Catégorie | Présent | Implémenté ici | Intégré dans | Testé ici | Comparé avec le C++ ici | Partiel, absent ou à vérifier |
 |---|---|---|---|---|---|---|
 | Perception | Vision LTX, matériaux CFORM, coups de feu, pas, impacts | Seuil de proximité corrigé, portée, perte, décroissance, délai | Vision, Track, boucle de perception | Accumulation, interruption, reprise, limite 200/201 ms, six cas Lua | Portée et délai par extraits compilés, perte par lecture | Luminosité, météo souterraine, orientation de la tête et frustum natif incomplets |
-| Décisions | Sélection, recherche, repli, couvert | Dernière position conservée et priorité du combat sur les ordres Lua | Sélecteur et routes en ligne | Recherche puis reprise après mort de la cible | Délai de visibilité | Influence complète des profils XML à vérifier |
+| Décisions | Sélection, recherche, repli, couvert | Priorité du combat sur les ordres Lua, seuil de panique XML et LTX | Sélecteur et routes en ligne | Recherche, reprise et réévaluation du repli à 2 s | Délai de visibilité et probabilités EFD | Influence complète des profils XML à vérifier |
 | Combat | Arme, chargeur, projectiles, animations | Arme adverse connue à vue directe, restrictions individuelles pour les déplacements | plan_npc_action, couvert et détour | PM, recharge, impact, changement de relation par Lua | Restrictions seules | Cadence, dispersion et adversaires multiples à comparer |
 | Navigation | Graphe et routes de groupe | Sommets Lua, accessibilité et ordre individuel | Hôte Lua, A* et contrôleur en ligne | Cordon, détour, impasse, ordre invalidé | Échantillonnage de cellule et lecture des exports | Bordure approximative, tous les callbacks autonomes à vérifier |
-| Coopération | Rapports et retrait des membres | Rapports limités aux observations directes et sélection du commandant par ID minimal | squad_contacts et squad_task | Inscription inversée, mort, succession et dernier retrait | Lecture de commander_id | Conflits de postes après réaffectation à vérifier |
-| Mutants | Profils sanglier, chien, tushkano, chat et flesh | Mémoire de 20 s, priorité territoriale, danger, seuils sensoriels et variantes de frappe | Perception, sélection et cycle de mêlée | Cinq familles en poursuite et mêlée, quatre avec reprise de groupe | Sélection, angles et tirages sur extraits compilés | Panique, sauts, attaques en course et autres familles à compléter |
+| Coopération | Rapports et retrait des membres | Rapports directs, commandant par ID minimal et évaluation du groupe | squad_contacts et squad_task | Inscription inversée, mort, succession et dernier retrait | Lecture de commander_id et calcul collectif compilé | Conflits de postes après réaffectation à vérifier |
+| Mutants | Profils sanglier, chien, tushkano, chat et flesh | Mémoire de 20 s, priorité territoriale, danger, frappe et fuite | Perception, sélection et cycle de mêlée | Cinq familles en mêlée, reprise de groupe, alerte des chiens et fuite du flesh | Sélection, angles et tirages sur extraits compilés | Destinations de fuite, sauts, attaques en course et autres familles à compléter |
 | Tâches individuelles | Patrouille, garde et marche locale | Ordre temporaire sans effacement du poste | Routes existantes | Arrêt de patrouille au Cordon et maintien du poste après succession | Lecture de set_dest_level_vertex_id | Affectation du poste contrôlée dans le test. Retour autonome à chaque type de poste à vérifier |
 | Continuité ALife | Identités et calendrier des groupes | Annulation des ordres locaux lors du retrait du client | Bascule de groupe et décès | Groupe autonome du Cordon et retrait du calendrier | Lecture de la gestion des groupes | Bascule en plein combat non validée |
 | Sauvegardes et transitions | Registres SCOP et restauration des groupes | Extension optionnelle NAV1 | Export et chargement ALife | Goodwill, reprise avec nouvelle VM, transition Cordon vers Décharge et anciennes références | Pas de lecture croisée native | Mémoire tactique volatile et extension spécifique à Rust |
@@ -109,7 +109,7 @@ Ces bancs temporaires isolent la sélection, la comparaison d’angles et le gé
 
 ### Rencontres au Cordon
 
-Le test charge les groupes Lua originaux sur un tronçon dégagé du graphe choisi pour l’essai. Il vérifie la détection et la poursuite du joueur, l’absence de mouvement concurrent de l’escouade et la perte de santé. À chaque frappe, le test relit la ligne LTX de la motion OMF jouée et contrôle la portée, la puissance et le premier pas de simulation atteignant la phase d’impact. Il met ensuite la santé de la cible à zéro pour vérifier la disparition du contact et la reprise du déplacement vers le même Smart Terrain.
+La campagne initiale dans `1a335e6a` charge les groupes Lua originaux sur un tronçon dégagé du graphe choisi pour l’essai. Il vérifie la détection et la poursuite du joueur, l’absence de mouvement concurrent de l’escouade et la perte de santé. À chaque frappe, le test relit la ligne LTX de la motion OMF jouée et contrôle la portée, la puissance et le premier pas de simulation atteignant la phase d’impact. Il met ensuite la santé de la cible à zéro pour vérifier la disparition du contact et la reprise du déplacement vers le même Smart Terrain.
 
 Depuis `crates/`, avec `XRAY_ANOMALY_ROOT` défini, lancer les scénarios ciblés.
 
@@ -130,4 +130,43 @@ Ces mesures décrivent une exécution à 60 Hz. La variante tirée peut changer.
 
 ### Écarts connus
 
-La priorité territoriale couvre le sommet du Smart Terrain. Les territoires à plusieurs points de patrouille restent à raccorder. La mémoire sonore n’intègre pas encore toutes les conditions de danger et de visibilité du joueur de `CMonsterEnemyMemory::update`. La direction de frappe utilise un axe horizontal et le moteur conserve son rayon de contrôle des obstacles. La panique selon `VictoryProbability.efd`, le comportement de recherche à 12 s, les sauts, la charge, les attaques composées et les sons spécifiques restent à vérifier ou à porter. Pseudochiens, loups, contrôleurs, bloodsuckers, snorks, burers, poltergeists, chimères et pseudogéants restent hors du filtre de ce contrôleur.
+La priorité territoriale couvre le sommet du Smart Terrain. Les territoires à plusieurs points de patrouille restent à raccorder. La mémoire sonore n’intègre pas encore toutes les conditions de danger et de visibilité du joueur de `CMonsterEnemyMemory::update`. La direction de frappe utilise un axe horizontal et le moteur conserve son rayon de contrôle des obstacles. Le comportement de recherche à 12 s, les sauts, la charge, les attaques composées et les sons spécifiques restent à vérifier ou à porter. Pseudochiens, loups, contrôleurs, bloodsuckers, snorks, burers, poltergeists, chimères et pseudogéants restent hors du filtre de ce contrôleur.
+
+## Panique et repli
+
+### Implémentation et intégration
+
+Le lecteur EFD commun charge les six fonctions de `ai/common`. La branche créature combine les types des deux combattants, l’intelligence, le moral et les deux états de santé. La branche arme combine les types des armes, la distance et la précision. Les deux résultats alimentent `VictoryProbability.efd`. Le moteur conserve les tables chargées pendant la session de combat. Il lit l’équipement adverse et la santé uniquement sur observation directe. Un rapport de groupe peut déclencher une recherche.
+
+| Contrôleur | Règle de décision | Effet observé ou testé |
+|---|---|---|
+| Stalker | Seuil LTX, remplacé par une valeur XML non nulle. Alliés à moins de 300 m, stalkers engagés et observateur. Résultat partagé pendant 2 s | Repli du tireur armé sans tir, maintien à 1,75 s et nouvelle décision à 2 s dans une copie contrôlée de la rencontre |
+| Cinq familles de mutants | Seuil LTX, membres vivants en ligne à moins de 30 m, décision à chaque réflexion | Trajet A* soumis aux restrictions. La direction de fuite ordinaire vise un point à 30 m à l’opposé de la menace connue |
+| Flesh | La mémoire d’un coup reçu inhibe la fuite pendant au plus 50 s | Deux fleshs face au joueur, recherche après rapport, fuite du chef, blessure contrôlée puis poursuite, impact et reprise du trajet |
+| Chien | Défense du territoire médian, alerte partagée de 8 s en cas d’intrusion dans le rayon intérieur, de proximité inférieure à 6 m ou de coup perçu. Au-delà de deux membres vivants, la meute poursuit l’attaque | Test de seuils et d’expiration par meute, rencontre avec trois chiens au Cordon |
+
+La lecture des archives installées a trouvé deux balises XML explicites de seuil à zéro. Le scénario du tireur injecte donc un seuil de 1 dans une copie du catalogue puis retire cette surcharge. Les fichiers installés restent inchangés. Pour le flesh, la blessure de 0,1 est appliquée par le moteur de dégâts du test une fois la distance accrue de plus de 0,3 m. L’impact de la contre-attaque utilise l’animation et la puissance LTX.
+
+### Comparaison différentielle
+
+- Un banc MSVC temporaire compile les fonctions de discrétisation de `ef_base.h` et `ef_primary.h`, l’indexation de `ef_pattern.h` et l’évaluation de `ef_pattern.cpp`. Le banc alimente les six tables installées avec 20 000 couples de types de créatures et d’armes, de distances et de niveaux de santé. Les 20 000 probabilités coïncident bit à bit avec celles du lecteur Rust.
+- Le corps de `bfGetActionSuccessProbability` dans `ai/ai_monsters_misc.cpp` donne les mêmes 24 240 décisions que Rust pour 1 à 8 membres vivants, 1 à 6 ennemis, 101 jeux de probabilités contrôlées et cinq seuils. La boucle native peut incrémenter le compteur d’ennemis tout en gardant le même itérateur. Rust reproduit cette particularité.
+- La lecture de `stalker_property_evaluators.cpp`, `ai_stalker.cpp`, `monster_enemy_manager.cpp`, des gestionnaires du chien et du flesh et des états de panique guide l’intégration. Ces comparaisons isolées ne couvrent pas une partie complète.
+
+### Limites
+
+La liste ALife et l’engagement constaté à la réflexion précédente approchent le registre de combat C++. Le test emploie les valeurs initiales natives de précision et d’intelligence (25), de moral (66) et la santé normalisée. Les modifications dynamiques de ces attributs et du profil par Lua restent à comparer. Si les tables ne sont pas disponibles, les décisions préexistantes restent actives. La mémoire des coups conserve le dernier agresseur. Les alertes et décisions temporaires restent locales à la session en ligne.
+
+La fuite utilise une projection et, si nécessaire, une recherche locale de sommet suivie d’un trajet restreint. Le choix aléatoire du point de retour des chiens, les phases d’attente et les animations et sons de peur restent incomplets. La campagne utilise un moteur sans fenêtre et des positions initiales contrôlées. Validation interactive en attente.
+
+### Reproduction
+
+Depuis `crates/` avec `XRAY_ANOMALY_ROOT` vers l’installation 1.5.2.
+
+```powershell
+cargo test -p xray-engine --lib -- npc_combat stock_character_catalog stock_pack_encounters stock_flesh_retreat stock_dog_encounter --include-ignored --nocapture --test-threads=1
+```
+
+Les **18 tests ciblés** ont réussi sur un export isolé des sources préparées. Après regroupement de la collecte des combattants et activation des tables dans le banc CPU, les deux scénarios de combat au Cordon et de contre-attaque du flesh ont été revérifiés. Le chef est passé de 5,60 à 5,98 m du joueur avant la blessure, puis a frappé à 1,15 m avec une puissance de 0,4.
+
+Le banc de 90 mises à jour en debug avec 8, 16 et 32 stalkers sans armes a mesuré respectivement 500,0, 984,4 et 1 953,1 ms de CPU du fil. Les tables étaient préchargées et le test vérifie la présence de décisions EFD. Un passage unique ne suffit pas pour conclure à un gain de performances. Le budget en Release et le coût de fuite des meutes restent à mesurer.

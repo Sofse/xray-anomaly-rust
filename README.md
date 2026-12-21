@@ -1,5 +1,7 @@
 # X-Ray Monolith — Rust engine for Anomaly
 
+[Combat decisions](docs/AI_PARITY_IMPLEMENTATION.md#panique-et-repli) · Stalkers and mutants use the six stock evaluation tables to weigh nearby support against visible threats. In the Cordon test, a flesh retreats, counterattacks after a wound and resumes its squad order.
+
 [Mutant combat](docs/AI_PARITY_IMPLEMENTATION.md#mutants) · Mutants prioritize known threats within their home territory. Cordon tests check pursuit, attack timing, damage and return to the squad objective for dog, cat, tushkano and flesh packs.
 
 [Lua navigation](docs/AI_PARITY_IMPLEMENTATION.md#navigation-lua) · The host resolves level vertices and individual restrictions. Stalkers follow scripted orders on the directed AI graph, yield to combat and rebuild their routes after a save.

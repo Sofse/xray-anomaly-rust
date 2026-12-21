@@ -1,5 +1,7 @@
 # X-Ray Monolith — Moteur Rust pour Anomaly
 
+[Décisions de combat](docs/AI_PARITY_IMPLEMENTATION.md#panique-et-repli) · Les stalkers et les mutants utilisent les six tables originales pour évaluer leurs chances face aux menaces visibles. Au Cordon, un flesh fuit, contre-attaque après une blessure et reprend son objectif de groupe.
+
 [Combat des mutants](docs/AI_PARITY_IMPLEMENTATION.md#mutants) · Les mutants privilégient les menaces connues dans leur territoire. Les tests du Cordon vérifient la poursuite, le moment de la frappe, les dégâts et la reprise de l’objectif des groupes de chiens, chats, tushkanos et fleshs.
 
 [Navigation Lua](docs/AI_PARITY_IMPLEMENTATION.md#navigation-lua) · L’hôte résout les sommets et les restrictions propres à chaque PNJ. Les stalkers suivent les ordres Lua sur le graphe orienté, donnent la priorité au combat et reconstruisent le trajet après chargement.

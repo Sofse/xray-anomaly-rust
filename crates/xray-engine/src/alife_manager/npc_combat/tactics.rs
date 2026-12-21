@@ -32,6 +32,7 @@ impl AlifeManager {
     pub(super) fn plan_npc_action(
         &mut self,
         brain: &mut Brain,
+        panic: bool,
         own: &Candidate,
         under_fire: bool,
         can_detour: bool,
@@ -67,7 +68,7 @@ impl AlifeManager {
                 .read_f32(&gun.section, "max_radius", spec.range_meters)
                 .min(spec.range_meters)
         });
-        let retreat = weapon.is_none();
+        let retreat = panic || weapon.is_none();
         let reload = gun.is_some_and(|gun| gun.ammo_elapsed == 0 || gun.jammed);
         let ready_to_detour = gun.is_some_and(|gun| {
             !gun.jammed
@@ -205,7 +206,7 @@ impl AlifeManager {
         brain.waypoint = 1;
     }
 
-    fn observed_weapon_type(&self, enemy: u16, frame: &CombatFrame<'_, '_>) -> u32 {
+    pub(super) fn observed_weapon_type(&self, enemy: u16, frame: &CombatFrame<'_, '_>) -> u32 {
         use crate::ui_inventory::EquipmentSlot;
 
         let entity = &self.entities[&enemy];
@@ -585,6 +586,9 @@ impl AlifeManager {
             .or_else(|| self.resolve_local_game_vertex(node));
         let entity = self.entities.get_mut(&id).unwrap();
         entity.position = pos;
+        if monster.is_some() && brain.action == NpcCombatAction::Retreat {
+            entity.angle[1] = step[0].atan2(step[2]);
+        }
         entity.velocity = controller.velocity;
         entity.level_vertex_id = node;
         if let Some(game_vertex) = game_vertex {
