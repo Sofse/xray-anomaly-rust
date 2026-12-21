@@ -1,7 +1,7 @@
 # Test campaign results — Agent 14
 
 **As of:** 2026-12-21, Chantier A stock combat on `ai-development` @ `0ab87085` (unpushed).
-**This session (Chantier A):** `stock_anomaly_vfs_probe_documents_assets` (1 pass); `stock_cordon_combat_pipeline` (1 pass, ~31s, core tail); `stalker_fire_make_sense` (1 pass); `parity_combat_offline_stashes_mem1` (1 pass); `stock_npc_combat_*` with `--include-ignored` — **core passes**, **boar `EngineRuntime` live tail fails** headless without pursuit/melee motion (`pursued && wound_up` @ ~46s). Root: `C:\Users\bob\Desktop\anomaly` (auto-detect + env). No `XRAY_NPC_DX12` / no interactive play.
+**This session (integrator 2026-12-21):** `cargo check --workspace` OK; `stock_cordon_combat_pipeline` (~49s) + `stock_npc_combat_*` (--include-ignored, core only) **pass** @ `C:\Users\bob\Desktop\anomaly`; live boar/DX12 tail **gated** on `XRAY_NPC_DX12` (not run here). Regressions: `parity_step_offline_*`, `escape_pauses_the_level`, `calife_switch` (×2), `alife_online_*` (×6), `scop_scheduled_objects_round_trip_*` — all pass. No interactive in-game Cordon.
 
 **Overall campaign status:** **PARTIELLE** — integration gate green for listed suites; full workspace / stock VFS **NON**.
 

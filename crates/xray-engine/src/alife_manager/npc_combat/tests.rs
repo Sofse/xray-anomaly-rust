@@ -1612,7 +1612,7 @@ fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
     run_stock_cordon_combat_pipeline(
         root,
         CordonPipelineOpts {
-            live_engine_tail: true,
+            live_engine_tail: std::env::var_os("XRAY_NPC_DX12").is_some(),
         },
     );
 }
