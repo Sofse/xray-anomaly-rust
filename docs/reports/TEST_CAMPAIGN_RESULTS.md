@@ -1,9 +1,9 @@
 # Test campaign results — Agent 14
 
-**As of:** 2026-12-21, commit `9c4c1017`.  
-**This session:** Agent 14 **did not** re-run `cargo test`. Results below are **cited** from committed docs and recovery notes. Treat live numbers as **historical**, not recertified on this SHA.
+**As of:** 2026-12-21, `parity/integration-merge` after chantiers A/B/C.
+**This session (integrator):** `cargo check --workspace`; `escape_pauses` (1); `calife_switch` (2); `tactical_stalker` (2); `mutant_brain` (4); `alife_online_offline_persistence` (3); `engine_lifecycle` (18) — **all pass**. No `cargo test --workspace`; `XRAY_ANOMALY_ROOT` not set.
 
-**Overall campaign status:** **PARTIELLE** — targeted suites exist; no full-workspace green gate recorded on `9c4c1017`.
+**Overall campaign status:** **PARTIELLE** — integration gate green for listed suites; full workspace / stock VFS **NON**.
 
 ## Recorded campaigns (prior sessions)
 

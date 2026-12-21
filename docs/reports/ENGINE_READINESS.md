@@ -1,7 +1,7 @@
 # Engine readiness — Agent 14
 
-**Baseline:** `9c4c1017` (`feat(engine): integrate ALife combat, gameplay and UI continuity improvements`).  
-**Ready for a full Anomaly 1.5.2 campaign?** **NON.**  
+**Baseline:** `parity/integration-merge` post A/B/C (from `9c4c1017` WIP checkpoint).
+**Ready for a full Anomaly 1.5.2 campaign?** **NON.**
 **Ready for a constrained Cordon smoke?** **PARTIELLE** (prior Release window; milestone still open in `docs/RELEASE_PLAYABLE_VALIDATION.md`).
 
 ## Readiness board
@@ -15,7 +15,7 @@
 | Physics / capsule | **PARTIELLE** | Placement no longer sky-snaps; CFORM used |
 | ALife population (Cordon Lua squads) | **PARTIELLE** | Factory registered; autonomous restore still open in older notes |
 | Stalker / mutant AI | **PARTIELLE** | See `FINAL_STALKER_TACTICAL_AI.md`, `FINAL_MUTANT_CAPABILITIES.md` |
-| Online/offline | **PARTIELLE** | Formula tested; client lifecycle incomplete |
+| Online/offline | **PARTIELLE** | Standalone CALife switches + formula tests; client lifecycle / full sim **NON** |
 | Save F5 / Last save | **PARTIELLE** | Tests + one Release Last save |
 | Load dialog | **IMPLÉMENTÉE MAIS NON VALIDÉE** | Stock tests; visible review pending |
 | Options | **BLOQUÉE** | `InitKeyBinding` |
