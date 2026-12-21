@@ -486,14 +486,26 @@ impl AlifeManager {
             if let Some(a) = &job.animpoint {
                 // A cover job has no patrol look point or remaining wait.
                 write!(
-                    jobs, "\t\t\t{} {} {} {}",
-                    a.cover, a.state, a.clip, a.elapsed.as_nanos()
-                ).unwrap();
+                    jobs,
+                    "\t\t\t{} {} {} {}",
+                    a.cover,
+                    a.state,
+                    a.clip,
+                    a.elapsed.as_nanos()
+                )
+                .unwrap();
             }
             if let Some(home) = job.home {
-                write!(jobs, "\t\t\t\t{} {} {} {} {}", home.goal.unwrap_or(u32::MAX),
-                    home.seed, home.pause.as_nanos(), u8::from(home.smelling),
-                    home.smell_remaining).unwrap();
+                write!(
+                    jobs,
+                    "\t\t\t\t{} {} {} {} {}",
+                    home.goal.unwrap_or(u32::MAX),
+                    home.seed,
+                    home.pause.as_nanos(),
+                    u8::from(home.smelling),
+                    home.smell_remaining
+                )
+                .unwrap();
             }
             jobs.push('\n');
         }
@@ -525,10 +537,12 @@ impl AlifeManager {
                     // JOB1 originally ended after the path or the optional look point.
                     let mut parts = line.split('\t');
                     let line = parts.next().unwrap();
-                    let look = parts.next()
+                    let look = parts
+                        .next()
                         .and_then(|extra| extra.split_once(' '))
                         .and_then(|(index, name)| Some((name.into(), index.parse().ok()?)));
-                    let look_remaining = parts.next()
+                    let look_remaining = parts
+                        .next()
                         .and_then(|ns| ns.parse().ok())
                         .map(std::time::Duration::from_nanos);
                     let animpoint = parts.next().and_then(|s| {
@@ -540,8 +554,11 @@ impl AlifeManager {
                             // Resolve the entry clip from the installed Lua state on load.
                             entry: None,
                             exit: None,
-                            elapsed: fields.next().and_then(|n| n.parse().ok())
-                                .map(std::time::Duration::from_nanos).unwrap_or_default(),
+                            elapsed: fields
+                                .next()
+                                .and_then(|n| n.parse().ok())
+                                .map(std::time::Duration::from_nanos)
+                                .unwrap_or_default(),
                         })
                     });
                     // Home dimensions and speed are rebound from Lua and LTX.
@@ -549,30 +566,41 @@ impl AlifeManager {
                         let mut fields = row.split_whitespace();
                         let goal = fields.next()?.parse::<u32>().ok()?;
                         Some(MonsterHome {
-                            radii: [0.; 3], speed: 0., injured: None, smelling_speed: None,
+                            radii: [0.; 3],
+                            speed: 0.,
+                            injured: None,
+                            smelling_speed: None,
                             goal: (goal != u32::MAX).then_some(goal),
                             seed: fields.next()?.parse().ok()?,
                             pause: std::time::Duration::from_nanos(fields.next()?.parse().ok()?)
                                 .min(std::time::Duration::from_secs(2)),
                             // Old JOB1 home rows end after the pause.
                             smelling: fields.next() == Some("1"),
-                            smell_remaining: fields.next().and_then(|v| v.parse::<u8>().ok())
-                                .unwrap_or(0).min(6),
+                            smell_remaining: fields
+                                .next()
+                                .and_then(|v| v.parse::<u8>().ok())
+                                .unwrap_or(0)
+                                .min(6),
                         })
                     });
                     let fields: Vec<_> = line.splitn(5, ' ').collect();
                     if let [id, smart, point, section, path] = fields.as_slice()
                         && let (Ok(id), Ok(smart), Ok(point)) =
                             (id.parse::<u16>(), smart.parse(), point.parse())
-                        && self
-                            .entities
-                            .get(&id)
-                            .is_some_and(|e| e.health > 0. && match e.role {
-                                EntityRole::Stalker => home.is_none(),
-                                EntityRole::Mutant => home.is_some() && path.is_empty()
-                                    && look.is_none() && look_remaining.is_none() && animpoint.is_none(),
-                                _ => false,
-                            })
+                        && self.entities.get(&id).is_some_and(|e| {
+                            e.health > 0.
+                                && match e.role {
+                                    EntityRole::Stalker => home.is_none(),
+                                    EntityRole::Mutant => {
+                                        home.is_some()
+                                            && path.is_empty()
+                                            && look.is_none()
+                                            && look_remaining.is_none()
+                                            && animpoint.is_none()
+                                    }
+                                    _ => false,
+                                }
+                        })
                     {
                         self.local_jobs.insert(
                             id,
@@ -709,5 +737,21 @@ impl AlifeManager {
                 self.set_member_smart(member, INVALID_OBJECT_ID, false);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod switch_distance_tests {
+    use super::SquadSimulation;
+
+    #[test]
+    fn calife_switch_formula_matches_stock() {
+        let mut sim = SquadSimulation::default();
+        sim.configure(Some("100"), Some("0.2"));
+        let Some((online, offline)) = sim.distances else {
+            panic!("configure should set distances");
+        };
+        assert!((online - 80.).abs() < 1e-4);
+        assert!((offline - 120.).abs() < 1e-4);
     }
 }

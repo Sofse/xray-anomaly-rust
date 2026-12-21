@@ -2,6 +2,10 @@
 
 ## Unreleased — Rust Anomaly engine development
 
+### Added
+
+- Documented recovery of the three sandbox parity workstreams (`parity/*`) into the GitHub tree without merging legacy commit `ac27fc6`. Confirmed `npc_combat`, squads and `relations.rs` supersede the minimal prototypes. Added `set_entity_level_origin` for level pinning in tests and a unit test locking the CALife switch-distance formula.
+
 ### Fixed
 
 - Connected dog, cat and pseudodog jump attacks to visual contact, graph restrictions, collision movement and the existing melee damage pipeline. Attackers finish landing even if the target dies in flight.

@@ -11,6 +11,10 @@ The C++ tree under [src](../src) provides the behavioral reference. Compare both
 | [hud_item_measures::load, attachable_hud_item::update, and player_hud::calc_transform](../src/xrGame/player_hud.cpp) | [HUD item and attachment transforms](../crates/xray-engine/src/hud_weapon.rs) | The weapon HUD section supplies its model and hand/item offsets. The player HUD section supplies its attachment bone. The scoped UMP45 and prototype exosuit resolve the configured meshes, the `ump45_idle` pose, and all referenced diffuse textures from installed Anomaly data. |
 | [player_hud::update and render_hud](../src/xrGame/player_hud.cpp) | [HUD draw parts](../crates/xray-engine/src/hud_weapon.rs) and [DX12 HUD pass](../crates/xray-engine/src/render_bridge.rs) | Rust samples frame zero of the configured idle clip. Full playback, aim rotation, reload and fire motion aliases, script layers, HUD lighting, and an in-game visual comparison remain open. |
 
+## Parity workstreams (recovery notes)
+
+The three sandbox streams (tactical stalker, mutant abilities, ALife switches) were integrated into the GitHub tree by **documentation and small test hooks**, not by copying minimal modules from legacy commit `ac27fc6`. Canonical code lives in `alife_manager/npc_combat`, `squads`, and `xray-script/relations.rs`. See [`parity/DEPENDENCY_GRAPH.md`](../parity/DEPENDENCY_GRAPH.md) and per-stream `parity/*/DIVERGENCES-*.md`.
+
 ## Reproducible checks
 
 Run the normal engine and renderer tests in the Cargo workspace.

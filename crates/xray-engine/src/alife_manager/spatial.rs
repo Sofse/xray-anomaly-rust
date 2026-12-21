@@ -49,7 +49,11 @@ impl SpatialZone<'_> {
         let dy = y - self.origin[1];
         let dz = z - self.origin[2];
         let project = |[a, b, c]: [f32; 3]| a * dx + b * dy + c * dz;
-        let local = [project(self.basis[0]), project(self.basis[1]), project(self.basis[2])];
+        let local = [
+            project(self.basis[0]),
+            project(self.basis[1]),
+            project(self.basis[2]),
+        ];
         self.shapes
             .iter()
             .any(|shape| point_in_server_shape(local, [0.0; 3], shape))
@@ -98,7 +102,8 @@ impl AlifeManager {
     pub fn set_spatial_level(&mut self, level: &str, has_level_ai: bool) {
         let level = canonical_level_name(level);
         if self.active_level.as_ref() != Some(&level) {
-            self.retired_clients.extend(self.entities.values().filter(|e| e.online).map(|e| e.id));
+            self.retired_clients
+                .extend(self.entities.values().filter(|e| e.online).map(|e| e.id));
             self.reset_npc_combat();
             // First attachment must keep destinations decoded from SCOP.
             if self.active_level.is_some() {
@@ -107,6 +112,12 @@ impl AlifeManager {
         }
         self.active_level = Some(level);
         self.has_level_ai = has_level_ai;
+    }
+
+    /// Pins an entity to a level for [`entity_on_active_level`] (tests and spawn placement).
+    pub fn set_entity_level_origin(&mut self, entity_id: u16, level: &str) {
+        self.level_spawn_origins
+            .insert(entity_id, canonical_level_name(level));
     }
 
     pub(super) fn validated_spatial_entity(source: &ScopAlifeEntity) -> Option<LiveAlifeEntity> {
@@ -119,10 +130,14 @@ impl AlifeManager {
     pub(super) fn resolve_local_game_vertex(&self, node: u32) -> Option<u16> {
         let active = self.active_level.as_ref()?;
         let graph = self.game_graph()?;
-        let level = graph.header.levels.iter().find(|level|
-            canonical_level_name(&level.name) == *active
-        )?;
-        graph.resolve_game_vertex_from_level(level.id, node).map(|(vertex, _)| vertex)
+        let level = graph
+            .header
+            .levels
+            .iter()
+            .find(|level| canonical_level_name(&level.name) == *active)?;
+        graph
+            .resolve_game_vertex_from_level(level.id, node)
+            .map(|(vertex, _)| vertex)
     }
 
     pub(super) fn entity_on_active_level(&self, entity: &LiveAlifeEntity) -> bool {
@@ -185,27 +200,33 @@ impl AlifeManager {
         zones: impl Iterator<Item = SpatialZone<'a>>,
     ) -> Vec<SpatialZone<'a>> {
         let monster = npc.movement_restrictions();
-        zones.filter_map(|mut zone| {
-            if let Some(m) = monster {
-                let named = |list: &str| {
-                    !list.is_empty() && list.split(',').any(|name| {
-                        let name = name.trim();
-                        !name.is_empty() && name == self.entities[&zone.id].name
-                    })
-                };
-                if m.creature.dynamic_in_restrictions.contains(&zone.id)
-                    || named(&m.in_space_restrictors)
-                {
-                    zone.kind = RestrictionKind::DefaultIn;
-                } else if m.creature.dynamic_out_restrictions.contains(&zone.id)
-                    || named(&m.out_space_restrictors)
-                {
-                    zone.kind = RestrictionKind::DefaultOut;
+        zones
+            .filter_map(|mut zone| {
+                if let Some(m) = monster {
+                    let named = |list: &str| {
+                        !list.is_empty()
+                            && list.split(',').any(|name| {
+                                let name = name.trim();
+                                !name.is_empty() && name == self.entities[&zone.id].name
+                            })
+                    };
+                    if m.creature.dynamic_in_restrictions.contains(&zone.id)
+                        || named(&m.in_space_restrictors)
+                    {
+                        zone.kind = RestrictionKind::DefaultIn;
+                    } else if m.creature.dynamic_out_restrictions.contains(&zone.id)
+                        || named(&m.out_space_restrictors)
+                    {
+                        zone.kind = RestrictionKind::DefaultOut;
+                    }
                 }
-            }
-            matches!(zone.kind, RestrictionKind::DefaultIn | RestrictionKind::DefaultOut)
+                matches!(
+                    zone.kind,
+                    RestrictionKind::DefaultIn | RestrictionKind::DefaultOut
+                )
                 .then_some(zone)
-        }).collect()
+            })
+            .collect()
     }
 
     /// Check default restrictions independent of NPC-specific lists.
@@ -216,7 +237,9 @@ impl AlifeManager {
 }
 
 impl LiveAlifeEntity {
-    pub(super) fn movement_restrictions(&self) -> Option<&xray_formats::spawns::AlifeMonsterAbstractState> {
+    pub(super) fn movement_restrictions(
+        &self,
+    ) -> Option<&xray_formats::spawns::AlifeMonsterAbstractState> {
         let monster = match &self.source_scop.as_ref()?.payload {
             ScopAlifePayload::Stalker(s) => &s.human.monster,
             ScopAlifePayload::Mutant(s) => &s.monster,
@@ -225,7 +248,8 @@ impl LiveAlifeEntity {
         (!monster.creature.dynamic_in_restrictions.is_empty()
             || !monster.creature.dynamic_out_restrictions.is_empty()
             || !monster.in_space_restrictors.is_empty()
-            || !monster.out_space_restrictors.is_empty()).then_some(monster)
+            || !monster.out_space_restrictors.is_empty())
+        .then_some(monster)
     }
 }
 
@@ -238,13 +262,21 @@ pub(super) fn cell_samples(
     center: [f32; 3],
 ) -> [[f32; 3]; 5] {
     let h = graph.header.cell_size * 0.5 - 0.001;
-    let Some(height) = graph.vertex_plane(node) else { return [center; 5] };
+    let Some(height) = graph.vertex_plane(node) else {
+        return [center; 5];
+    };
     let corner = |dx, dz| {
         let x = center[0] + dx;
         let z = center[2] + dz;
         [x, height(x, z), z]
     };
-    [corner(h, h), corner(h, -h), corner(-h, h), corner(-h, -h), center]
+    [
+        corner(h, h),
+        corner(h, -h),
+        corner(-h, h),
+        corner(-h, -h),
+        center,
+    ]
 }
 
 pub(super) fn cell_allowed(
@@ -253,8 +285,10 @@ pub(super) fn cell_allowed(
     node: u32,
     center: [f32; 3],
 ) -> bool {
-    zones.is_empty() || cell_samples(graph, node, center)
-        .into_iter().all(|p| default_destination_allowed(zones, p))
+    zones.is_empty()
+        || cell_samples(graph, node, center)
+            .into_iter()
+            .all(|p| default_destination_allowed(zones, p))
 }
 
 /// CSpaceRestriction::accessible keeps a point inside the union of out

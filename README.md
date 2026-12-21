@@ -14,6 +14,8 @@ The [Lua API map](docs/LUA_API_DEPENDENCIES.md) links installed scripts to nativ
 
 [Version française](README.fr.md) · [Changelog](CHANGELOG.md)
 
+Parity recovery (2026-12-21): sandbox prototypes from legacy worktree `ac27fc6` were **not** merged wholesale; see [`parity/integration/INTEGRATION_REPORT.md`](parity/integration/INTEGRATION_REPORT.md). GitHub `ai-development` already hosts the full stalker/mutant ALife stack via `npc_combat` and squads.
+
 Stalkers and mutants now face the heading used by navigation and combat. Session spawn updates the player’s online state for AI perception. The Cordon dog encounter checks pursuit and bite damage without manually enabling the player. Visual confirmation in gameplay remains pending.
 
 [Live object lookup](docs/LIVE_OBJECT_API_IMPLEMENTATION.md) lets original Lua scripts read the position and navigation vertex of an online client. Installed-data tests cover squad creation, movement, item removal, restoration and a level change. The C++ comparison still shows differences at spawn.

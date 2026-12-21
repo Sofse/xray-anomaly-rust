@@ -1,5 +1,9 @@
 # Reprise du portage Lua pour Anomaly 1.5.2 solo
 
+## Récupération des trois chantiers parity (21 décembre 2026)
+
+Le dépôt bac à sable (`ac27fc6`, 7 597 fichiers) n’a **pas** été fusionné dans GitHub. L’audit montre que `ai-development` possède déjà des sur-ensembles : `npc_combat`, escouades ALife, `relations.rs`. Seuls la documentation `parity/*`, `set_entity_level_origin` et un test unitaire sur la formule `switch_distance`/`switch_factor` ont été ajoutés sur `parity/recovery-integration`. Rapport : [`parity/integration/INTEGRATION_REPORT.md`](../parity/integration/INTEGRATION_REPORT.md).
+
 ## Attaques sautées des mutants en ligne
 
 [Le suivi des sauts](AI_PARITY_IMPLEMENTATION.md#attaques-sautées) couvre le chien, le chat et le pseudochien. L’IA vérifie le contact visuel, la portée, la hauteur, le cap et le délai avant de prendre la main sur le déplacement. Une fois le mutant en vol, la disparition de la cible laisse la gravité agir jusqu’au sol. Les capacités psychiques et les sauts de rotation restent à porter.
