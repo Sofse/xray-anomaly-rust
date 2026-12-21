@@ -56,6 +56,7 @@ int xray_rust_community_relation(void *, const char *, const char *);
 void xray_rust_set_community_relation(void *, const char *, const char *, int);
 int xray_rust_dik_to_bind(void *, int);
 int xray_rust_bind_to_dik(void *, int, int);
+int xray_rust_binding_edit(void *, int, const char *, int, int);
 int xray_rust_main_menu_available(void *);
 const char *xray_rust_main_menu_player_name(void *);
 const char *xray_rust_update_path(void *,const char *,const char *);
@@ -77,6 +78,7 @@ const char *xray_rust_ini_section_at(void *, size_t);
 size_t xray_rust_ini_line_count(void *, const char *);
 int xray_rust_console_execute(void *, const char *);
 int xray_rust_console_get_float(void *, const char *, float *);
+const char *xray_rust_console_get_string(void *, const char *);
 void xray_rust_luabind_log(void *, const char *, size_t);
 void xray_rust_object_factory_missing(void *, const char *, const char *);
 int xray_rust_object_factory_add(void *, const char *, const char *, const char *, const char *, int, int);
@@ -488,6 +490,17 @@ void console_execute(lua_State *L, XrayScriptConsole *console, const char *comma
                    command ? command : "(null)");
 }
 
+const char *console_get_string(XrayScriptConsole *console, const char *command)
+{
+    return console ? xray_rust_console_get_string(console->host(), command) : nullptr;
+}
+
+bool console_get_bool(XrayScriptConsole *console, const char *command)
+{
+    const char *value = console_get_string(console, command);
+    return value && (std::strcmp(value, "on") == 0 || std::strcmp(value, "true") == 0 || std::strcmp(value, "1") == 0);
+}
+
 float console_get_float(lua_State *L, XrayScriptConsole *console, const char *command)
 {
     float value = 0.0f;
@@ -522,6 +535,9 @@ int register_console(lua_State *L)
         luabind::class_<XrayScriptConsole>("CConsole")
             .def("execute", &console_execute, luabind::raw<1>())
             .def("get_float", &console_get_float, luabind::raw<1>())
+            .def("get_string", &console_get_string)
+            .def("get_token", &console_get_string)
+            .def("get_bool", &console_get_bool)
     ];
     lua_pushlightuserdata(L, context->proxy);
     lua_pushcclosure(L, get_console, 1);
@@ -529,7 +545,81 @@ int register_console(lua_State *L)
     return 0;
 }
 
+extern "C" int xray_rust_delete_save_file(void *, const char *);
+extern "C" int xray_rust_list_save_files(
+    void *, const char *, int (*)(void *, const char *, uint64_t), void *);
+
+enum SaveFileListConstant {
+    ListFiles = 1 << 0,
+    RootOnly = 1 << 3,
+    SortByModifiedDescending = 5,
+};
+
+struct ScriptSaveFile {
+    std::string name;
+    uint64_t modified;
+
+    const char *name_full() const { return name.c_str(); }
+
+    const char *modification_date() {
+        const auto seconds = static_cast<std::time_t>(modified / 1000000000);
+        const auto *local = std::localtime(&seconds);
+        if (!local || !std::strftime(date.data(), date.size(), "%d/%m/%Y %H:%M", local))
+            date[0] = 0;
+        return date.data();
+    }
+
+    std::array<char, 32> date{};
+};
+
+struct ScriptSaveFileList {
+    std::vector<ScriptSaveFile> entries;
+
+    unsigned size() const { return static_cast<unsigned>(entries.size()); }
+
+    static luabind::object get_at(lua_State *L, const ScriptSaveFileList *self, unsigned index) {
+        if (index < self->entries.size()) {
+            return luabind::object(L, self->entries[index]);
+        }
+        lua_pushnil(L);
+        luabind::object result(L);
+        result.set();
+        return result;
+    }
+
+    void sort(unsigned mode) {
+        if (mode == SortByModifiedDescending) {
+            std::stable_sort(entries.begin(), entries.end(), [](const ScriptSaveFile &first,
+                    const ScriptSaveFile &second) { return first.modified > second.modified; });
+        }
+    }
+
+    static int append(void *context, const char *name, uint64_t modified) noexcept {
+        try {
+            static_cast<ScriptSaveFileList *>(context)->entries.push_back({name, modified});
+            return 1;
+        } catch (...) {
+            return 0;
+        }
+    }
+};
+
 struct ScriptFS {
+    ScriptSaveFileList list_saves(const char *alias, unsigned flags, const char *mask) const {
+        ScriptSaveFileList files;
+        if (std::strcmp(alias, "$game_saves$") == 0 && flags == (ListFiles | RootOnly)) {
+            if (!xray_rust_list_save_files(host, mask, &ScriptSaveFileList::append, &files)) {
+                files.entries.clear();
+            }
+        }
+        return files;
+    }
+    static void file_delete(lua_State *L, const ScriptFS *self, const char *alias, const char *name) {
+        if (std::strcmp(alias, "$game_saves$") != 0 || !xray_rust_delete_save_file(self->host, name)) {
+            luaL_error(L, "could not delete saved game file: %s", name);
+        }
+    }
+
     void *host;
     const char *update_path(const char *alias, const char *suffix) const {
         return xray_rust_update_path(host, alias, suffix);
@@ -816,7 +906,11 @@ struct TextWidget : Window {};
 struct FrameWidget : Window {};
 struct ProgressBarWidget : Window {};
 struct ScrollViewWidget : Window {};
-struct ListBoxItemWidget : Window {};
+struct FrameLineWidget : Window {};
+struct ListBoxItemWidget : Window {
+    ListBoxItemWidget() = default;
+    explicit ListBoxItemWidget(float height) { size.y = height; }
+};
 struct ListBoxWidget : ScrollViewWidget {};
 struct MMShniagaWidget : Window {};
 
@@ -943,13 +1037,39 @@ struct ScriptMainMenu {
     }
 };
 
+extern "C" const char *xray_rust_saved_game_info(void *, const char *, float *, uint32_t *);
+
+static int saved_game_info(lua_State *L) {
+    void *host = lua_touserdata(L, lua_upvalueindex(1));
+    float health;
+    uint32_t date[7];
+    const char *level = xray_rust_saved_game_info(host, luaL_checkstring(L, 1), &health, date);
+    if (!level) return 0;
+    lua_pushstring(L, level);
+    lua_pushnumber(L, health);
+    for (auto part : date) lua_pushinteger(L, part);
+    return 9;
+}
+
 int register_fs_base(lua_State *L)
 {
     using namespace luabind;
     module(L)[
+        def("bit_or", +[](int first, int second) { return first | second; }),
+        class_<ScriptSaveFile>("FS_item")
+            .def("NameFull", &ScriptSaveFile::name_full)
+            .def("ModifDigitOnly", &ScriptSaveFile::modification_date),
+        class_<ScriptSaveFileList>("FS_file_list_ex")
+            .def("Size", &ScriptSaveFileList::size)
+            .def("GetAt", &ScriptSaveFileList::get_at, raw<1>())
+            .def("Sort", &ScriptSaveFileList::sort),
         luabind::class_<ScriptFS>("FS")
+            .enum_("FS_List")[value("FS_ListFiles", ListFiles), value("FS_RootOnly", RootOnly)]
+            .enum_("FS_sort_mode")[value("FS_sort_by_modif_down", SortByModifiedDescending)]
             .def("path_exist", &ScriptFS::path_exist)
-            .def("update_path", &ScriptFS::update_path),
+            .def("update_path", &ScriptFS::update_path)
+            .def("file_list_open_ex", &ScriptFS::list_saves)
+            .def("file_delete", &ScriptFS::file_delete, raw<1>()),
         class_<FactoryClient>("DLL_Pure")
             .def(constructor<>())
             .def("_construct",&FactoryClient::construct,return_reference_to<1>())
@@ -965,6 +1085,9 @@ int register_fs_base(lua_State *L)
         return 1;
     }, 1);
     lua_setglobal(L, "getFS");
+    lua_pushlightuserdata(L, fs.host);
+    lua_pushcclosure(L, saved_game_info, 1);
+    lua_setglobal(L, "xray_saved_game_info");
     return 0;
 }
 
@@ -1063,9 +1186,11 @@ int register_ui(lua_State *L)
         class_<ComboBoxWidget, Window>("CUIComboBox").def(constructor<>()),
         class_<TextWidget, Window>("CUITextWnd").def(constructor<>()),
         class_<FrameWidget, Window>("CUIFrameWindow").def(constructor<>()),
+        class_<FrameLineWidget, Window>("CUIFrameLineWnd").def(constructor<>()),
         class_<ProgressBarWidget, Window>("CUIProgressBar").def(constructor<>()),
         class_<ScrollViewWidget, Window>("CUIScrollView").def(constructor<>()),
-        class_<ListBoxItemWidget, Window>("CUIListBoxItem").def(constructor<>()),
+        class_<ListBoxItemWidget, Window>("CUIListBoxItem")
+            .def(constructor<>()).def(constructor<float>()),
         class_<ListBoxWidget, ScrollViewWidget>("CUIListBox").def(constructor<>()),
         class_<MMShniagaWidget, Window>("CUIMMShniaga")
             .def(constructor<>())
@@ -1177,6 +1302,17 @@ int register_ui(lua_State *L)
         return 1;
     }, 1);
     lua_setglobal(L, "bind_to_dik");
+    lua_pushlightuserdata(L, device.host);
+    lua_pushcclosure(L, [](lua_State *state) {
+        const int operation = static_cast<int>(luaL_checkinteger(state, 1));
+        const char *action = luaL_optstring(state, 2, "");
+        const int slot = static_cast<int>(luaL_optinteger(state, 3, 0));
+        const int code = static_cast<int>(luaL_optinteger(state, 4, 0));
+        lua_pushinteger(state, xray_rust_binding_edit(
+            lua_touserdata(state, lua_upvalueindex(1)), operation, action, slot, code));
+        return 1;
+    }, 1);
+    lua_setglobal(L, "xray_binding_edit");
     luabind::object proxy(L, device);
     proxy.pushvalue();
     lua_pushcclosure(L, [](lua_State *state) {

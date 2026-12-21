@@ -127,6 +127,10 @@ fn check(rt: &mut EngineRuntime, id: u16, owner: u16) {
 // Move the player, never the source object. Select an unobstructed approach
 // using the real CFORM and normal picking cone, without injecting a hover target.
 fn approach(rt: &mut EngineRuntime, id: u16) {
+    approach_after_steps(rt, id, 4)
+}
+
+fn approach_after_steps(rt: &mut EngineRuntime, id: u16, steps: usize) {
     let [x, y, z] = rt.client_item(id).unwrap().position;
     let mut visible = 0;
     for radius in [1.25, 0.8, 1.8, 0.55, 2.2, 2.7] {
@@ -143,7 +147,7 @@ fn approach(rt: &mut EngineRuntime, id: u16) {
             // before the capsule settles against the level geometry.
             let world = rt.world.as_ref().unwrap();
             let bvh = world.cform.as_ref().map(|model| model.build_bvh());
-            for _ in 0..4 {
+            for _ in 0..steps {
                 rt.physics
                     .step([0.; 2], 0., false, false, rt.config.fixed_dt, bvh.as_ref());
             }
@@ -174,6 +178,30 @@ fn approach(rt: &mut EngineRuntime, id: u16) {
         "cannot approach {id} at {x},{y},{z}, visible={visible} target={:?}",
         rt.inventory.hover_target
     );
+}
+
+#[test]
+#[ignore = "prepares an isolated save for the visible Fort test"]
+fn prepare_visible_fort_fixture() {
+    let directory = PathBuf::from(
+        std::env::var_os("XRAY_VISIBLE_FORT_PROFILE").expect("isolated test profile"),
+    );
+    let (_guard, vfs) =
+        stock_overlay::StockOverlay::mount(std::env::var_os("XRAY_ANOMALY_ROOT").unwrap()).unwrap();
+    let vfs = Arc::new(vfs);
+    let mut config = EngineConfig::default();
+    config.window.visible = false;
+    let mut runtime = EngineRuntime::new(config, false).unwrap();
+    runtime.attach_vfs(vfs.clone());
+    runtime.bootstrap_anomaly_scripts("-fsltx stock").unwrap();
+    runtime.set_save_directory(directory.join("appdata/savedgames"));
+    runtime.start_game_from_vfs(&vfs, None, None).unwrap();
+    assert!(runtime.unload_active_weapon().unwrap());
+    let fort = find(&runtime, "esc_wpn_fort");
+    approach_after_steps(&mut runtime, fort, 90);
+    assert!(runtime.physics.grounded);
+    assert_eq!(runtime.client_item(fort).unwrap().parent, u16::MAX);
+    runtime.save_game("fort_on_ground").unwrap();
 }
 
 #[test]
@@ -440,7 +468,21 @@ fn stock_world_items_restart() {
     let loading = stage == "load";
     rt.start_game_from_vfs(&vfs, None, loading.then_some("savedgames/quicksave.scop"))
         .unwrap();
-    assert_eq!(rt.alife.as_ref().unwrap().level_name, "l01_escape");
+    let manager = rt.alife.as_ref().unwrap();
+    assert_eq!(manager.level_name, "l01_escape");
+    let actor = manager.host_actor().unwrap();
+    assert_eq!(actor.id, 0);
+    if loading {
+        let bytes = vfs.read_bytes("savedgames/quicksave.scop").unwrap();
+        let save = xray_formats::scop::ScopSaveFile::parse(&bytes).unwrap();
+        assert_eq!(rt.physics.feet_position, save.header.actor_stats.position);
+        assert_eq!(actor.health, save.header.actor_stats.health);
+    } else {
+        let (_, position, _, _) =
+            xray_engine::game_loop::resolve_start_location_from_vfs(&vfs, "rookie_village", None)
+                .unwrap();
+        assert_eq!(rt.physics.feet_position, position);
+    }
     let fort = find(&rt, "esc_wpn_fort");
     let pm = rt
         .alife

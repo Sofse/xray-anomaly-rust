@@ -16,13 +16,13 @@ use crate::render_bridge::SceneSettings;
 use crate::ui_inventory::UiFontResource;
 use crate::window::Monitor;
 
-pub(crate) mod layout;
 mod catalog;
-mod settings;
+pub(crate) mod layout;
 mod live;
 mod pointer;
-pub(crate) use live::LiveOptions;
+mod settings;
 use layout::{MainAction, MenuArt, MenuLayouts, Rect, contains, draw_text_in};
+pub(crate) use live::LiveOptions;
 use settings::{Control, SettingsTab};
 
 #[cfg(test)]
@@ -56,7 +56,8 @@ mod tests {
 
     #[test]
     fn menu_mouse_options_are_opt_in_and_persist() {
-        let path = std::env::temp_dir().join(format!("xray-menu-acceleration-{}.ltx", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("xray-menu-acceleration-{}.ltx", std::process::id()));
         fs::write(&path, "[extras]\ninventory_item_picker = true\n").unwrap();
         let mut menu = PauseMenu::default();
         menu.configure(MenuSettings::default(), Some(path.clone()));
@@ -126,7 +127,11 @@ mod tests {
             fov: 85.0,
             monitor: 1,
             resolution: [1024, 768],
-            live: LiveOptions { frame_limit: 60, invert_mouse: true, ..defaults.live },
+            live: LiveOptions {
+                frame_limit: 60,
+                invert_mouse: true,
+                ..defaults.live
+            },
             ..defaults
         };
         saved.save(&path).unwrap();
@@ -247,7 +252,8 @@ impl MenuSettings {
                 "resolution" => {
                     if let Some((width, height)) = value.trim().split_once('x')
                         && let (Ok(width), Ok(height)) = (width.parse(), height.parse())
-                        && ((width, height) == (0, 0) || ((640..=16384).contains(&width) && (480..=16384).contains(&height)))
+                        && ((width, height) == (0, 0)
+                            || ((640..=16384).contains(&width) && (480..=16384).contains(&height)))
                     {
                         settings.resolution = [width, height];
                     }
@@ -448,7 +454,6 @@ impl PauseMenu {
         self.page != Page::Closed
     }
 
-
     pub fn open(&mut self) {
         self.at_title = false;
         self.show(Page::Main);
@@ -511,7 +516,10 @@ impl PauseMenu {
         single_player: bool,
         language: &str,
     ) {
-        if self.page == Page::Settings && !self.catalog_checked && let Some(vfs) = vfs {
+        if self.page == Page::Settings
+            && !self.catalog_checked
+            && let Some(vfs) = vfs
+        {
             self.catalog_checked = true;
             self.catalog = catalog::Catalog::load(vfs);
             if self.catalog.is_some() {
@@ -683,6 +691,18 @@ impl PauseMenu {
         Ok(())
     }
 
+    pub(crate) fn set_stock_settings(&mut self, settings: MenuSettings) {
+        self.current = settings;
+        self.pending = settings;
+    }
+
+    pub(crate) fn save_stock_settings(&self) -> io::Result<()> {
+        if let Some(path) = &self.path {
+            self.current.save(path)?;
+        }
+        Ok(())
+    }
+
     pub fn save_settings(&mut self) -> io::Result<()> {
         if let Some(path) = &self.path {
             self.pending.save(path)?;
@@ -721,7 +741,9 @@ impl PauseMenu {
             Control::MenuMouseAcceleration => self.pending.extras.menu_mouse_acceleration ^= true,
             Control::MenuMouseSmoothing => self.pending.extras.menu_mouse_smoothing ^= true,
             Control::ScreenMode => self.pending.borderless ^= true,
-            Control::Monitor | Control::Resolution => { self.adjust_choice(control, 1); }
+            Control::Monitor | Control::Resolution => {
+                self.adjust_choice(control, 1);
+            }
             Control::Vsync => self.pending.vsync ^= true,
             Control::OptimizeShadows => self.pending.live.optimize_shadows ^= true,
             Control::Sunlight => self.pending.scene.sunlight ^= true,
@@ -739,9 +761,18 @@ impl PauseMenu {
     }
 
     fn settings_controls(&self) -> impl Iterator<Item = Control> + '_ {
-        self.catalog_controls.iter().copied().chain(
-            self.settings_tab.controls().take(if self.catalog.is_none() { usize::MAX } else { 0 }),
-        )
+        self.catalog_controls
+            .iter()
+            .copied()
+            .chain(
+                self.settings_tab
+                    .controls()
+                    .take(if self.catalog.is_none() {
+                        usize::MAX
+                    } else {
+                        0
+                    }),
+            )
     }
 
     fn active_group(&self) -> Option<&catalog::Group> {
@@ -757,24 +788,39 @@ impl PauseMenu {
         }
         path.reverse();
         while path.len() < self.family.len() {
-            let Some(child) = catalog.children(path.last().copied()).next() else { break };
+            let Some(child) = catalog.children(path.last().copied()).next() else {
+                break;
+            };
             path.push(child);
         }
         self.family = std::array::from_fn(|index| path.get(index).copied());
         self.settings_offset = 0;
         self.catalog_controls.clear();
         for (column, selected) in self.family.into_iter().enumerate() {
-            if selected.is_none() { break; }
+            if selected.is_none() {
+                break;
+            }
             let parent = column.checked_sub(1).and_then(|index| self.family[index]);
-            self.catalog_controls.extend(catalog.children(parent).enumerate().map(|(row, id)| {
-                Control::Group { id, column, row }
-            }));
+            self.catalog_controls.extend(
+                catalog
+                    .children(parent)
+                    .enumerate()
+                    .map(|(row, id)| Control::Group { id, column, row }),
+            );
         }
-        self.catalog_controls.extend_from_slice(&catalog.groups[*path.last().unwrap()].rows);
-        self.catalog_controls.extend([Control::Apply, Control::Reset, Control::Default, Control::Cancel]);
-        self.focused = self.catalog_controls.iter().position(|control| {
-            matches!(control, Control::Group { id: index, .. } if *index == id)
-        }).unwrap_or(0);
+        self.catalog_controls
+            .extend_from_slice(&catalog.groups[*path.last().unwrap()].rows);
+        self.catalog_controls.extend([
+            Control::Apply,
+            Control::Reset,
+            Control::Default,
+            Control::Cancel,
+        ]);
+        self.focused = self
+            .catalog_controls
+            .iter()
+            .position(|control| matches!(control, Control::Group { id: index, .. } if *index == id))
+            .unwrap_or(0);
     }
 
     fn reset_settings_page(&mut self, source: MenuSettings) {
@@ -791,7 +837,10 @@ impl PauseMenu {
     }
 
     fn refresh_resolutions(&mut self) {
-        self.resolutions = self.monitors.iter().find(|monitor| monitor.id == self.pending.monitor)
+        self.resolutions = self
+            .monitors
+            .iter()
+            .find(|monitor| monitor.id == self.pending.monitor)
             .or_else(|| self.monitors.iter().find(|monitor| monitor.primary))
             .map_or_else(Vec::new, Monitor::resolutions);
     }
@@ -800,7 +849,10 @@ impl PauseMenu {
         match control {
             Control::Monitor => {
                 let count = self.monitors.len() + 1;
-                let index = self.monitors.iter().position(|monitor| monitor.id == self.pending.monitor)
+                let index = self
+                    .monitors
+                    .iter()
+                    .position(|monitor| monitor.id == self.pending.monitor)
                     .map_or(0, |index| index + 1);
                 let next = (index as isize + direction).rem_euclid(count as isize) as usize;
                 self.pending.monitor = next.checked_sub(1).map_or(0, |next| self.monitors[next].id);
@@ -811,10 +863,15 @@ impl PauseMenu {
             }
             Control::Resolution if !self.pending.borderless => {
                 let count = self.resolutions.len() + 1;
-                let index = self.resolutions.iter().position(|size| *size == self.pending.resolution)
+                let index = self
+                    .resolutions
+                    .iter()
+                    .position(|size| *size == self.pending.resolution)
                     .map_or(0, |index| index + 1);
                 let next = (index as isize + direction).rem_euclid(count as isize) as usize;
-                self.pending.resolution = next.checked_sub(1).map_or([0, 0], |next| self.resolutions[next]);
+                self.pending.resolution = next
+                    .checked_sub(1)
+                    .map_or([0, 0], |next| self.resolutions[next]);
             }
             _ => return false,
         }
@@ -822,12 +879,21 @@ impl PauseMenu {
     }
 
     fn settings_lists(&self) -> (usize, usize) {
-        let first = self.settings_controls().take_while(|control| control.category().is_some()).count();
-        (first, self.settings_controls().count().saturating_sub(first + 4))
+        let first = self
+            .settings_controls()
+            .take_while(|control| control.category().is_some())
+            .count();
+        (
+            first,
+            self.settings_controls().count().saturating_sub(first + 4),
+        )
     }
 
     fn settings_row_space(&self) -> usize {
-        self.layouts.options.as_ref().map_or(0, layout::OptionsLayout::visible_rows)
+        self.layouts
+            .options
+            .as_ref()
+            .map_or(0, layout::OptionsLayout::visible_rows)
     }
 
     fn fallback_main(&self) -> &'static [MainAction] {
@@ -881,12 +947,15 @@ impl PauseMenu {
             Page::Settings => self.layouts.options.as_ref().and_then(|layout| {
                 let (start, rows) = self.settings_lists();
                 if (start..start + rows).contains(&row)
-                    && !(start + self.settings_offset..start + self.settings_offset + layout.visible_rows()).contains(&row)
+                    && !(start + self.settings_offset
+                        ..start + self.settings_offset + layout.visible_rows())
+                        .contains(&row)
                 {
                     return Some([0.0; 4]);
                 }
-                self.settings_controls().nth(row)
-                    .map(|control| control.rect(layout, row.saturating_sub(start + self.settings_offset)))
+                self.settings_controls().nth(row).map(|control| {
+                    control.rect(layout, row.saturating_sub(start + self.settings_offset))
+                })
             }),
             _ => None,
         };
@@ -925,7 +994,9 @@ impl PauseMenu {
             let (start, rows) = self.settings_lists();
             if (start..start + rows).contains(&row) {
                 let row = row - start;
-                self.settings_offset = self.settings_offset.min(row)
+                self.settings_offset = self
+                    .settings_offset
+                    .min(row)
                     .max(row.saturating_sub(self.settings_row_space().saturating_sub(1)));
             }
         }
@@ -944,7 +1015,10 @@ impl PauseMenu {
         }
         let previous = self.pointer.position();
         let position = self.pointer.update(
-            input.mouse_position(), [width, height], Instant::now(), drawn_cursor && self.current.extras.menu_mouse_smoothing,
+            input.mouse_position(),
+            [width, height],
+            Instant::now(),
+            drawn_cursor && self.current.extras.menu_mouse_smoothing,
         );
         let native_quit = self.page == Page::Quit && self.layouts.quit.is_some();
         if let Some(dialog) = self.layouts.quit.as_ref().filter(|_| native_quit) {
@@ -984,10 +1058,12 @@ impl PauseMenu {
                 self.focused = self.focused.clamp(first, first + space.max(1) - 1);
             }
         }
-        if !native_quit && let Some(row) = self.shown_rows().find(|row| {
-            let rect = self.button_rect(*row, [width, height]);
-            contains(rect, position) && rect[2] > 0.0 && rect[3] > 0.0
-        }) {
+        if !native_quit
+            && let Some(row) = self.shown_rows().find(|row| {
+                let rect = self.button_rect(*row, [width, height]);
+                contains(rect, position) && rect[2] > 0.0 && rect[3] > 0.0
+            })
+        {
             if input.is_mouse_just_pressed(MouseButton::Left) {
                 self.focus(row);
                 if self.adjust_setting_at(row, [width, height], position) {
@@ -1006,7 +1082,9 @@ impl PauseMenu {
                 self.focus(row);
                 return MenuOutcome::Stay;
             }
-            if previous.is_some_and(|previous| previous != position) || input.mouse_delta() != (0.0, 0.0) {
+            if previous.is_some_and(|previous| previous != position)
+                || input.mouse_delta() != (0.0, 0.0)
+            {
                 self.focus(row);
             }
         }
@@ -1019,13 +1097,16 @@ impl PauseMenu {
         if input.is_key_just_pressed(EngineInput::VK_TAB) {
             self.focus((self.focused + 1) % count);
         }
-        let selected = (self.page == Page::Settings).then(|| self.settings_controls().nth(self.focused)).flatten();
-        if let Some(control) = selected
-        {
-            if input.is_key_just_pressed(usize::from(VK_LEFT.0)) && !self.adjust_choice(control, -1) {
+        let selected = (self.page == Page::Settings)
+            .then(|| self.settings_controls().nth(self.focused))
+            .flatten();
+        if let Some(control) = selected {
+            if input.is_key_just_pressed(usize::from(VK_LEFT.0)) && !self.adjust_choice(control, -1)
+            {
                 control.adjust(&mut self.pending, None, -1.0);
             }
-            if input.is_key_just_pressed(usize::from(VK_RIGHT.0)) && !self.adjust_choice(control, 1) {
+            if input.is_key_just_pressed(usize::from(VK_RIGHT.0)) && !self.adjust_choice(control, 1)
+            {
                 control.adjust(&mut self.pending, None, 1.0);
             }
         }
@@ -1049,11 +1130,17 @@ impl PauseMenu {
         if self.page != Page::Settings {
             return false;
         }
-        let Some((control, layout)) = self.settings_controls().nth(row).zip(self.layouts.options.as_ref())
+        let Some((control, layout)) = self
+            .settings_controls()
+            .nth(row)
+            .zip(self.layouts.options.as_ref())
         else {
             return false;
         };
-        let rect = control.rect(layout, row.saturating_sub(self.settings_lists().0 + self.settings_offset));
+        let rect = control.rect(
+            layout,
+            row.saturating_sub(self.settings_lists().0 + self.settings_offset),
+        );
         let vp = viewport(size);
         if let Some(track) = control.slider_rect(layout, rect) {
             let [x, _, width, _] = vp.virtual_to_screen_rect(track);
@@ -1105,7 +1192,9 @@ impl PauseMenu {
         for widget in backdrop.into_iter().flatten() {
             widget.draw(&mut art, widget.rect);
         }
-        if self.page == Page::Quit && let Some(dialog) = &self.layouts.quit {
+        if self.page == Page::Quit
+            && let Some(dialog) = &self.layouts.quit
+        {
             if let Some(layout) = &self.layouts.main {
                 self.render_main(&mut art, fonts[0], fonts[1], layout);
             }
@@ -1146,7 +1235,11 @@ impl PauseMenu {
         layout: &layout::MainLayout,
     ) {
         let row = if self.page == Page::Quit {
-            layout.buttons.iter().position(|(action, _)| *action == MainAction::Quit).unwrap_or(0)
+            layout
+                .buttons
+                .iter()
+                .position(|(action, _)| *action == MainAction::Quit)
+                .unwrap_or(0)
         } else {
             self.focused
         };
@@ -1378,11 +1471,17 @@ mod quit_dialog_tests {
         let mut input = EngineInput::default();
         input.on_mouse_move(yes[0], yes[1]);
         input.on_mouse_down(MouseButton::Left);
-        assert!(matches!(menu.handle_input(&input, size[0], size[1], true), MenuOutcome::Stay));
+        assert!(matches!(
+            menu.handle_input(&input, size[0], size[1], true),
+            MenuOutcome::Stay
+        ));
         input.begin_frame();
         input.on_mouse_move(no[0], no[1]);
         input.on_mouse_up(MouseButton::Left);
-        assert!(matches!(menu.handle_input(&input, size[0], size[1], true), MenuOutcome::Stay));
+        assert!(matches!(
+            menu.handle_input(&input, size[0], size[1], true),
+            MenuOutcome::Stay
+        ));
         assert!(menu.page == Page::Quit);
 
         input.begin_frame();
@@ -1391,6 +1490,9 @@ mod quit_dialog_tests {
         menu.handle_input(&input, size[0], size[1], true);
         input.begin_frame();
         input.on_mouse_up(MouseButton::Left);
-        assert!(matches!(menu.handle_input(&input, size[0], size[1], true), MenuOutcome::Quit));
+        assert!(matches!(
+            menu.handle_input(&input, size[0], size[1], true),
+            MenuOutcome::Quit
+        ));
     }
 }

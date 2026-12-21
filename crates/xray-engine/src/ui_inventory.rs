@@ -623,7 +623,8 @@ impl InventoryItem {
         }
         out.extra.remove_str("quick_slot");
         if let Some(EquipmentSlot::QuickSlot(n)) = self.equipped_slot {
-            out.extra.set_str("quick_slot", xray_formats::scoc::ScocValue::int(n as i64));
+            out.extra
+                .set_str("quick_slot", xray_formats::scoc::ScocValue::int(n as i64));
         }
         out.slot = self.equipped_slot.and_then(|slot| match slot {
             EquipmentSlot::Pistol => Some(1),
@@ -677,17 +678,21 @@ pub enum UseTarget {
 
 impl UseTarget {
     pub fn prompt_text(&self) -> String {
+        self.prompt_for_key("E")
+    }
+
+    fn prompt_for_key(&self, key: &str) -> String {
         match self {
             Self::Dialogue {
                 name, is_trader, ..
             } => {
                 if *is_trader {
-                    format!("[E] Trade / Talk: {name}")
+                    format!("[{key}] Trade / Talk: {name}")
                 } else {
-                    format!("[E] Talk to {name}")
+                    format!("[{key}] Talk to {name}")
                 }
             }
-            Self::Pickup { display_name, .. } => format!("[E] Pick up {display_name}"),
+            Self::Pickup { display_name, .. } => format!("[{key}] Pick up {display_name}"),
         }
     }
 }
@@ -1360,6 +1365,7 @@ pub struct InventoryManager {
     pub(crate) repair_support: Option<u64>,
     pub drag: Option<DragState>,
     pub hover_target: Option<UseTarget>,
+    pub(crate) use_key_label: Option<String>,
     hud_visible: bool,
     pub dialogue: Option<DialoguePromptState>,
     pub hud_sync_dirty: bool,
@@ -1576,6 +1582,7 @@ impl InventoryManager {
             repair_support: None,
             drag: None,
             hover_target: None,
+            use_key_label: None,
             hud_visible: true,
             dialogue: None,
             hud_sync_dirty: false,
@@ -1719,13 +1726,14 @@ impl InventoryManager {
             {
                 item.category = ItemCategory::Misc
             }
-            Some("II_FOOD") if crate::weapon_upgrades::maintenance_kit(settings,&item.section) => {
-                item.category=ItemCategory::Misc;
-                let max=settings.read_i32(&item.section,"max_uses",1) as f32;
-                let empty=settings.read_f32(&item.section,"empty_weight",0.);
-                if let Some(uses)=item.remaining_uses
-                    && settings.read_bool(&item.section,"use_condition",false) {
-                    item.weight_kg=empty+(item.weight_kg-empty)/max*uses as f32;
+            Some("II_FOOD") if crate::weapon_upgrades::maintenance_kit(settings, &item.section) => {
+                item.category = ItemCategory::Misc;
+                let max = settings.read_i32(&item.section, "max_uses", 1) as f32;
+                let empty = settings.read_f32(&item.section, "empty_weight", 0.);
+                if let Some(uses) = item.remaining_uses
+                    && settings.read_bool(&item.section, "use_condition", false)
+                {
+                    item.weight_kg = empty + (item.weight_kg - empty) / max * uses as f32;
                 }
             }
             Some("WP_SCOPE" | "WP_SILEN" | "WP_GLAUN") => item.category = ItemCategory::Misc,
@@ -1751,7 +1759,8 @@ impl InventoryManager {
         if let Some(settings) = &self.item_settings {
             Self::apply_configured_weight(item, settings);
         }
-        if item.source_scoc.is_none() && item.remaining_uses.is_none()
+        if item.source_scoc.is_none()
+            && item.remaining_uses.is_none()
             && let Some(max_uses) = self.configured_max_uses(&item.section)
         {
             item.remaining_uses = Some(max_uses);
@@ -2131,7 +2140,15 @@ impl InventoryManager {
             .values()
             // Unknown sections can still be valid inventory items (for example an addon
             // with a mod-defined name). Only reject kinds positively known not to be items.
-            .filter(|ent| ent.parent_id == actor_id && matches!(ent.kind, ScopAlifeKind::Weapon | ScopAlifeKind::InventoryItem | ScopAlifeKind::DynamicObject))
+            .filter(|ent| {
+                ent.parent_id == actor_id
+                    && matches!(
+                        ent.kind,
+                        ScopAlifeKind::Weapon
+                            | ScopAlifeKind::InventoryItem
+                            | ScopAlifeKind::DynamicObject
+                    )
+            })
             .collect();
 
         self.items.clear();
@@ -2760,7 +2777,10 @@ impl InventoryManager {
                 Some(c) if crate::alife_manager::hand_grenade(c) => {
                     return slot == EquipmentSlot::NativeSlot(4);
                 }
-                Some("WP_BINOC") => return self.configured_base_slot(&item.section) == Some(5) && slot == EquipmentSlot::NativeSlot(5),
+                Some("WP_BINOC") => {
+                    return self.configured_base_slot(&item.section) == Some(5)
+                        && slot == EquipmentSlot::NativeSlot(5);
+                }
                 Some("II_BOLT") => return slot == EquipmentSlot::NativeSlot(6),
                 Some("WP_KNIFE") => {
                     return Some(slot)
@@ -2889,7 +2909,7 @@ impl InventoryManager {
             (EquipmentSlot::PrimaryWeapon, 3usize, "wpn_ak74"),
             (EquipmentSlot::SecondaryWeapon, 4usize, "wpn_mp5"),
         ];
-        for (n, hud_slot) in [(1u8, 1u8), (5, 5), (4, 7), (6,6)] {
+        for (n, hud_slot) in [(1u8, 1u8), (5, 5), (4, 7), (6, 6)] {
             let slot = &mut hw.slots[usize::from(hud_slot - 1)];
             if let Some(item) = self.item_in_slot(EquipmentSlot::NativeSlot(n)) {
                 let mut spec =
@@ -2942,7 +2962,7 @@ impl InventoryManager {
         ) {
             // Double-clicking / using weapon or suit equips it into its preferred slot
             let preferred = if let Some(base) = self.configured_base_slot(&item.section)
-                && (self.native_inventory.is_some() || item.category==ItemCategory::Weapon)
+                && (self.native_inventory.is_some() || item.category == ItemCategory::Weapon)
             {
                 EquipmentSlot::from_native_index(base)
             } else {
@@ -3031,7 +3051,9 @@ impl InventoryManager {
         if remove_item {
             if let Some(mgr) = alife.as_deref_mut()
                 && let Some(id) = item.source_id.and_then(|id| u16::try_from(id).ok())
-                && mgr.server_item(id).is_some_and(|s| s.attached && s.section == item.section)
+                && mgr
+                    .server_item(id)
+                    .is_some_and(|s| s.attached && s.section == item.section)
             {
                 mgr.unregister_server_item(id, mgr.tick).ok()?;
             }
@@ -3572,8 +3594,12 @@ impl InventoryManager {
                 && let Some(f) = font
             {
                 let spec = hw.active_weapon();
-                if spec.clip_capacity > 0 && hw.mounted.is_none()
-                    && self.item_settings.as_ref().is_none_or(|cfg| cfg.read_bool(&spec.section, "show_ammo", true))
+                if spec.clip_capacity > 0
+                    && hw.mounted.is_none()
+                    && self
+                        .item_settings
+                        .as_ref()
+                        .is_none_or(|cfg| cfg.read_bool(&spec.section, "show_ammo", true))
                     && !spec.section.starts_with("unequipped_")
                     && !spec.section.is_empty()
                 {
@@ -3644,7 +3670,7 @@ impl InventoryManager {
             if let Some(f) = font {
                 drawn += f.draw_text(
                     renderer,
-                    &target.prompt_text(),
+                    &target.prompt_for_key(self.use_key_label.as_deref().unwrap_or("E")),
                     [px + 12.0, py + 6.0],
                     15.0,
                     [0.96, 0.95, 0.90, 1.0],
@@ -4112,8 +4138,14 @@ impl InventoryManager {
                         drawn += 1;
                     }
                     if let Some(font) = font {
-                        if self.repair_support==Some(item.uid) {
-                            drawn+=font.draw_text(renderer,"+B",[x+2.,y+h-14.],12.,[0.6,1.,0.55,1.]);
+                        if self.repair_support == Some(item.uid) {
+                            drawn += font.draw_text(
+                                renderer,
+                                "+B",
+                                [x + 2., y + h - 14.],
+                                12.,
+                                [0.6, 1., 0.55, 1.],
+                            );
                         }
                         let number = if self.counts_rounds(item) {
                             item.ammo_elapsed
@@ -4223,7 +4255,11 @@ impl InventoryManager {
 }
 
 /// Build a matching `WeaponSpec` when equipping a firearm section into slot 2/3/4.
-pub(crate) fn build_weapon_spec_for_section(slot: u8, section: &str, saved_ammo: Option<i64>) -> WeaponSpec {
+pub(crate) fn build_weapon_spec_for_section(
+    slot: u8,
+    section: &str,
+    saved_ammo: Option<i64>,
+) -> WeaponSpec {
     let lower = section.to_ascii_lowercase();
     let defaults = WeaponSpec::default_loadout();
     let template = if lower.contains("ump45") {
@@ -4409,15 +4445,48 @@ mod tests {
     fn hydration_replaces_stale_items_and_ignores_non_inventory_children() {
         use crate::alife_manager::{EntityRole, LiveAlifeEntity};
         let entity = |id, parent_id, role, kind, section: &str| LiveAlifeEntity {
-            id, parent_id, story_id: u32::MAX, name: String::new(), section: section.into(),
-            role, kind, position: [0.0; 3], angle: [0.0; 3], velocity: [0.0; 3],
-            health: 1.0, online: false, game_vertex_id: 0, level_vertex_id: 0,
-            anim_state: 0, weapon_state: 0, visual_name: None, dirty_net_sync: false, source_scop: None,
+            id,
+            parent_id,
+            story_id: u32::MAX,
+            name: String::new(),
+            section: section.into(),
+            role,
+            kind,
+            position: [0.0; 3],
+            angle: [0.0; 3],
+            velocity: [0.0; 3],
+            health: 1.0,
+            online: false,
+            game_vertex_id: 0,
+            level_vertex_id: 0,
+            anim_state: 0,
+            weapon_state: 0,
+            visual_name: None,
+            dirty_net_sync: false,
+            source_scop: None,
         };
         let mut world = AlifeManager::default();
-        world.insert_entity(entity(0, u16::MAX, EntityRole::LocalHostActor, ScopAlifeKind::Actor, "actor"));
-        world.insert_entity(entity(2, 0, EntityRole::SpaceRestrictor, ScopAlifeKind::SpaceRestrictor, "non_item"));
-        world.insert_entity(entity(3, 0, EntityRole::Weapon, ScopAlifeKind::Weapon, "wpn_pm"));
+        world.insert_entity(entity(
+            0,
+            u16::MAX,
+            EntityRole::LocalHostActor,
+            ScopAlifeKind::Actor,
+            "actor",
+        ));
+        world.insert_entity(entity(
+            2,
+            0,
+            EntityRole::SpaceRestrictor,
+            ScopAlifeKind::SpaceRestrictor,
+            "non_item",
+        ));
+        world.insert_entity(entity(
+            3,
+            0,
+            EntityRole::Weapon,
+            ScopAlifeKind::Weapon,
+            "wpn_pm",
+        ));
         let mut inventory = InventoryManager::new();
         inventory.add_item("stale");
         inventory.hydrate_from_alife(&world, None);
@@ -4427,7 +4496,13 @@ mod tests {
         world.remove_entity(3);
         inventory.hydrate_from_alife(&world, None);
         assert!(inventory.items.is_empty());
-        world.insert_entity(entity(4, 0, EntityRole::DynamicObject, ScopAlifeKind::DynamicObject, "mod_custom_item"));
+        world.insert_entity(entity(
+            4,
+            0,
+            EntityRole::DynamicObject,
+            ScopAlifeKind::DynamicObject,
+            "mod_custom_item",
+        ));
         inventory.hydrate_from_alife(&world, None);
         assert_eq!(inventory.items[0].section, "mod_custom_item");
     }

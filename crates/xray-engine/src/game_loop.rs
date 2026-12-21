@@ -397,6 +397,52 @@ impl EngineRuntime {
             bridge.set_clear_models_on_unload(self.scripts.clear_models_on_unload());
         }
         for command in commands {
+            let mut options = self.pause_menu.settings();
+            let video_option = match command {
+                EngineCommand::FieldOfView(value) => {
+                    options.fov = value;
+                    true
+                }
+                EngineCommand::HudFieldOfView(value) => {
+                    options.hud_fov = value;
+                    true
+                }
+                EngineCommand::Vsync(value) => {
+                    options.vsync = value;
+                    true
+                }
+                EngineCommand::FrameLimit(value) => {
+                    options.live.frame_limit = value;
+                    true
+                }
+                EngineCommand::ScreenMode(value) => {
+                    options.borderless = value;
+                    true
+                }
+                EngineCommand::Resolution(value) => {
+                    options.resolution = value;
+                    true
+                }
+                _ => false,
+            };
+            if video_option {
+                self.apply_menu_settings(options)
+                    .map_err(|error| ScriptError {
+                        source: "video options".into(),
+                        message: error.to_string(),
+                    })?;
+                self.pause_menu.set_stock_settings(options);
+                continue;
+            }
+            if let EngineCommand::SaveSettings = command {
+                self.pause_menu
+                    .save_stock_settings()
+                    .map_err(|error| ScriptError {
+                        source: "cfg_save".into(),
+                        message: error.to_string(),
+                    })?;
+                continue;
+            }
             if let EngineCommand::WeaponDegradation(scale) = command {
                 self.inventory.weapon_degradation = scale;
                 self.inventory.sync_hud_weapon(&mut self.hud_weapon);
@@ -458,8 +504,17 @@ impl EngineRuntime {
                 EngineCommand::GrassRadius(radius) => scene.grass_radius = radius,
                 EngineCommand::GrassDensity(density) => scene.grass_density = density,
                 EngineCommand::GeometryLod(lod) => scene.geometry_lod = lod,
-                EngineCommand::VisibilityScale(_) | EngineCommand::WeaponDegradation(_) => unreachable!(),
-                EngineCommand::MusicVolume(_) => unreachable!(),
+                EngineCommand::VisibilityScale(_) | EngineCommand::WeaponDegradation(_) => {
+                    unreachable!()
+                }
+                EngineCommand::MusicVolume(_)
+                | EngineCommand::FieldOfView(_)
+                | EngineCommand::HudFieldOfView(_)
+                | EngineCommand::Vsync(_)
+                | EngineCommand::FrameLimit(_)
+                | EngineCommand::ScreenMode(_)
+                | EngineCommand::Resolution(_)
+                | EngineCommand::SaveSettings => unreachable!(),
                 EngineCommand::Quit => unreachable!(),
                 EngineCommand::Disconnect => unreachable!(),
                 EngineCommand::StartSession { .. } => unreachable!(),
@@ -472,6 +527,8 @@ impl EngineRuntime {
 
     /// Configure the writable `appdata/savedgames` destination resolved from `fsgame.ltx`.
     pub fn set_save_directory(&mut self, directory: impl Into<std::path::PathBuf>) {
+        let directory = directory.into();
+        self.scripts.set_save_directory(directory.clone());
         self.save_store = Some(SaveStore::new(directory));
     }
 
@@ -504,12 +561,17 @@ impl EngineRuntime {
                 std::io::Error::other(format!("could not encode SCOP save: {error}"))
             })?;
         let mut companion = self.inventory.export_to_scoc();
-        companion.root.set_str("weapon_economy",xray_formats::scoc::ScocValue::int(i64::from(self.weapon_economy)));
-        companion.root.set_str("active_slot", xray_formats::scoc::ScocValue::int(i64::from(self.hud_weapon.active_slot)));
-        let scoc = companion.to_bytes()
-            .map_err(|error| {
-                std::io::Error::other(format!("could not encode SCOC save: {error}"))
-            })?;
+        companion.root.set_str(
+            "weapon_economy",
+            xray_formats::scoc::ScocValue::int(i64::from(self.weapon_economy)),
+        );
+        companion.root.set_str(
+            "active_slot",
+            xray_formats::scoc::ScocValue::int(i64::from(self.hud_weapon.active_slot)),
+        );
+        let scoc = companion.to_bytes().map_err(|error| {
+            std::io::Error::other(format!("could not encode SCOC save: {error}"))
+        })?;
         store.write_pair(name, &scop, &scoc)
     }
 
@@ -593,6 +655,8 @@ impl EngineRuntime {
 
     /// Load rewrite-owned preferences after establishing the installed Anomaly defaults.
     pub fn load_extras_preferences(&mut self, path: std::path::PathBuf) {
+        self.scripts
+            .set_binding_profile(path.with_file_name("bindings.ltx"));
         let defaults = MenuSettings {
             extras: Extras {
                 backpack_animations: true,
@@ -742,7 +806,39 @@ impl EngineRuntime {
         &mut self,
         command_line: &str,
     ) -> Result<AnomalyBootstrapReport, ScriptError> {
+        self.scripts.set_console_option("renderer", "renderer_dx12");
+        self.scripts.set_console_option(
+            "vid_mode",
+            &format!("{}x{}", self.window.width(), self.window.height()),
+        );
+        self.scripts.set_console_option(
+            "rs_screenmode",
+            if self.window.is_borderless() {
+                "borderless"
+            } else {
+                "windowed"
+            },
+        );
+        self.scripts
+            .set_console_option("fov", &self.hud_weapon.base_world_fov_deg.to_string());
+        self.scripts
+            .set_console_option("hud_fov", &self.hud_weapon.base_hud_fov_factor.to_string());
         let report = self.bootstrap_anomaly_scripts(command_line)?;
+        let mut resolutions: Vec<_> = crate::window::Monitor::available()
+            .iter()
+            .flat_map(crate::window::Monitor::resolutions)
+            .collect();
+        resolutions.push([self.window.width(), self.window.height()]);
+        resolutions.sort_unstable();
+        resolutions.dedup();
+        let resolutions = resolutions
+            .iter()
+            .map(|[width, height]| format!("{width}x{height}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let display = format!("function game.get_resolutions() return {resolutions:?} end");
+        self.scripts
+            .execute(display.as_bytes(), "@xray/display_modes.lua")?;
         self.scripts.activate_main_menu_dialog()?;
         self.pause_menu.close();
         self.pause_menu.original_active = true;
@@ -837,10 +933,7 @@ impl EngineRuntime {
         is_new_game: bool,
         params: Option<&NewGameParams>,
     ) {
-        let script_clsid = self
-            .scripts
-            .script_clsid_index("S_ACTOR")
-            .unwrap_or(-1);
+        let script_clsid = self.scripts.script_clsid_index("S_ACTOR").unwrap_or(-1);
         if is_new_game {
             alife.set_can_register_objects(false);
             if alife.server_actor().is_none()
@@ -851,10 +944,7 @@ impl EngineRuntime {
             }
             if let Some(p) = params {
                 let updated_scop = if let Some(srv) = alife.server_actor_mut() {
-                    let community = p
-                        .faction
-                        .as_deref()
-                        .map(Self::community_index_for_faction);
+                    let community = p.faction.as_deref().map(Self::community_index_for_faction);
                     srv.apply_character_creation(p.character_name.as_deref(), community, p.money);
                     srv.to_scop_entity()
                 } else {
@@ -917,8 +1007,7 @@ impl EngineRuntime {
                         alife.actor_stats.actor_name = name.clone();
                     }
                     if let Some(fac) = &p.faction {
-                        alife.actor_stats.community_index =
-                            Self::community_index_for_faction(fac);
+                        alife.actor_stats.community_index = Self::community_index_for_faction(fac);
                     }
                     if let Some(money) = p.money {
                         alife.actor_stats.money = money;
@@ -1025,6 +1114,9 @@ impl EngineRuntime {
                     message: format!("failed to load save ({save_path}): {err}"),
                 });
             }
+            if self.pause_menu.original_active {
+                self.close_original_main_menu()?;
+            }
         }
         Ok(())
     }
@@ -1056,7 +1148,9 @@ impl EngineRuntime {
         self.present_loading(vfs, loading.as_mut(), LoadStage::ReadSave)?;
         let is_new_game = save.is_none();
         let params = if is_new_game {
-            self.pending_new_game_params.take().or_else(|| self.read_new_game_params_from_vfs(vfs))
+            self.pending_new_game_params
+                .take()
+                .or_else(|| self.read_new_game_params_from_vfs(vfs))
         } else {
             None
         };
@@ -1069,7 +1163,11 @@ impl EngineRuntime {
         if self.client_actor.is_some() || self.alife.is_some() {
             self.destroy_session_entities();
         }
-        self.weapon_economy=params.as_ref().and_then(|p|p.economy).filter(|n|(1..=3).contains(n)).unwrap_or(1);
+        self.weapon_economy = params
+            .as_ref()
+            .and_then(|p| p.economy)
+            .filter(|n| (1..=3).contains(n))
+            .unwrap_or(1);
         self.present_loading(vfs, loading.as_mut(), LoadStage::ResolveLevel)?;
         if save.is_some() {
             alife.restore_game_graph(vfs);
@@ -1087,12 +1185,13 @@ impl EngineRuntime {
         } else if is_new_game && level.is_none() {
             // Default stock story start location from `configs/plugins/new_game_start_locations.ltx`
             // (never hardcoded Cordon coordinates).
-            start_override = resolve_start_location_from_vfs(vfs, "rookie_village", Some("stalker"));
+            start_override =
+                resolve_start_location_from_vfs(vfs, "rookie_village", Some("stalker"));
         }
         if let Some((ref dest_level, dest_pos, dest_lvid, dest_gvid)) = start_override {
-            let allow_override = level
-                .as_deref()
-                .is_none_or(|explicit| canonical_level_name(explicit) == canonical_level_name(dest_level));
+            let allow_override = level.as_deref().is_none_or(|explicit| {
+                canonical_level_name(explicit) == canonical_level_name(dest_level)
+            });
             if allow_override {
                 alife.move_actor_graph_vertex(dest_gvid, dest_lvid);
                 if let (Some(srv), Some(client)) =
@@ -1197,11 +1296,17 @@ impl EngineRuntime {
     pub fn attach_host_scoc(&mut self, scoc: &ScocFile) {
         self.inventory.load_from_scoc(scoc);
         self.inventory.sync_hud_weapon(&mut self.hud_weapon);
-        if let Some(eco)=scoc.root.get_str("weapon_economy").and_then(|v|v.as_i64()).filter(|n|(1..=3).contains(n)){
-            self.weapon_economy=eco as u32;
+        if let Some(eco) = scoc
+            .root
+            .get_str("weapon_economy")
+            .and_then(|v| v.as_i64())
+            .filter(|n| (1..=3).contains(n))
+        {
+            self.weapon_economy = eco as u32;
         }
         if let Some(slot) = scoc.root.get_str("active_slot").and_then(|v| v.as_i64())
-            && (1..=self.hud_weapon.slots.len() as i64).contains(&slot) {
+            && (1..=self.hud_weapon.slots.len() as i64).contains(&slot)
+        {
             self.hud_weapon.active_slot = slot as u8;
         }
     }
@@ -1224,11 +1329,17 @@ impl EngineRuntime {
             self.item_owner_transform = None;
         }
         for (&id, item) in &self.client_items {
-            if !self.alife.as_ref().is_some_and(|m| m.server_item(id).is_some_and(|i| i.online)) {
+            if !self
+                .alife
+                .as_ref()
+                .is_some_and(|m| m.server_item(id).is_some_and(|i| i.online))
+            {
                 continue;
             }
             self.scripts.destroy_client_object(id)?;
-            let class = std::str::from_utf8(&item.class).expect("ASCII CLSID").trim_end();
+            let class = std::str::from_utf8(&item.class)
+                .expect("ASCII CLSID")
+                .trim_end();
             self.scripts.create_client_object(class, id)?;
             self.scripts.publish_item(item, false, "")?;
         }
@@ -1404,36 +1515,20 @@ impl EngineRuntime {
                         angles = [spawn_ang[0], spawn_ang[1]];
                     }
                 }
-                let sky_y = (pos[1] + 50.0)
-                    .max(aabb.max[1] + 5.0)
-                    .min(aabb.max[1] + 200.0);
-                let ray_origin = [pos[0], sky_y, pos[2]];
-                let ray_dist = (sky_y - aabb.min[1] + 10.0).max(50.0);
-                if let Some(hit) =
-                    bvh.raycast_nearest(ray_origin, [0.0, -1.0, 0.0], ray_dist, false)
-                {
-                    let ground_y = hit.point[1];
-                    if pos[1] < ground_y || pos[1] > ground_y + 30.0 {
-                        pos[1] = ground_y;
-                    }
-                }
             }
         }
 
         self.camera.pitch = angles[0];
         self.camera.yaw = angles[1];
+        // Start from the server transform. A probe from above the level can land on
+        // a roof over this position; the capsule finds its own floor during stepping.
         self.physics.feet_position = pos;
+        self.physics.velocity = [0.0; 3];
+        self.physics.grounded = false;
+        self.physics.ground_normal = [0.0, 1.0, 0.0];
+        self.physics.ground_material = None;
         self.camera_eye_height = self.physics.active_eye_height();
         self.camera.position = self.physics.eye_position();
-
-        if let Some(world) = &self.world
-            && let Some(cform) = &world.cform
-        {
-            let bvh = cform.build_bvh();
-            if self.physics.snap_to_ground(&bvh, 80.0, 80.0) {
-                self.camera.position = self.physics.eye_position();
-            }
-        }
         if let Some(srv) = alife.server_actor_mut() {
             srv.position = self.physics.feet_position;
             srv.angle = [self.camera.pitch, self.camera.yaw, 0.0];
@@ -1499,7 +1594,9 @@ impl EngineRuntime {
             networked,
         );
         let started = self.level_transition.is_loading();
-        if started { self.hud_weapon.mounted = None; }
+        if started {
+            self.hud_weapon.mounted = None;
+        }
         if let Some(notice) = maybe_notice
             && let Some(session) = self.network.as_mut()
         {
@@ -1645,13 +1742,17 @@ impl EngineRuntime {
             )?;
             self.apply_script_console()?;
         } else if let Ok(cfg) = xray_formats::vfs_bridge::load_ltx_tree_from_vfs(
-            vfs, "configs/plugins/difficulty.ltx", &[],
+            vfs,
+            "configs/plugins/difficulty.ltx",
+            &[],
         ) {
             self.inventory.weapon_degradation =
                 cfg.read_f32(&format!("econ_{eco}"), "weapon_degradation", 1.0);
         }
 
-        if let Some(manager) = &self.alife && !manager.server_items().is_empty() {
+        if let Some(manager) = &self.alife
+            && !manager.server_items().is_empty()
+        {
             self.inventory.reconcile_items(manager);
             self.inventory.sync_hud_weapon(&mut self.hud_weapon);
             if self.inventory.native_inventory.is_none() {
@@ -1814,6 +1915,7 @@ impl EngineRuntime {
         }
 
         if self.config.window.visible
+            && !self.pause_menu.original_active
             && self.level_transition.active_prompt.is_none()
             && self.input.is_key_just_pressed(EngineInput::VK_F11)
         {
@@ -1852,6 +1954,8 @@ impl EngineRuntime {
             self.dispatch_script_dialogs(render_active)?;
         }
         self.apply_script_console()?;
+        self.input.apply_xray_bindings(&self.scripts);
+        self.inventory.use_key_label = self.scripts.gameplay_binding_label("use");
         if !self.running {
             return Ok(false);
         }
@@ -1992,7 +2096,7 @@ impl EngineRuntime {
         }
 
         if self.network.is_none()
-            && self.input.is_key_just_pressed(EngineInput::VK_F5)
+            && self.input.is_action_just_pressed(Action::QuickSave)
             && !self.inventory.is_modal_open()
             && !self.pda.open
             && !self.level_transition.is_modal_open()
@@ -2068,9 +2172,17 @@ impl EngineRuntime {
                 self.rebind_level_clients()?;
                 if let Some(mgr) = self.alife.as_mut() {
                     mgr.update_item_levels();
-                    if let (Some(client), Some(server)) = (self.client_actor.as_mut(), mgr.server_actor_mut()) {
-                        client.reposition_for_level_change(server, self.physics.feet_position,
-                            [self.camera.pitch,self.camera.yaw,0.0],server.game_vertex_id,server.level_vertex_id,self.physics.active_eye_height());
+                    if let (Some(client), Some(server)) =
+                        (self.client_actor.as_mut(), mgr.server_actor_mut())
+                    {
+                        client.reposition_for_level_change(
+                            server,
+                            self.physics.feet_position,
+                            [self.camera.pitch, self.camera.yaw, 0.0],
+                            server.game_vertex_id,
+                            server.level_vertex_id,
+                            self.physics.active_eye_height(),
+                        );
                     }
                     self.inventory.reconcile_items(mgr);
                 }
@@ -2266,7 +2378,9 @@ impl EngineRuntime {
             right_full[0] * intent[0] + forward_horiz[0] * intent[1],
             right_full[2] * intent[0] + forward_horiz[1] * intent[1],
         ];
-        let mut jump_pending = !modal_open && self.hud_weapon.mounted.is_none() && self.input.is_action_just_pressed(Action::Jump);
+        let mut jump_pending = !modal_open
+            && self.hud_weapon.mounted.is_none()
+            && self.input.is_action_just_pressed(Action::Jump);
 
         // Use pre-built BVH acceleration structure from `LoadedWorld`
         let cform_bvh = self
@@ -2420,15 +2534,18 @@ impl EngineRuntime {
         } else {
             self.input.clone()
         };
-        if self.hud_weapon.mounted.is_none() && weapon_input.is_key_just_pressed(EngineInput::VK_LAUNCHER)
+        if self.hud_weapon.mounted.is_none()
+            && weapon_input.is_key_just_pressed(EngineInput::VK_LAUNCHER)
             && self.hud_weapon.state == crate::hud_weapon::WeaponState::Idle
         {
             self.inventory.switch_launcher(&mut self.hud_weapon);
         }
-        if self.hud_weapon.mounted.is_none() && matches!(
-            self.hud_weapon.state,
-            crate::hud_weapon::WeaponState::Idle | crate::hud_weapon::WeaponState::Aiming
-        ) {
+        if self.hud_weapon.mounted.is_none()
+            && matches!(
+                self.hud_weapon.state,
+                crate::hud_weapon::WeaponState::Idle | crate::hud_weapon::WeaponState::Aiming
+            )
+        {
             if weapon_input.is_key_just_pressed(EngineInput::VK_NEXT_AMMO) {
                 if self.change_ammo()? {
                     weapon_input.on_key_down(EngineInput::VK_KEY_R);
@@ -2453,7 +2570,11 @@ impl EngineRuntime {
                 CombatOrder::Fire(id, origin, direction) => {
                     self.fire_npc_weapon(id, origin, direction)?;
                 }
-                CombatOrder::MeleeHit { source, victim, power } => {
+                CombatOrder::MeleeHit {
+                    source,
+                    victim,
+                    power,
+                } => {
                     if let Some(manager) = &mut self.alife {
                         manager.apply_npc_melee_hit(source, victim, power, self.elapsed_sec);
                     }
@@ -2581,12 +2702,16 @@ impl EngineRuntime {
             );
         }
 
-        if !menu_open && !inventory_input_locked && self.inventory.open
-            && self.inventory.dialogue.is_none() && !self.pda.open
-            && let Some(uid)=self.inventory.selected_uid
+        if !menu_open
+            && !inventory_input_locked
+            && self.inventory.open
+            && self.inventory.dialogue.is_none()
+            && !self.pda.open
+            && let Some(uid) = self.inventory.selected_uid
         {
             if self.input.is_key_just_pressed(0x42) {
-                self.inventory.repair_support = (self.inventory.repair_support != Some(uid)).then_some(uid);
+                self.inventory.repair_support =
+                    (self.inventory.repair_support != Some(uid)).then_some(uid);
             } else if self.input.is_key_just_pressed(EngineInput::VK_KEY_R) {
                 self.maintain_active_weapon(uid, self.inventory.repair_support)?;
             }

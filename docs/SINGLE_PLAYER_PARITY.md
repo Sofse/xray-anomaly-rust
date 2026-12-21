@@ -15,6 +15,15 @@ The C++ tree under [src](../src) provides the behavioral reference. Compare both
 
 The three sandbox streams (tactical stalker, mutant abilities, ALife switches) were integrated into the GitHub tree by **documentation and small test hooks**, not by copying minimal modules from legacy commit `ac27fc6`. Canonical code lives in `alife_manager/npc_combat`, `squads`, and `xray-script/relations.rs`. See [`parity/DEPENDENCY_GRAPH.md`](../parity/DEPENDENCY_GRAPH.md) and per-stream `parity/*/DIVERGENCES-*.md`.
 
+### WIP checkpoint (2026-12-21)
+
+| Feature | vs C++ | Anomaly assets | In-game |
+| --- | --- | --- | --- |
+| NPC combat memory (`memory.rs`) | Partial (SCOP tags, lifetimes from stock constants) | Not replay-validated | Not claimed |
+| Pause / load UI (`ui.lua`, `save_files.rs`) | Partial (list + dialog flow) | Bootstrap probes only | Notes in [`RELEASE_PLAYABLE_VALIDATION.md`](RELEASE_PLAYABLE_VALIDATION.md) |
+| Keybindings + Escape pause | Routed via `Action::ALL`; fallback when profile slots empty | N/A | Covered by `escape_pauses_the_level…` integration test |
+| Boar attack motion (`boar.rs`) | Source only | LTX/OGF hooks prepared | **Not wired** to combat brain yet |
+
 ## Reproducible checks
 
 Run the normal engine and renderer tests in the Cargo workspace.

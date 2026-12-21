@@ -30,19 +30,19 @@ fn rand_i(seed: &mut u32) -> u32 {
 }
 
 mod items;
-pub(crate) use items::{hand_grenade,throwable};
+pub(crate) use items::{hand_grenade, throwable};
 mod npc_combat;
 mod npc_weapons;
-pub use npc_combat::{NpcCombatAction, NpcContact};
 pub(crate) use npc_combat::{CombatFrame, CombatOrder, StalkerWeaponMotion};
-mod level_objects;
-mod spatial;
-mod squads;
-mod online_routes;
+pub use npc_combat::{NpcCombatAction, NpcContact};
 mod camp;
 pub(crate) mod characters;
 pub mod cordon;
+mod level_objects;
 mod lua_navigation;
+mod online_routes;
+mod spatial;
+mod squads;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Animpoint {
     pub cover: u16,
@@ -86,8 +86,8 @@ pub(crate) struct LocalJob {
     pub posture: Option<xray_script::WeaponPosture>,
     pub look_remaining: Option<std::time::Duration>,
 }
-pub use squads::SquadRegistrationError;
 pub use spatial::{RestrictionKind, SpatialZone};
+pub use squads::SquadRegistrationError;
 
 /// High-level simulation role of a live entity inside [`AlifeManager`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -240,8 +240,7 @@ impl LiveAlifeEntity {
         if matches!(
             &cloned.payload,
             ScopAlifePayload::Actor(_) | ScopAlifePayload::Stalker(_) | ScopAlifePayload::Mutant(_)
-        )
-            && cloned.update_payload.len() >= 4
+        ) && cloned.update_payload.len() >= 4
         {
             cloned.update_payload[..4].copy_from_slice(&self.health.to_le_bytes());
         }
@@ -383,7 +382,9 @@ impl Default for AlifeManager {
             local_jobs: Default::default(),
             camp: Default::default(),
             character_seed: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos(),
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .subsec_nanos(),
             squad_sim: Default::default(),
             online_routes: Default::default(),
             game_graph: None,
@@ -434,7 +435,8 @@ impl AlifeManager {
 
     /// Read `[alife]` time settings from `configs/alife.ltx`, matching `CALifeTimeManager::init`.
     pub fn load_alife_time_config(&mut self, vfs: &VirtualFileSystem) {
-        let Ok(doc) = xray_formats::vfs_bridge::load_ltx_tree_from_vfs(vfs, "configs/alife.ltx", &[])
+        let Ok(doc) =
+            xray_formats::vfs_bridge::load_ltx_tree_from_vfs(vfs, "configs/alife.ltx", &[])
         else {
             return;
         };
@@ -609,8 +611,15 @@ impl AlifeManager {
             .allocate()
             .map_err(ServerRegistrationError::IdAllocation)?;
         item.id = id;
-        if item.attached && self.server_actor.as_ref().is_some_and(|a| a.children.contains(&id)) {
-            return Err(ServerRegistrationError::Registry(EntityRegistrationError::DuplicateId(id)));
+        if item.attached
+            && self
+                .server_actor
+                .as_ref()
+                .is_some_and(|a| a.children.contains(&id))
+        {
+            return Err(ServerRegistrationError::Registry(
+                EntityRegistrationError::DuplicateId(id),
+            ));
         }
         if item.spawn_id == INVALID_OBJECT_ID {
             item.format_name_replace();
@@ -624,9 +633,12 @@ impl AlifeManager {
             if let Some(actor) = self.server_actor.as_mut()
                 && actor.id == item.parent_id
             {
-                actor.attach_child(id).expect("owner and new child validated");
+                actor
+                    .attach_child(id)
+                    .expect("owner and new child validated");
             }
-        } else if let Some((level_id, _)) = self.resolve_level_for_game_vertex(item.game_vertex_id) {
+        } else if let Some((level_id, _)) = self.resolve_level_for_game_vertex(item.game_vertex_id)
+        {
             self.graph_objects.entry(level_id).or_default().insert(id);
         }
         self.scheduled_objects.insert(id);
@@ -686,7 +698,10 @@ impl AlifeManager {
             .server_actor
             .as_ref()
             .is_some_and(|a| !a.children.is_empty())
-            || self.entities.values().any(|entity| entity.parent_id == actor_id)
+            || self
+                .entities
+                .values()
+                .any(|entity| entity.parent_id == actor_id)
         {
             return Err(ServerRegistrationError::EntityHasChildren(actor_id));
         }
@@ -759,7 +774,9 @@ impl AlifeManager {
         parent_id: u16,
         pos: [f32; 3],
     ) -> Vec<(u16, u16, i32, String, [f32; 3], [f32; 3])> {
-        let owner_vertex = self.entities.get(&parent_id)
+        let owner_vertex = self
+            .entities
+            .get(&parent_id)
             .filter(|entity| entity.role == EntityRole::Stalker)
             .map(|entity| (entity.game_vertex_id, entity.level_vertex_id));
         let synced: Vec<_> = self
@@ -972,7 +989,11 @@ impl AlifeManager {
             self.unregister_server_item(id, time)?;
             return Ok(live);
         }
-        if self.server_actor.as_ref().is_some_and(|actor| actor.id == id) {
+        if self
+            .server_actor
+            .as_ref()
+            .is_some_and(|actor| actor.id == id)
+        {
             let live = self.entities[&id].clone();
             self.unregister_server_actor(time)?;
             return Ok(live);
@@ -1011,7 +1032,9 @@ impl AlifeManager {
             local_jobs: Default::default(),
             camp: Default::default(),
             character_seed: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos(),
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .subsec_nanos(),
             squad_sim: Default::default(),
             online_routes: Default::default(),
             game_graph: None,
@@ -1043,6 +1066,7 @@ impl AlifeManager {
         }
 
         mgr.restore_squads();
+        mgr.restore_combat_memory();
         mgr
     }
 
@@ -1063,8 +1087,14 @@ impl AlifeManager {
 
     fn checked_save(scop: &ScopSaveFile) -> Result<Self, FormatError> {
         let mut ids = BTreeSet::new();
-        if scop.entities.iter().any(|e| e.id() == INVALID_OBJECT_ID || !ids.insert(e.id())) {
-            return Err(FormatError::InvalidValue("invalid or duplicate saved ALife id"));
+        if scop
+            .entities
+            .iter()
+            .any(|e| e.id() == INVALID_OBJECT_ID || !ids.insert(e.id()))
+        {
+            return Err(FormatError::InvalidValue(
+                "invalid or duplicate saved ALife id",
+            ));
         }
         Ok(Self::from_scop(scop))
     }
@@ -1092,7 +1122,9 @@ impl AlifeManager {
             self.level_id = Some(info.id);
             self.level_name = info.name.clone();
         }
-        if let Ok(doc) = xray_formats::vfs_bridge::load_ltx_tree_from_vfs(vfs, "configs/alife.ltx", &[]) {
+        if let Ok(doc) =
+            xray_formats::vfs_bridge::load_ltx_tree_from_vfs(vfs, "configs/alife.ltx", &[])
+        {
             self.squad_sim.configure(
                 doc.read_str("alife", "switch_distance"),
                 doc.read_str("alife", "switch_factor"),
@@ -1156,18 +1188,29 @@ impl AlifeManager {
         }
         self.combat.remove(id);
         self.camp.leaving.remove(&id);
-        if let Some(ScopAlifePayload::Stalker(state)) = entity.source_scop.as_ref().map(|r| &r.payload) {
+        if let Some(ScopAlifePayload::Stalker(state)) =
+            entity.source_scop.as_ref().map(|r| &r.payload)
+        {
             let key = &state.human.trader.specific_character;
-            if !key.is_empty() && !self.entities.values().any(|other| {
-                matches!(other.source_scop.as_ref().map(|r| &r.payload),
+            if !key.is_empty()
+                && !self.entities.values().any(|other| {
+                    matches!(other.source_scop.as_ref().map(|r| &r.payload),
                     Some(ScopAlifePayload::Stalker(s)) if &s.human.trader.specific_character == key)
-            }) {
-                self.graph_and_quests.registries.specific_characters.retain(|(id, _)| id != key);
+                })
+            {
+                self.graph_and_quests
+                    .registries
+                    .specific_characters
+                    .retain(|(id, _)| id != key);
             }
         }
-        if matches!(entity.role, EntityRole::LocalHostActor | EntityRole::RemotePeerActor { .. }
-            | EntityRole::Stalker | EntityRole::Trader)
-        {
+        if matches!(
+            entity.role,
+            EntityRole::LocalHostActor
+                | EntityRole::RemotePeerActor { .. }
+                | EntityRole::Stalker
+                | EntityRole::Trader
+        ) {
             let relations = &mut self.graph_and_quests.registries.character_relations;
             relations.retain_mut(|(owner, data)| {
                 if *owner == id {
@@ -1551,7 +1594,8 @@ impl AlifeManager {
         let mut zones = None;
         for entity in self.entities.values() {
             if !entity.online
-                || (matches!(entity.role, EntityRole::Stalker | EntityRole::Mutant) && entity.health <= 0.)
+                || (matches!(entity.role, EntityRole::Stalker | EntityRole::Mutant)
+                    && entity.health <= 0.)
                 || self.combat.drives(entity.id)
                 || entity.role == EntityRole::LocalHostActor
                 || entity.velocity == [0.0; 3]
@@ -1655,7 +1699,11 @@ impl AlifeManager {
 
         let mut scop_entities = Vec::new();
         for ent in self.entities.values() {
-            if self.server_items.get(&ent.id).is_some_and(|s|s.class()=="II_BOLT" && s.thrown.is_some()){
+            if self
+                .server_items
+                .get(&ent.id)
+                .is_some_and(|s| s.class() == "II_BOLT" && s.thrown.is_some())
+            {
                 // CBolt missiles are temporary and CSE_ALifeItemBolt::can_save is false.
                 continue;
             }
@@ -1706,7 +1754,11 @@ impl AlifeManager {
             entities: scop_entities,
             graph_and_quests: quests,
             weather: weather_state,
-            extra_chunks: self.squad_save_chunks(),
+            extra_chunks: {
+                let mut chunks = self.squad_save_chunks();
+                self.save_combat_memory(&mut chunks);
+                chunks
+            },
         }
     }
 

@@ -69,7 +69,7 @@ function GetCursorPosition()
 end
 local abs_rect_xy
 -- Luabind copies base methods when the subclass is declared.
-for _,class in ipairs({CUIWindow,CUIStatic,CUIButton,CUI3tButton,CUICheckButton,CUIEditBox,CUIComboBox,CUITextWnd,CUIFrameWindow,CUIProgressBar,CUIDialogWnd,CUIMessageBoxEx,CUIScriptWnd,CUIScrollView,CUIListBox,CUIListBoxItem,CUIMMShniaga}) do
+for _,class in ipairs({CUIWindow,CUIStatic,CUIButton,CUI3tButton,CUICheckButton,CUIEditBox,CUIComboBox,CUITextWnd,CUIFrameWindow,CUIFrameLineWnd,CUIProgressBar,CUIDialogWnd,CUIMessageBoxEx,CUIScriptWnd,CUIScrollView,CUIListBox,CUIListBoxItem,CUIMMShniaga}) do
     class.AttachChild = attach
     class.AttachChildKeepOwner = attach
     class.DetachChild = detach
@@ -230,6 +230,15 @@ for _,class in ipairs({CUIButton,CUI3tButton}) do
     class.SetTextST = function(w,text) set_text(w, game.translate_string(text)) end
     class.SetTextColor = CUIStatic.SetTextColor
 end
+function GetFontLetterica16Russian() return "letterica16" end
+function GetFontLetterica18Russian() return "letterica18" end
+
+function CUITextWnd:SetFont(font)
+    local visual = state(self)
+    visual.text = visual.text or {align="l", color=-1}
+    visual.text.font = font
+end
+
 CUITextWnd.SetText = set_text
 CUIButton.SetText = set_text
 CUI3tButton.SetText = set_text
@@ -268,7 +277,7 @@ local function xml_color(xml, path, index, suffix)
     )
 end
 
-local init_static_xml
+local init_static_xml, init_frame_line_xml
 
 local function init_window_xml(widget, xml, path, index)
     assert(xml:NodeExist(path, index), "XML window node missing: "..path)
@@ -281,14 +290,22 @@ local function init_window_xml(widget, xml, path, index)
     local visual = state(widget)
     visual.centered = xml_attribute(xml, path, index, "alignment"):find("c", 1, true) ~= nil
 
-    local count = xml:GetNodesNum(path, index, "auto_static")
-    if count > 0 then
+    local static_count = xml:GetNodesNum(path, index, "auto_static")
+    local frame_count = xml:GetNodesNum(path, index, "auto_frameline")
+    if static_count + frame_count > 0 then
         assert(xml:NavigateToNode(path, index))
         local ok, err = pcall(function()
-            for ordinal = 0, count - 1 do
+            for ordinal = 0, static_count - 1 do
                 local child = CUIStatic()
                 init_static_xml(child, xml, "auto_static", ordinal)
                 child:SetWindowName("auto_static_"..ordinal)
+                child:SetAutoDelete(true)
+                widget:AttachChild(child)
+            end
+            for ordinal = 0, frame_count - 1 do
+                local child = CUIFrameLineWnd()
+                init_frame_line_xml(child, xml, "auto_frameline", ordinal)
+                child:SetWindowName("auto_frameline_"..ordinal)
                 child:SetAutoDelete(true)
                 widget:AttachChild(child)
             end
@@ -302,6 +319,7 @@ init_static_xml = function(widget, xml, path, index)
     assert(xml:NodeExist(path, index), "XML static node missing: "..path)
     init_window_xml(widget, xml, path, index)
     local visual = state(widget)
+    visual.complex_mode = xml_number(xml, path, index, "complex_mode") ~= 0
 
     local texture = xml:ReadValue(path..":texture", index)
     if texture ~= "" then
@@ -328,6 +346,36 @@ init_static_xml = function(widget, xml, path, index)
             color=xml_color(xml, path, index, ":text"),
         }
     end
+end
+
+function CScriptXmlInit:InitWindow(path, index, widget)
+    init_window_xml(widget, self, path, index)
+end
+
+init_frame_line_xml = function(widget, xml, path, index)
+    init_window_xml(widget, xml, path, index)
+    local texture = xml:ReadValue(path..":texture", index)
+    assert(texture ~= "", "XML frame line texture missing: "..path)
+    state(widget).frame_line = {
+        name=texture,
+        vertical=xml_number(xml, path, index, "vertical") ~= 0,
+        color=xml_color(xml, path, index, ":texture"),
+    }
+end
+
+function CScriptXmlInit:InitFrameLine(path, parent)
+    local widget = CUIFrameLineWnd()
+    init_frame_line_xml(widget, self, path, 0)
+    if parent then
+        widget:SetAutoDelete(true)
+        parent:AttachChild(widget)
+    end
+    return widget
+end
+
+function CUIFrameLineWnd:SetTextureColor(color)
+    local frame = state(self).frame_line
+    if frame then frame.color = color end
 end
 
 local function build_static(xml, path, index)
@@ -483,6 +531,125 @@ local function init_scroll_view(view, xml, path, index)
     sc.need_recalc = true
 end
 
+local function list_box_state(w)
+    local visual = state(w)
+    if not visual.list_box then
+        visual.list_box = {height=20, offset=0, selected=-1, highlight=false, can_select=true}
+    end
+    return visual.list_box
+end
+
+local function list_rows(w, list)
+    return math.max(1, math.floor(w:GetHeight() / list.height))
+end
+
+local function layout_list_box(w)
+    local list = list_box_state(w)
+    local rows = list_rows(w, list)
+    local children = state(w).children
+    list.offset = math.max(0, math.min(list.offset, #children - rows))
+    for index, item in ipairs(children) do
+        local row = index - list.offset - 1
+        item:SetWndPos(vector2():set(0,row * list.height))
+        item:Show(row >= 0 and row < rows)
+        local visual = state(item)
+        if list.highlight and index - 1 == list.selected then
+            visual.texture = {name="ui_listline", source={0,0,0,0}, color=-1, stretch=true, x=0, y=0}
+        else
+            visual.texture = nil
+        end
+    end
+end
+
+function CUIListBoxItem:AddTextField(value, width)
+    local field = CUITextWnd()
+    field:SetWndSize(vector2():set(width,self:GetHeight()))
+    local visual = state(self)
+    field:SetTextColor(visual.text_color or -1)
+    field:SetText(value)
+    field:SetAutoDelete(true)
+    self:AttachChild(field)
+    return field
+end
+
+function CUIListBoxItem:GetTextItem()
+    local visual = state(self)
+    if not visual.text_item then
+        visual.text_item = self:AddTextField("", self:GetWidth())
+    end
+    return visual.text_item
+end
+
+function CUIListBoxItem:SetTextColor(color)
+    local visual = state(self)
+    visual.text_color = color
+    for _,field in ipairs(visual.children) do field:SetTextColor(color) end
+end
+
+function CUIListBox:GetSize() return #state(self).children end
+function CUIListBox:GetSelectedIndex() return list_box_state(self).selected end
+function CUIListBox:GetItemByIndex(index) return state(self).children[index + 1] end
+function CUIListBox:GetSelectedItem() return self:GetItemByIndex(self:GetSelectedIndex()) end
+function CUIListBox:SetSelectedIndex(index)
+    local list = list_box_state(self)
+    list.selected = self:GetItemByIndex(index) and index or -1
+    if list.selected >= 0 then
+        local rows = list_rows(self, list)
+        list.offset = math.min(list.offset, index)
+        list.offset = math.max(list.offset, index - rows + 1)
+    end
+    layout_list_box(self)
+end
+function CUIListBox:ShowSelectedItem(value)
+    list_box_state(self).highlight = value
+    layout_list_box(self)
+end
+function CUIListBox:AddExistingItem(item)
+    item:SetAutoDelete(true)
+    self:AttachChild(item)
+    layout_list_box(self)
+end
+function CUIListBox:RemoveItem(item)
+    local selected = self:GetSelectedItem()
+    self:DetachChild(item)
+    for index, current in ipairs(state(self).children) do
+        if rawequal(current, selected) then self:SetSelectedIndex(index - 1); return end
+    end
+    self:SetSelectedIndex(-1)
+end
+function CUIListBox:RemoveAll()
+    local children = state(self).children
+    for index=#children,1,-1 do self:DetachChild(children[index]) end
+    self:SetSelectedIndex(-1)
+end
+
+function CScriptXmlInit:InitListBox(path, parent)
+    local w = CUIListBox()
+    init_window_xml(w, self, path, 0)
+    local list = list_box_state(w)
+    list.height = math.max(1, xml_number(self, path, 0, "item_height", nil, 20))
+    list.can_select = xml_number(self, path, 0, "can_select", nil, 1) ~= 0
+    if parent then
+        w:SetAutoDelete(true)
+        parent:AttachChild(w)
+    end
+    return w
+end
+
+function valid_saved_game(name)
+    return xray_saved_game_info(name) ~= nil
+end
+
+function CSavedGameWrapper(name)
+    local info = {xray_saved_game_info(name)}
+    assert(info[1], "invalid saved game: "..name)
+    return {
+        level_name=function() return info[1] end,
+        actor_health=function() return info[2] end,
+        game_time=function() return {get=function() return unpack(info,3,9) end} end,
+    }
+end
+
 function CScriptXmlInit:InitStatic(path,parent)
     local widget = build_static(self,path,0)
     if parent then parent:AttachChild(widget) end
@@ -594,6 +761,141 @@ function CScriptXmlInit:InitFrame(path,parent)
     end
     return widget
 end
+local binding_cells = setmetatable({}, {__mode="k"})
+local binding_focus = setmetatable({}, {__mode="v"})
+
+local function refresh_binding_cells()
+    for cell in pairs(binding_cells) do
+        local binding = state(cell).binding
+        local code = xray_binding_edit(1, binding.action, binding.slot)
+        binding.caption:SetText(xray_key_names[code] or "---")
+        state(cell).frame_line = rawequal(binding_focus[1], cell)
+            and {name="ui_listline2", vertical=false, color=-1} or nil
+    end
+end
+
+function COptionsManager()
+    local manager = {}
+    local function operation(group, id)
+        assert(group == "key_binding", "unsupported options group: "..tostring(group))
+        assert(xray_binding_edit(id) == 1, "could not apply key binding preferences")
+        binding_focus[1] = nil
+        refresh_binding_cells()
+    end
+    function manager:SetCurrentValues(group) operation(group, 0) end
+    function manager:SaveBackupValues(group) operation(group, 5) end
+    function manager:UndoGroup(group) operation(group, 6) end
+    function manager:SaveValues(group) operation(group, 3) end
+    function manager:OptionsPostAccept() operation("key_binding", 4) end
+    return manager
+end
+
+function CScriptXmlInit:InitKeyBinding(path, parent)
+    local widget = CUIWindow()
+    init_window_xml(widget, self, path, 0)
+    widget:SetWindowName("xray_key_binding_editor")
+    self:InitFrame(path..":frame", widget)
+    local headers = {}
+    for index=1,3 do
+        headers[index] = self:InitFrameLine(path..":header_"..index, widget)
+    end
+    local scroll_path = path..":scroll_view"
+    local rows = self:InitListBox(scroll_path, widget)
+    local list = list_box_state(rows)
+    list.can_select = false
+    list.height = math.max(1, xml_number(self, scroll_path..":item_key", 0, "height", nil, 18))
+    local catalog = CScriptXmlInit()
+    catalog:ParseFile("ui_keybinding.xml")
+    for group=0,catalog:GetNodesNum("", 0, "group")-1 do
+        local label = self:InitStatic(scroll_path..":item_group", rows)
+        label:SetTextST(catalog:ReadAttribute("group", group, "name"))
+        local count = catalog:GetNodesNum("group", group, "command")
+        assert(catalog:NavigateToNode("group", group))
+        for index=0,count-1 do
+            local row = self:InitStatic(scroll_path..":item_key", rows)
+            row:SetTextST(catalog:ReadAttribute("command", index, "id"))
+            local action = catalog:ReadAttribute("command", index, "exe")
+            for slot=0,1 do
+                local header = headers[slot+2]
+                local cell = CUIFrameLineWnd()
+                cell:SetWndPos(vector2():set(header:GetWndPos().x, 0))
+                cell:SetWndSize(vector2():set(header:GetWidth()-3, row:GetHeight()))
+                cell:SetAutoDelete(true)
+                local text = CUITextWnd()
+                text:SetFont(GetFontLetterica16Russian())
+                text:SetWndSize(vector2():set(cell:GetWidth(), cell:GetHeight()))
+                text:SetAutoDelete(true)
+                cell:AttachChild(text)
+                row:AttachChild(cell)
+                cell:SetWindowName("binding_"..action.."_"..slot)
+                state(cell).binding = {action=action, slot=slot, caption=text}
+                binding_cells[cell] = true
+            end
+        end
+        catalog:_leave_node()
+    end
+    layout_list_box(rows)
+    refresh_binding_cells()
+    if parent then
+        widget:SetAutoDelete(true)
+        parent:AttachChild(widget)
+    end
+    return widget
+end
+
+class "CUITrackBar" (CUIWindow)
+
+local track_drag = setmetatable({}, {__mode="v"})
+
+function CUITrackBar:__init()
+    super()
+    state(self).track = {min=0, max=1, value=0, step=0.01, inverted=false}
+end
+
+local function set_track_value(w, value)
+    local track = state(w).track
+    track.value = math.max(track.min, math.min(track.max, value))
+    local fraction = track.max > track.min and (track.value-track.min)/(track.max-track.min) or 0
+    if track.inverted then fraction = 1-fraction end
+    track.thumb:SetWndPos(vector2():set(fraction*math.max(0,w:GetWidth()-track.thumb:GetWidth()),0))
+end
+
+function CUITrackBar:SetInvert(value)
+    state(self).track.inverted = value
+    set_track_value(self, state(self).track.value)
+end
+function CUITrackBar:SetStep(step) state(self).track.step = math.max(0.000001,step) end
+function CUITrackBar:SetOptFBounds(lo,hi)
+    local track = state(self).track
+    track.min,track.max = lo,math.max(lo,hi)
+    set_track_value(self, track.value)
+end
+CUITrackBar.SetOptIBounds = CUITrackBar.SetOptFBounds
+function CUITrackBar:SetFValue(value) set_track_value(self,value) end
+function CUITrackBar:SetIValue(value) set_track_value(self,math.floor(value)) end
+function CUITrackBar:GetFValue() return state(self).track.value end
+function CUITrackBar:GetIValue() return math.floor(self:GetFValue()) end
+
+function CScriptXmlInit:InitTrackBar(path,parent)
+    local widget = CUITrackBar()
+    init_window_xml(widget,self,path,0)
+    local visual = state(widget)
+    visual.frame_line = {name="ui_inGame2_opt_slider_bar",vertical=false,color=-1}
+    local thumb = CUIStatic()
+    thumb:InitTexture("ui_inGame2_opt_slider_box_e")
+    thumb:SetWndSize(vector2():set(widget:GetHeight(),widget:GetHeight()))
+    thumb:SetStretchTexture(true)
+    thumb:SetAutoDelete(true)
+    widget:AttachChild(thumb)
+    visual.track.thumb = thumb
+    widget:SetStep(xml_number(self,path,0,"step",nil,0.01))
+    if parent then
+        widget:SetAutoDelete(true)
+        if parent:cast_ScrollView() then parent:AddWindow(widget,true) else parent:AttachChild(widget) end
+    end
+    return widget
+end
+
 function CScriptXmlInit:InitTextWnd(path,parent)
     local widget = CUITextWnd()
     init_static_xml(widget,self,path,0)
@@ -740,6 +1042,11 @@ local function show(w,hideIndicators)
     end
 end
 local function hide(w)
+    if find(w,"xray_key_binding_editor") then
+        xray_binding_edit(4)
+        binding_focus[1] = nil
+        refresh_binding_cells()
+    end
     for i=#dialogs,1,-1 do
         if rawequal(dialogs[i],w) then table.remove(dialogs,i) end
     end
@@ -824,6 +1131,46 @@ end
 local function point_in_widget(w, x, y)
     local wx, wy = abs_rect_xy(w)
     return x >= wx and x <= wx + w:GetWidth() and y >= wy and y <= wy + w:GetHeight()
+end
+
+local function control_at(w, x, y, kind)
+    if not w:IsShown() or not w:IsEnabled() then return nil end
+    local visual = state(w)
+    if visual[kind] and point_in_widget(w, x, y) then return w end
+    for i=#visual.children,1,-1 do
+        local hit = control_at(visual.children[i], x, y, kind)
+        if hit then return hit end
+    end
+end
+
+local function update_track_from_pointer(w,x)
+    local track = state(w).track
+    local left = abs_rect_xy(w)
+    local thumb = track.thumb:GetWidth()
+    local fraction = math.max(0,math.min(1,(x-left-thumb/2)/math.max(1,w:GetWidth()-thumb)))
+    if track.inverted then fraction=1-fraction end
+    set_track_value(w,track.min+math.floor(fraction*(track.max-track.min)/track.step+0.5)*track.step)
+end
+
+local function complete_binding(code)
+    local cell = binding_focus[1]
+    if not cell then return false end
+    local binding = state(cell).binding
+    if code == nil or xray_binding_edit(2, binding.action, binding.slot, code) == 1 then
+        binding_focus[1] = nil
+        refresh_binding_cells()
+    end
+    return true
+end
+
+local function list_box_at(w, x, y)
+    if not w:IsShown() or not w:IsEnabled() then return nil end
+    local visual = state(w)
+    if visual.list_box and point_in_widget(w, x, y) then return w end
+    for i=#visual.children,1,-1 do
+        local hit = list_box_at(visual.children[i], x, y)
+        if hit then return hit end
+    end
 end
 
 local button_capture = setmetatable({}, {__mode="v"})
@@ -1410,6 +1757,46 @@ debug.getregistry()["xray.ui.dispatch"] = function(method,paused,...)
         if method == "OnMouse" then
             local x, y, event = ...
             ui_cursor_x, ui_cursor_y = x, y
+            local dragging = track_drag[1]
+            if dragging and (not rawequal(top_window(dragging),w) or not dragging:IsShown()) then
+                track_drag[1],dragging = nil,nil
+            end
+            if dragging and event == ui_events.WINDOW_LBUTTON_UP then
+                track_drag[1] = nil
+                return true
+            elseif dragging and event == ui_events.WINDOW_MOUSE_MOVE then
+                update_track_from_pointer(dragging,x)
+                return true
+            end
+            if event == ui_events.WINDOW_MOUSE_WHEEL_UP or event == ui_events.WINDOW_MOUSE_WHEEL_DOWN
+               or event == ui_events.WINDOW_LBUTTON_DOWN then
+                local track_widget = control_at(w,x,y,"track")
+                if track_widget then
+                    if event == ui_events.WINDOW_LBUTTON_DOWN then
+                        track_drag[1] = track_widget
+                        update_track_from_pointer(track_widget,x)
+                    else
+                        local track = state(track_widget).track
+                        local direction = event == ui_events.WINDOW_MOUSE_WHEEL_UP and -1 or 1
+                        set_track_value(track_widget,track.value + track.step*direction*(track.inverted and -1 or 1))
+                    end
+                    return true
+                end
+            end
+            if event == ui_events.WINDOW_LBUTTON_DOWN or event == ui_events.WINDOW_RBUTTON_DOWN or event == 2 then
+                local cell = control_at(w,x,y,"binding")
+                if binding_focus[1] and rawequal(top_window(binding_focus[1]),w) then
+                    if rawequal(binding_focus[1],cell) or event ~= ui_events.WINDOW_LBUTTON_DOWN then
+                        return complete_binding(337 + event)
+                    end
+                    complete_binding(nil)
+                end
+                if cell and event == ui_events.WINDOW_LBUTTON_DOWN then
+                    binding_focus[1] = cell
+                    refresh_binding_cells()
+                    return true
+                end
+            end
             if event == ui_events.WINDOW_LBUTTON_DOWN then
                 local hit = edit_at(w, x, y)
                 if focused and not rawequal(focused, hit) then
@@ -1459,6 +1846,34 @@ debug.getregistry()["xray.ui.dispatch"] = function(method,paused,...)
                     return true
                 end
             end
+            local list_widget = list_box_at(w,x,y)
+            if list_widget then
+                local list = list_box_state(list_widget)
+                if event == ui_events.WINDOW_MOUSE_WHEEL_UP or event == ui_events.WINDOW_MOUSE_WHEEL_DOWN then
+                    list.offset = list.offset + (event == ui_events.WINDOW_MOUSE_WHEEL_UP and -1 or 1)
+                    layout_list_box(list_widget)
+                    return true
+                elseif list.can_select and (event == ui_events.WINDOW_LBUTTON_DOWN or event == ui_events.WINDOW_LBUTTON_DB_CLICK) then
+                    local _, top = abs_rect_xy(list_widget)
+                    local row = math.floor((y - top) / list.height)
+                    if row < list_rows(list_widget, list) then
+                        local previous = list_widget:GetSelectedItem()
+                        list_widget:SetSelectedIndex(list.offset + row)
+                        local item = list_widget:GetSelectedItem()
+                        local now = device():time_continual()
+                        -- CUIWindow uses a 250 ms double-click interval. Keep consecutive
+                        -- clicks on different save rows from activating either one.
+                        local double_click = event == ui_events.WINDOW_LBUTTON_DB_CLICK or
+                            (list.last_click and rawequal(previous,item) and now - list.last_click < 250)
+                        list.last_click = item and not double_click and now or nil
+                        button_message(list_widget, ui_events.LIST_ITEM_CLICKED)
+                        if double_click and item then
+                            button_message(list_widget, ui_events.WINDOW_LBUTTON_DB_CLICK)
+                        end
+                    end
+                    return true
+                end
+            end
             local found = {}
             buttons_at(w, x, y, found)
             local hit, captured = found[1], button_capture[1]
@@ -1484,6 +1899,14 @@ debug.getregistry()["xray.ui.dispatch"] = function(method,paused,...)
                 if clicked then button_message(captured, ui_events.BUTTON_CLICKED) end
                 return true
             end
+        elseif method == "OnKeyboard" and binding_focus[1] and rawequal(top_window(binding_focus[1]),w) then
+            local key, event = ...
+            if event == ui_events.WINDOW_KEY_PRESSED then
+                if key == DIK_keys.DIK_ESCAPE then return complete_binding(nil) end
+                if key == DIK_keys.DIK_DELETE or key == DIK_keys.DIK_BACK then return complete_binding(0) end
+                return complete_binding(key)
+            end
+            return true
         elseif focused and method == "OnKeyboard" then
             return edit_key(focused, ...)
         elseif focused and method == "OnText" then
@@ -1529,7 +1952,7 @@ debug.getregistry()["xray.ui.close_owned"] = function(owner)
     end
 end
 
-local function collect(widget, originX, originY, emitTexture, emitText)
+local function collect(widget, originX, originY, emitTexture, emitText, emitFrameLine)
     if not widget:IsShown() then return end
     local visual = state(widget)
     local position = widget:GetWndPos()
@@ -1552,8 +1975,12 @@ local function collect(widget, originX, originY, emitTexture, emitText)
         emitTexture(texture.name,x+texture.x,y+texture.y,w,h,
             source[1],source[2],source[3],source[4],texture.color,texture.stretch)
     end
+    local frame = visual.frame_line
+    if frame then
+        emitFrameLine(frame.name, x, y, w, h, frame.color, frame.vertical)
+    end
     for _,child in ipairs(visual.children) do
-        collect(child,x,y,emitTexture,emitText)
+        collect(child,x,y,emitTexture,emitText,emitFrameLine)
     end
     local combo=visual.combo
     if combo and combo.open then
@@ -1569,12 +1996,13 @@ local function collect(widget, originX, originY, emitTexture, emitText)
     end
     local caption = visual.text
     if caption and caption.value and caption.value ~= "" then
-        emitText(caption.value,caption.font,x,y,w,h,caption.color,caption.align)
+        local value = visual.complex_mode and caption.value:gsub("\\n","\n") or caption.value
+        emitText(value,caption.font,x,y,w,h,caption.color,caption.align)
     end
 end
 
-debug.getregistry()["xray.ui.collect"] = function(emitTexture, emitText)
+debug.getregistry()["xray.ui.collect"] = function(emitTexture, emitText, emitFrameLine)
     for _,dialog in ipairs(dialogs) do
-        collect(dialog,0,0,emitTexture,emitText)
+        collect(dialog,0,0,emitTexture,emitText,emitFrameLine)
     end
 end

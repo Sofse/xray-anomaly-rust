@@ -11,6 +11,12 @@ pub enum UiDraw {
         color: [f32; 4],
         stretch: bool,
     },
+    FrameLine {
+        name: String,
+        rect: [f32; 4],
+        color: [f32; 4],
+        vertical: bool,
+    },
     Text {
         text: String,
         font: String,
@@ -112,6 +118,33 @@ unsafe extern "C" fn xray_rust_ui_texture(
             color: rgba(color),
             stretch: stretch != 0,
         });
+    }));
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn xray_rust_ui_frame_line(
+    host: *mut c_void,
+    name: *const c_char,
+    rect: *const [f32; 4],
+    color: u32,
+    vertical: c_int,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let (Some(host), Some(name), Some(rect)) = (
+            host_from_userdata(host),
+            unsafe { c_string(name) },
+            unsafe { rect.as_ref() },
+        ) else {
+            return;
+        };
+        if rect.iter().all(|value| value.is_finite()) && rect[2] > 0.0 && rect[3] > 0.0 {
+            host.ui_draws.push(UiDraw::FrameLine {
+                name: name.to_owned(),
+                rect: *rect,
+                color: rgba(color),
+                vertical: vertical != 0,
+            });
+        }
     }));
 }
 

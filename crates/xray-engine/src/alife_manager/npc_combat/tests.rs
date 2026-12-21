@@ -97,8 +97,13 @@ fn mutant_memory_prioritizes_home_then_relation_and_expires_at_twenty_seconds() 
     brain.receive(contact(4, 0., 1., false));
     let choose = |now, home, kind| {
         monster::select_enemy(&brain, [0.; 3], now, home, |id| {
-            Some(match id { 2 => 2, 3 => kind, _ => 1 })
-        }).map(|c| c.id)
+            Some(match id {
+                2 => 2,
+                3 => kind,
+                _ => 1,
+            })
+        })
+        .map(|c| c.id)
     };
     // A worst enemy at 8 m outweighs an ordinary enemy at 4 m.
     assert_eq!(choose(2., None, 3), Some(3));
@@ -464,6 +469,13 @@ fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
     manager
         .instantiate_new_game_actor_from_archive(*b"S_ACTOR ", -1)
         .unwrap();
+    let srv = manager.server_actor_mut().unwrap();
+    srv.apply_character_creation(None, Some(18), None);
+    srv.rank = 0;
+    srv.reputation = 0;
+    let source = srv.to_scop_entity().unwrap();
+    let host = source.spawn.id;
+    manager.entities.get_mut(&host).unwrap().source_scop = Some(source);
     manager.finalize_new_game_registration();
     manager.set_spatial_level(&mode.level_dir, true);
     manager.actor_stats.community_index = 18;
@@ -761,8 +773,13 @@ fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
     {
         let mut scene = mgr.clone();
         let mut catalog = catalog;
-        let Some(ScopAlifePayload::Stalker(state)) =
-            scene.entities[&npc].source_scop.as_ref().map(|s| &s.payload) else { unreachable!() };
+        let Some(ScopAlifePayload::Stalker(state)) = scene.entities[&npc]
+            .source_scop
+            .as_ref()
+            .map(|s| &s.payload)
+        else {
+            unreachable!()
+        };
         let key = state.human.trader.specific_character.clone();
         catalog.panic_thresholds.insert(key, 1.);
         scene.character_catalog = Some(std::sync::Arc::new(catalog));
@@ -774,16 +791,27 @@ fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
             let mut orders = Vec::new();
             scene.step_npc_combat(
                 &CombatFrame {
-                    now: start + elapsed, dt: 1. / 60., vfs: Some(&vfs),
-                    settings: &settings, inventory: &rt.inventory, graph: Some(graph),
-                    cross: world.level_gct.as_ref(), bvh: &bvh,
-                    materials: world.gamemtl.as_ref(), relations: &relations,
+                    now: start + elapsed,
+                    dt: 1. / 60.,
+                    vfs: Some(&vfs),
+                    settings: &settings,
+                    inventory: &rt.inventory,
+                    graph: Some(graph),
+                    cross: world.level_gct.as_ref(),
+                    bvh: &bvh,
+                    materials: world.gamemtl.as_ref(),
+                    relations: &relations,
                 },
-                &mut cover_workspace, &mut orders,
+                &mut cover_workspace,
+                &mut orders,
             );
             let (action, contact) = scene.npc_combat_state(npc).unwrap();
             assert_eq!(contact.unwrap().id, actor);
-            assert_eq!(action == NpcCombatAction::Retreat, retreat, "{elapsed} {action:?}");
+            assert_eq!(
+                action == NpcCombatAction::Retreat,
+                retreat,
+                "{elapsed} {action:?}"
+            );
             if retreat {
                 assert!(orders.is_empty());
             }
@@ -826,6 +854,131 @@ fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
     interrupted.set_script_destination(npc, graph, goal, 1.1);
     interrupted.step_online_squads(0.1, graph);
     assert_eq!(interrupted.entities[&npc].position, before);
+    // Save after losing sight, while a Lua movement order is suspended.
+    // The new engine clock has a different origin and the actor is behind us.
+    let save = interrupted.export_to_scop(None);
+    let canonical = AlifeManager::from_scop_bytes(&save.to_anomaly_scop_bytes().unwrap()).unwrap();
+    assert_eq!(canonical.actor_stats.community_index, 18);
+    assert!(canonical.combat.pending_contact(npc));
+    // No extension, bad length and duplicate chunks must remain inert.
+    let mut legacy = save.clone();
+    let tag = u32::from_le_bytes(*b"MEM1");
+    let index = legacy
+        .extra_chunks
+        .iter()
+        .position(|(id, _)| *id == tag)
+        .unwrap();
+    let (_, mut record) = legacy.extra_chunks.remove(index);
+    assert!(!AlifeManager::from_scop(&legacy).combat.pending_contact(npc));
+    legacy.extra_chunks.push((tag, record.clone()));
+    legacy.extra_chunks.push((tag, record.clone()));
+    assert!(!AlifeManager::from_scop(&legacy).combat.pending_contact(npc));
+    legacy.extra_chunks.pop();
+    legacy.extra_chunks.last_mut().unwrap().1.pop();
+    assert!(!AlifeManager::from_scop(&legacy).combat.pending_contact(npc));
+    let bytes = save.to_bytes().unwrap();
+    let mut resumed = AlifeManager::from_scop_bytes(&bytes).unwrap();
+    assert_eq!(
+        (
+            resumed.actor_stats.community_index,
+            resumed.actor_stats.rank,
+            resumed.actor_stats.reputation
+        ),
+        (18, 0, 0)
+    );
+    assert!(resumed.combat.pending_contact(npc));
+    assert!(resumed.npc_combat_state(npc).is_none());
+    let saved_again = resumed.export_to_scop(None);
+    assert_eq!(
+        saved_again
+            .extra_chunks
+            .iter()
+            .filter(|(tag, _)| tag.to_le_bytes() == *b"MEM1")
+            .count(),
+        1
+    );
+    resumed.restore_game_graph(&vfs);
+    let mut server = crate::actor::ServerActor::from_scop_entity(
+        resumed.host_actor().unwrap().source_scop.as_ref().unwrap(),
+        *b"S_ACTOR ",
+        -1,
+    )
+    .unwrap();
+    server.on_before_register().unwrap();
+    server.on_register().unwrap();
+    resumed.register_entity_if_missing_server_actor(server);
+    resumed.build_items(&settings, &rt.scripts).unwrap();
+    assert_eq!(resumed.server_items[&gun].parent_id, npc);
+    assert_eq!(resumed.server_items[&gun].ammo_elapsed, 7);
+    resumed.set_spatial_level(&mode.level_dir, true);
+    assert!(resumed.server_items[&gun].online);
+    assert!(resumed.entities[&actor].online && resumed.entities[&npc].online);
+    assert!(resumed.entity_on_active_level(&resumed.entities[&npc]));
+    let reset_frame = CombatFrame { now: 0.05, ..frame };
+    let mut wrong_graph = resumed.clone();
+    record[0] ^= 1;
+    wrong_graph.extra_chunks.push((tag, record));
+    wrong_graph.restore_combat_memory();
+    wrong_graph.step_npc_combat(&reset_frame, &mut cover_workspace, &mut orders);
+    assert!(!wrong_graph.combat.pending_contact(npc));
+    assert!(wrong_graph.npc_combat_state(npc).unwrap().1.is_none());
+    let mut other_level = resumed.clone();
+    other_level.set_spatial_level("l02_garbage", true);
+    assert!(!other_level.combat.pending_contact(npc));
+    let mut replacement = resumed.clone();
+    replacement.insert_entity(resumed.entities[&actor].clone());
+    assert!(!replacement.combat.pending_contact(npc));
+    let mut neutral = resumed.clone();
+    neutral.graph_and_quests = loop_manager.graph_and_quests.clone();
+    neutral.step_npc_combat(&reset_frame, &mut cover_workspace, &mut orders);
+    assert!(matches!(
+        neutral.npc_combat_state(npc),
+        Some((NpcCombatAction::Idle, None))
+    ));
+    assert!(orders.is_empty());
+    let saved_position = resumed.entities[&npc].position;
+    resumed.step_online_squads(0.1, graph);
+    assert_eq!(saved_position, resumed.entities[&npc].position);
+    resumed.step_npc_combat(&reset_frame, &mut cover_workspace, &mut orders);
+    assert!(!resumed.combat.pending_contact(npc));
+    let (action, contact) = resumed.npc_combat_state(npc).unwrap();
+    assert_eq!(action, NpcCombatAction::Search, "{contact:?}");
+    let contact = contact.unwrap();
+    assert_eq!(contact.position, known.position);
+    assert_ne!(contact.position, resumed.entities[&actor].position);
+    assert!(!contact.visible && orders.is_empty());
+    assert!(
+        ((reset_frame.now - contact.observed_at) - (frame.now - known.observed_at)).abs() < 0.001
+    );
+    resumed.step_npc_combat(
+        &CombatFrame {
+            now: reset_frame.now + MEMORY_SECONDS,
+            ..frame
+        },
+        &mut cover_workspace,
+        &mut orders,
+    );
+    assert!(matches!(
+        resumed.npc_combat_state(npc),
+        Some((NpcCombatAction::Idle, None))
+    ));
+    assert!(
+        resumed
+            .export_to_scop(None)
+            .extra_chunks
+            .iter()
+            .all(|(tag, _)| tag.to_le_bytes() != *b"MEM1")
+    );
+    for _ in 0..30 {
+        resumed.step_online_squads(0.1, graph);
+    }
+    assert_eq!(
+        resumed.entities[&npc].position,
+        graph.vertex_position(goal).unwrap()
+    );
+    eprintln!(
+        "Cordon SCOP: search resumed from the saved observation, then expired into the Lua route."
+    );
     interrupted.entities.get_mut(&actor).unwrap().health = 0.;
     interrupted.step_npc_combat(&frame, &mut cover_workspace, &mut orders);
     for _ in 0..20 {
@@ -859,7 +1012,7 @@ fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
     let mut group = mgr.entities[&npc].source_scop.clone().unwrap();
     let mut alife = group.payload.alife_object().clone();
     alife.story_id = INVALID_STORY_ID;
-    alife.flags |= alife_object_flags::SWITCH_ONLINE;
+    alife.flags |= alife_object_flags::SWITCH_ONLINE | alife_object_flags::SWITCH_OFFLINE;
     group.payload =
         ScopAlifePayload::OnlineOfflineGroup(xray_formats::spawns::AlifeOnlineOfflineGroupState {
             alife,
@@ -953,6 +1106,35 @@ fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
         mgr.entities[&npc].position, before,
         "the capsule must follow the graph"
     );
+    // An offline switch can happen between the level update and a save.
+    // The squad keeps its members, not the online controller or its attacker.
+    let mut switched = mgr.clone();
+    switched.squad_sim.configure(Some("150"), Some("0.1"));
+    switched.entities.get_mut(&actor).unwrap().position[0] += 500.;
+    switched.step(0.1);
+    assert!(!switched.entities[&group].online);
+    assert!(switched.scheduled_objects.contains(&group));
+    for id in [npc, ally] {
+        assert!(!switched.entities[&id].online);
+        assert!(switched.npc_combat_state(id).is_none());
+        assert!(!switched.combat.hits.contains_key(&id));
+        assert!(!switched.scheduled_objects.contains(&id));
+    }
+    let bytes = switched.export_to_scop(None).to_bytes().unwrap();
+    let mut switched = AlifeManager::from_scop_bytes(&bytes).unwrap();
+    assert!(!switched.combat.pending_contact(npc));
+    assert!(!switched.combat.pending_contact(ally));
+    assert_eq!(switched.squad_member_ids(npc), &[npc, ally]);
+    switched.restore_game_graph(&vfs);
+    switched.set_spatial_level(&mode.level_dir, true);
+    let at = switched.entities[&group].position;
+    switched.entities.get_mut(&actor).unwrap().position = at;
+    switched.step(0.1);
+    for id in [group, npc, ally] {
+        assert!(switched.entities[&id].online);
+        assert!(!switched.scheduled_objects.contains(&id));
+    }
+    assert_eq!(switched.squad_member_ids(npc), &[npc, ally]);
     let saved = mgr.entities[&npc].to_scop_entity().unwrap();
     assert_eq!(saved.level_vertex_id(), mgr.entities[&npc].level_vertex_id);
 
@@ -1081,7 +1263,10 @@ fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
             );
         }
         assert_eq!(mgr.combat.brains.len(), count);
-        assert!(!mgr.combat.stalker_decisions.is_empty(), "expected an EFD decision");
+        assert!(
+            !mgr.combat.stalker_decisions.is_empty(),
+            "expected an EFD decision"
+        );
         eprintln!(
             "Cordon fixture: 90 updates with {count} unarmed controllers in {:?} (CPU {:?})",
             started.elapsed(),

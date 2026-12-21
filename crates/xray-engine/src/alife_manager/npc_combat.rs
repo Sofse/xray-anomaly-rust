@@ -77,6 +77,7 @@ struct CoverSearch {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct CombatState {
+    memory: memory::Memory,
     brains: BTreeMap<u16, Brain>,
     relation_revision: u64,
     weapon_effectiveness: Option<Option<std::sync::Arc<weapon_effectiveness::WeaponEffectiveness>>>,
@@ -110,6 +111,7 @@ impl CombatState {
             .is_some_and(|brain| brain.controller.is_some())
     }
     pub(super) fn remove(&mut self, id: u16) {
+        self.memory.remove(id);
         self.sounds.retain(|(source, _), _| *source != id);
         self.hits
             .retain(|victim, contact| *victim != id && contact.id != id);
@@ -127,7 +129,9 @@ impl CombatState {
 
 impl Brain {
     fn contacts(&self, now: f32, lifetime: f32) -> impl Iterator<Item = NpcContact> + '_ {
-        self.tracks.values().filter_map(|track| track.observation)
+        self.tracks
+            .values()
+            .filter_map(|track| track.observation)
             .filter(move |c| now - c.observed_at <= lifetime)
     }
 
@@ -471,15 +475,13 @@ impl Track {
 }
 
 fn select_target(brain: &Brain, from: [f32; 3], now: f32) -> Option<NpcContact> {
-    brain
-        .contacts(now, MEMORY_SECONDS)
-        .min_by(|a, b| {
-            let score = |c: &NpcContact| {
-                let d = length(delta(from, c.position));
-                d * d / 100. - if c.visible { 1000. } else { 0. }
-            };
-            score(a).total_cmp(&score(b))
-        })
+    brain.contacts(now, MEMORY_SECONDS).min_by(|a, b| {
+        let score = |c: &NpcContact| {
+            let d = length(delta(from, c.position));
+            d * d / 100. - if c.visible { 1000. } else { 0. }
+        };
+        score(a).total_cmp(&score(b))
+    })
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -666,11 +668,15 @@ impl AlifeManager {
         state
             .sounds
             .retain(|_, sound| frame.now - sound.time <= THINK_PERIOD * 2.);
-        state.stalker_decisions.retain(|_, (time, _)| !relations_changed && frame.now - *time < 2.);
+        state
+            .stalker_decisions
+            .retain(|_, (time, _)| !relations_changed && frame.now - *time < 2.);
         state.dog_alerts.retain(|_, end| frame.now < *end);
         state.hits.retain(|id, hit| {
-            let mutant = self.entity(*id).is_some_and(|e| e.role == EntityRole::Mutant);
-            frame.now - hit.observed_at <= if mutant { 50. } else { MEMORY_SECONDS }
+            let mutant = self
+                .entity(*id)
+                .is_some_and(|e| e.role == EntityRole::Mutant);
+            frame.now - hit.observed_at <= memory::lifetime(mutant, true)
                 && self.entity(hit.id).is_some_and(|e| e.health > 0.)
         });
         if let Some(vfs) = frame.vfs {
@@ -678,10 +684,6 @@ impl AlifeManager {
                 weapon_effectiveness::WeaponEffectiveness::load(vfs).map(std::sync::Arc::new)
             });
         }
-        let effectiveness = state
-            .weapon_effectiveness
-            .as_ref()
-            .and_then(|model| model.as_deref());
         let mut monsters = BTreeMap::new();
         if let Some(vfs) = frame.vfs {
             for entity in self.entities.values().filter(|e| {
@@ -730,6 +732,7 @@ impl AlifeManager {
             }
         });
         if ids.is_empty() {
+            state.attach_memory(frame, self);
             self.combat = state;
             return;
         }
@@ -738,7 +741,6 @@ impl AlifeManager {
                 weapon_effectiveness::Victory::load(vfs).map(std::sync::Arc::new)
             });
         }
-        let victory = state.victory.as_ref().and_then(|v| v.as_deref());
         // Offset new controllers by network ID to distribute initial perception work.
         for &id in &ids {
             state.brains.entry(id).or_insert_with(|| Brain {
@@ -748,6 +750,12 @@ impl AlifeManager {
                 ..Brain::default()
             });
         }
+        state.attach_memory(frame, self);
+        let effectiveness = state
+            .weapon_effectiveness
+            .as_ref()
+            .and_then(|model| model.as_deref());
+        let victory = state.victory.as_ref().and_then(|v| v.as_deref());
         let thinking = relations_changed || ids.iter().any(|id| state.brains[id].due(frame.now));
         let present = |e: &LiveAlifeEntity| {
             e.online
@@ -831,10 +839,12 @@ impl AlifeManager {
                     .hits
                     .get(&id)
                     .filter(|hit| candidates.contains_key(&hit.id))
-                    .filter(|hit| profile.is_none_or(|p| {
-                        p.feels_hit(own.position, hit, frame.now)
-                            && own.hostile_to(&candidates[&hit.id], frame.relations)
-                    }));
+                    .filter(|hit| {
+                        profile.is_none_or(|p| {
+                            p.feels_hit(own.position, hit, frame.now)
+                                && own.hostile_to(&candidates[&hit.id], frame.relations)
+                        })
+                    });
                 self.update_npc_contacts(
                     brain,
                     own,
@@ -859,17 +869,28 @@ impl AlifeManager {
                 }
                 brain.target = if profile.is_some() {
                     let home = self.local_jobs.get(&id).and_then(|job| {
-                        let center = frame.graph?.vertex_position(self.entity(job.smart)?.level_vertex_id)?;
+                        let center = frame
+                            .graph?
+                            .vertex_position(self.entity(job.smart)?.level_vertex_id)?;
                         Some((center, job.home?.radii))
                     });
                     let territory = home.map(|(center, radii)| (center, radii[2]));
                     monster::select_enemy(brain, own.position, frame.now, territory, |other| {
-                        frame.relations.species_relation_type(own.species, candidates.get(&other)?.species)
-                    }).filter(|target| {
-                        own.species != "dog" || panic::dog_defends(
-                            &mut state.dog_alerts, own.squad.unwrap_or(id), own.position,
-                            target.position, home, hit.is_some(), frame.now,
-                        )
+                        frame
+                            .relations
+                            .species_relation_type(own.species, candidates.get(&other)?.species)
+                    })
+                    .filter(|target| {
+                        own.species != "dog"
+                            || panic::dog_defends(
+                                &mut state.dog_alerts,
+                                own.squad.unwrap_or(id),
+                                own.position,
+                                target.position,
+                                home,
+                                hit.is_some(),
+                                frame.now,
+                            )
                     })
                 } else {
                     select_target(brain, own.position, frame.now)
@@ -877,21 +898,38 @@ impl AlifeManager {
                 let under_fire = hit.is_some_and(|hit| frame.now - hit.observed_at < 1.);
                 if let Some(profile) = profile {
                     // Perception continues while the jump owns movement.
-                    if !brain.monster.as_ref().is_some_and(monster::MonsterState::jumping) {
+                    if !brain
+                        .monster
+                        .as_ref()
+                        .is_some_and(monster::MonsterState::jumping)
+                    {
                         if let Some(target) = brain.target
-                            && self.monster_panics(own, brain, frame, profile.panic_threshold,
-                                state.hits.contains_key(&id), effectiveness.zip(victory))
+                            && self.monster_panics(
+                                own,
+                                brain,
+                                frame,
+                                profile.panic_threshold,
+                                state.hits.contains_key(&id),
+                                effectiveness.zip(victory),
+                            )
                         {
                             self.panic_run(id, brain, target, frame, workspace);
                         } else {
-                            self.plan_monster_action(id, brain, profile, frame, workspace, own.leader);
+                            self.plan_monster_action(
+                                id, brain, profile, frame, workspace, own.leader,
+                            );
                         }
                     }
                 } else {
-                    let panic = brain.target.is_some() && self.stalker_panics(
-                        own, brain, frame, effectiveness.zip(victory), &mut state.stalker_decisions,
-                        &candidates,
-                    );
+                    let panic = brain.target.is_some()
+                        && self.stalker_panics(
+                            own,
+                            brain,
+                            frame,
+                            effectiveness.zip(victory),
+                            &mut state.stalker_decisions,
+                            &candidates,
+                        );
                     self.plan_npc_action(
                         brain,
                         panic,
@@ -906,7 +944,10 @@ impl AlifeManager {
                 }
             }
             if let Some(profile) = profile
-                && brain.monster.as_ref().is_some_and(monster::MonsterState::jumping)
+                && brain
+                    .monster
+                    .as_ref()
+                    .is_some_and(monster::MonsterState::jumping)
             {
                 if self.step_jump(id, brain, profile, frame, orders) {
                     continue;
@@ -1115,7 +1156,9 @@ impl AlifeManager {
             track.observe(other.id, other.position, frame.now, vision, sight);
             if let Some(s) = sound
                 && track.observation.is_none_or(|c| c.observed_at < s.time)
-                && (track.observation.is_some_and(|c| frame.now - c.observed_at <= monster::MEMORY)
+                && (track
+                    .observation
+                    .is_some_and(|c| frame.now - c.observed_at <= monster::MEMORY)
                     || profile.is_none_or(|p| p.feels_sound(own.position, s.position)))
             {
                 track.observation = Some(NpcContact {
@@ -1126,7 +1169,7 @@ impl AlifeManager {
                 });
             }
         }
-        let lifetime = if profile.is_some() { monster::MEMORY } else { MEMORY_SECONDS };
+        let lifetime = memory::lifetime(profile.is_some(), false);
         brain.tracks.retain(|id, track| {
             candidates.get(id).is_some_and(|target| {
                 (own.hostile_to(target, frame.relations) || hit.is_some_and(|h| h.id == *id))
@@ -1139,6 +1182,7 @@ impl AlifeManager {
     }
 }
 
+mod memory;
 mod monster;
 mod panic;
 mod tactics;

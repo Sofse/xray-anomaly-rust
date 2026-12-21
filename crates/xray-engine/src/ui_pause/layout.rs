@@ -239,6 +239,65 @@ impl MenuArt<'_> {
         self.draw_texture(name, rect, source, tint, true)
     }
 
+    pub(crate) fn draw_frame_line(
+        &mut self,
+        name: &str,
+        rect: Rect,
+        tint: [f32; 4],
+        vertical: bool,
+    ) -> bool {
+        let Some(atlas) = self.atlas else {
+            return false;
+        };
+        let names = [
+            format!("{name}_b"),
+            format!("{name}_back"),
+            format!("{name}_e"),
+        ];
+        let [Some(first), Some(middle), Some(last)] = names.each_ref().map(|name| atlas.get(name))
+        else {
+            return false;
+        };
+        let axis = usize::from(vertical);
+        let extent =
+            |region: &xray_formats::xml_ui::UiTextureRegion| [region.width, region.height][axis];
+        let length = rect[axis + 2];
+        let cap_total = extent(first) + extent(last);
+        if cap_total <= 0.0 || extent(middle) <= 0.0 {
+            return false;
+        }
+        let cap_scale = (length / cap_total).min(1.0);
+        let first_length = extent(first) * cap_scale;
+        let last_length = extent(last) * cap_scale;
+        let mut draw_part = |index: usize,
+                             region: &xray_formats::xml_ui::UiTextureRegion,
+                             offset,
+                             part,
+                             clip: bool| {
+            if part <= 0.0 {
+                return false;
+            }
+            let mut destination = rect;
+            destination[axis] += offset;
+            destination[axis + 2] = part;
+            let mut source = [region.x, region.y, region.width, region.height];
+            if clip {
+                source[axis + 2] = part;
+            }
+            self.draw(&names[index], destination, Some(source), tint)
+        };
+        let mut submitted = draw_part(0, first, 0.0, first_length, false);
+        let tile = extent(middle);
+        let end = length - last_length;
+        let tiles = ((end - first_length) / tile).ceil().max(0.0) as usize;
+        for index in 0..tiles.min(4096) {
+            let offset = first_length + index as f32 * tile;
+            let part = tile.min(end - offset);
+            submitted |= draw_part(1, middle, offset, part, part < tile);
+        }
+        submitted | draw_part(2, last, end, last_length, false)
+    }
+
     pub(crate) fn draw_texture(
         &mut self,
         name: &str,
@@ -576,20 +635,24 @@ pub(crate) fn draw_text_in(
     align: FontAlignment,
     color: [f32; 4],
 ) {
-    let size = font.atlas.line_height.min(h);
+    let lines = text.lines().count().max(1) as f32;
+    let size = font.atlas.line_height.min(h / lines);
     let x = match align {
         FontAlignment::Left => x,
         FontAlignment::Center => x + w * 0.5,
         FontAlignment::Right => x + w,
     };
-    font.draw_aligned(
-        renderer,
-        text,
-        [x, y + (h - size) * 0.5],
-        size,
-        align,
-        color,
-    );
+    let top = y + (h - size * lines) * 0.5;
+    for (index, line) in text.lines().enumerate() {
+        font.draw_aligned(
+            renderer,
+            line,
+            [x, top + size * index as f32],
+            size,
+            align,
+            color,
+        );
+    }
 }
 
 #[cfg(test)]

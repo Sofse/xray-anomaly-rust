@@ -12,6 +12,13 @@ pub enum EngineCommand {
     VisibilityScale(f32),
     WeaponDegradation(f32),
     MusicVolume(f32),
+    FieldOfView(f32),
+    HudFieldOfView(f32),
+    Vsync(bool),
+    FrameLimit(u32),
+    ScreenMode(bool),
+    Resolution([u32; 2]),
+    SaveSettings,
     /// Activate, deactivate, or toggle the original main menu.
     MainMenu(Option<bool>),
     /// Start a new/loaded single-player or ALife session from the original menu console command.
@@ -85,6 +92,29 @@ impl HostState {
         };
         let number = value.parse::<f32>().ok().filter(|x| x.is_finite());
         let action = match name.as_str() {
+            "fov" => number
+                .filter(|value| (5.0..=180.0).contains(value))
+                .map(EngineCommand::FieldOfView),
+            "hud_fov" => number
+                .filter(|value| (0.1..=1.0).contains(value))
+                .map(EngineCommand::HudFieldOfView),
+            "rs_v_sync" => flag.map(EngineCommand::Vsync),
+            "r__framelimit" => value
+                .parse::<u32>()
+                .ok()
+                .filter(|value| *value <= 500)
+                .map(EngineCommand::FrameLimit),
+            "rs_screenmode" => match value {
+                "windowed" => Some(EngineCommand::ScreenMode(false)),
+                "fullscreen" | "borderless" => Some(EngineCommand::ScreenMode(true)),
+                _ => None,
+            },
+            "vid_mode" => value.split_once('x').and_then(|(width, height)| {
+                let (width, height) = (width.parse().ok()?, height.parse().ok()?);
+                ((640..=16384).contains(&width) && (480..=16384).contains(&height))
+                    .then_some(EngineCommand::Resolution([width, height]))
+            }),
+            "cfg_save" if value.is_empty() => Some(EngineCommand::SaveSettings),
             "quit" if value.is_empty() => Some(EngineCommand::Quit),
             "disconnect" if value.is_empty() => Some(EngineCommand::Disconnect),
             "start" if !value.is_empty() => {
@@ -153,6 +183,29 @@ impl HostState {
         let Some(action) = action else {
             return self.reject_command(command, CommandOutcome::Invalid);
         };
+        if !value.is_empty()
+            && matches!(
+                action,
+                EngineCommand::Sun(_)
+                    | EngineCommand::VolumetricShafts(_)
+                    | EngineCommand::TextureLod(_)
+                    | EngineCommand::GeometryLod(_)
+                    | EngineCommand::GrassDensity(_)
+                    | EngineCommand::GrassRadius(_)
+                    | EngineCommand::VisibilityScale(_)
+                    | EngineCommand::WeaponDegradation(_)
+                    | EngineCommand::MusicVolume(_)
+                    | EngineCommand::FieldOfView(_)
+                    | EngineCommand::HudFieldOfView(_)
+                    | EngineCommand::Vsync(_)
+                    | EngineCommand::FrameLimit(_)
+                    | EngineCommand::ScreenMode(_)
+                    | EngineCommand::Resolution(_)
+            )
+            && let Ok(value) = std::ffi::CString::new(value)
+        {
+            self.console_values.insert(name, value);
+        }
         self.engine_commands.push(action);
         self.console_commands.push(command.into());
         CommandOutcome::Handled

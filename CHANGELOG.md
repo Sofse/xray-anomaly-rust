@@ -4,6 +4,14 @@
 
 ### Added
 
+- NPC combat memory persistence (`npc_combat/memory.rs`) with SCOP-tagged records and mutant hit lifetime aligned to stock constants (**integrated**, unit/integration tests; not live Anomaly replay).
+- Lua pause/load flow: save file enumeration via Rust VFS (`save_files.rs` + `lua_compat.cpp`), expanded `ui.lua` load dialog (**integrated**, `engine_lifecycle` / bootstrap probes; visible-window validation in [`RELEASE_PLAYABLE_VALIDATION.md`](docs/RELEASE_PLAYABLE_VALIDATION.md)).
+- Stock keybinding profile routing: `Action::ALL`, X-Ray DIK mapping, optional `QuickSave` (**integrated**; fallback to default keys when profile slots are empty — fixes Escape → pause/inventory stack in tests).
+- Level attachment keeps pending combat contacts when first entering a level; item online state refreshed before tactical ticks (`spatial.rs`, `alife_manager.rs`).
+- Boar attack motion profile source (`npc_combat/boar.rs`) landed for upcoming brain wiring (**not yet hooked** to `Brain`; generic `monster` path remains active).
+
+### Added (parity recovery — daa36af)
+
 - Documented recovery of the three sandbox parity workstreams (`parity/*`) into the GitHub tree without merging legacy commit `ac27fc6`. Confirmed `npc_combat`, squads and `relations.rs` supersede the minimal prototypes. Added `set_entity_level_origin` for level pinning in tests and a unit test locking the CALife switch-distance formula.
 
 ### Fixed

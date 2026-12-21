@@ -2,6 +2,10 @@
 
 État du 19 décembre 2026. **Portage en cours. Aucune section n'est certifiée entièrement fonctionnelle.** Les tests de session chargent les archives installées via le VFS. Leurs écritures passent par un répertoire temporaire. La sauvegarde préalable des sources se trouve dans `backups/armes_20261218_220635`. Le moteur audio a sa propre sauvegarde dans `backups/armes_audio_20261219_020729`. Deux sauvegardes supplémentaires précèdent les travaux sur les effets et les objets lancés, `backups/armes_particules_20261219_022605` et `backups/armes_boulons_20261219_030925`. Les travaux sur la dynamo et son alimentation ont été précédés par `backups/armes_utilitaires_20261219_031800`. Les sources avant intégration des affûts sont dans `backups/armes_affuts_20261219_032206`.
 
+## Suivi du jalon Release
+
+L'essai Release en fenêtre visible couvre désormais le lancement à la souris depuis le menu original jusqu'au Cordon, l'écriture F5 et la fermeture du processus. Le parcours du Fort s'appuie sur le test de reprise en deux processus avec les ressources stock, réexécuté pour ce jalon. Le déplacement et le tir au PM observés précédemment gardent leur portée initiale. La campagne des 532 armes conserve ses résultats historiques. [Validation Release](RELEASE_PLAYABLE_VALIDATION.md)
+
 ## Campagne finale des 532 armes — résultat de reprise
 
 La dernière exécution retrouvée est `crates/target/armes-matrix7.log` (19 décembre, 03:30). Elle utilise les archives originales Anomaly par VFS. **532 armes examinées, 532 testées, 532 réussites, 0 échec final.** La campagne a contrôlé 4 245 couples arme–munition, 213 charges secondaires, 395 montages natifs et 281 optiques installées par changement de section. Les assertions internes valident aussi 1 035 sélections de mode.

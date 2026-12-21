@@ -300,15 +300,36 @@ fn stock_console_controls_original_menu_lifecycle() {
     let mut runtime = EngineRuntime::new(config, false).unwrap();
     runtime.attach_title_vfs(Arc::new(vfs));
     runtime.show_original_main_menu("-fsltx stock").unwrap();
-    runtime.execute_script(b"get_console():execute('main_menu off')", "@menu_off").unwrap();
+    runtime
+        .execute_script(b"get_console():execute('main_menu off')", "@menu_off")
+        .unwrap();
     runtime.step_frame().unwrap();
-    runtime.execute_script(b"assert(not debug.getregistry()['xray.engine.main_menu'] and not level.present())", "@menu_closed").unwrap();
-    runtime.execute_script(b"get_console():execute('main_menu on')", "@menu_on").unwrap();
+    runtime
+        .execute_script(
+            b"assert(not debug.getregistry()['xray.engine.main_menu'] and not level.present())",
+            "@menu_closed",
+        )
+        .unwrap();
+    runtime
+        .execute_script(b"get_console():execute('main_menu on')", "@menu_on")
+        .unwrap();
     runtime.step_frame().unwrap();
-    runtime.execute_script(b"assert(debug.getregistry()['xray.engine.main_menu']:IsShown())", "@menu_open").unwrap();
-    runtime.execute_script(b"get_console():execute('main_menu')", "@menu_toggle").unwrap();
+    runtime
+        .execute_script(
+            b"assert(debug.getregistry()['xray.engine.main_menu']:IsShown())",
+            "@menu_open",
+        )
+        .unwrap();
+    runtime
+        .execute_script(b"get_console():execute('main_menu')", "@menu_toggle")
+        .unwrap();
     runtime.step_frame().unwrap();
-    runtime.execute_script(b"assert(not debug.getregistry()['xray.engine.main_menu'])", "@menu_toggled").unwrap();
+    runtime
+        .execute_script(
+            b"assert(not debug.getregistry()['xray.engine.main_menu'])",
+            "@menu_toggled",
+        )
+        .unwrap();
 }
 
 #[test]
@@ -339,7 +360,7 @@ fn stock_original_menu_submits_draws_through_engine_renderer() {
 }
 
 #[test]
-fn stock_original_menu_reports_unfinished_secondary_screens() {
+fn stock_load_menu_lists_saves_and_options_builds_frame_line() {
     let Some(root) = std::env::var_os("XRAY_ANOMALY_ROOT") else {
         return;
     };
@@ -361,32 +382,186 @@ fn stock_original_menu_reports_unfinished_secondary_screens() {
             )
             .expect("original new game screen must open cleanly");
     }
-    for (name, source) in [
-        ("load", "OnButton_load_clicked"),
-        ("options", "OnButton_options_clicked"),
-    ] {
-        let (_overlay, vfs) = stock_overlay::StockOverlay::mount(&root).unwrap();
-        let mut config = EngineConfig::default();
-        config.window.visible = false;
-        let mut runtime = EngineRuntime::new(config, false).unwrap();
-        runtime.attach_title_vfs(Arc::new(vfs));
-        runtime.show_original_main_menu("-fsltx stock").unwrap();
-        let command = format!("debug.getregistry()['xray.engine.main_menu']:{source}()");
-        let result = runtime.execute_script(command.as_bytes(), "@stock_menu_action");
-        assert!(
-            result.is_err(),
-            "{name} now succeeds; replace this diagnostic with an interaction test"
-        );
-        eprintln!("stock {name}: {}", result.unwrap_err());
-        for line in runtime
+    let (_overlay, vfs) = stock_overlay::StockOverlay::mount(&root).unwrap();
+    let fixture = AlifeManager::default()
+        .export_to_scop(None)
+        .to_bytes()
+        .unwrap();
+    vfs.write_mounted_file(
+        "$app_data_root$/savedgames/release_load_probe.scop",
+        &fixture,
+    )
+    .unwrap();
+    let xray_vfs::VfsSource::LooseFile(path) =
+        vfs.resolve("savedgames/release_load_probe.scop").unwrap()
+    else {
+        panic!("expected a loose save fixture");
+    };
+    let mut config = EngineConfig::default();
+    config.window.visible = false;
+    let gpu = std::env::var_os("XRAY_REQUIRE_PHASE_D_GPU").is_some();
+    let mut runtime = EngineRuntime::new(config, gpu).unwrap();
+    runtime.set_save_directory(path.parent().unwrap());
+    runtime.attach_title_vfs(Arc::new(vfs));
+    runtime.show_original_main_menu("-fsltx stock").unwrap();
+    runtime
+        .scripts
+        .execute(
+            br#"
+        local menu = debug.getregistry()['xray.engine.main_menu']
+        menu:OnButton_load_clicked()
+        local dialog = assert(menu.load_dlg)
+        assert(dialog:IsShown() and dialog.file_item_main_sz.y == 18)
+        for index = 0, dialog.list_box:GetSize() - 1 do
+            if dialog.list_box:GetItemByIndex(index).fn:GetText() == "release_load_probe" then
+                dialog.list_box:SetSelectedIndex(index)
+                break
+            end
+        end
+        assert(dialog.list_box:GetSelectedItem().fn:GetText() == "release_load_probe")
+        local rect = dialog.list_box:GetAbsoluteRect(Frect())
+        local first = dialog.list_box:GetItemByIndex(dialog.list_box:GetSelectedIndex())
+        local item_rect = first:GetAbsoluteRect(Frect())
+        local dispatch = debug.getregistry()["xray.ui.dispatch"]
+        local y = (item_rect.y1 + item_rect.y2) / 2
+        dispatch("OnMouse", false, rect.x1 + 5, y, ui_events.WINDOW_LBUTTON_DOWN)
+        assert(dialog.file_caption:GetText() == "release_load_probe")
+        assert(dialog.file_data:GetText():find("100%%"))
+        dispatch("OnMouse", false, rect.x1 + 5, y, ui_events.WINDOW_LBUTTON_DOWN)
+        dialog:OnButton_back_clicked()
+        assert(menu:IsShown() and not dialog:IsShown())
+    "#,
+            "@stock_load_session_menu",
+        )
+        .unwrap();
+    let commands = runtime.scripts.take_engine_commands();
+    assert!(commands.windows(2).any(|commands| matches!(commands,
+        [xray_script::EngineCommand::Disconnect, xray_script::EngineCommand::StartSession {
+            server_args, client_args
+        }] if server_args == "release_load_probe/single/alife/load" && client_args == "localhost"
+    )));
+    runtime.scripts.execute(br#"
+        local fs = getFS()
+        assert(not pcall(function() fs:file_delete("$game_saves$", "../release_load_probe.scop") end))
+        fs:file_delete("$game_saves$", "release_load_probe.scop")
+        assert(not valid_saved_game("release_load_probe"))
+    "#, "@stock_delete_save_fixture").unwrap();
+    assert!(!path.exists());
+
+    runtime
+        .scripts
+        .execute(
+            br#"
+        debug.getregistry()['xray.engine.main_menu']:HideDialog()
+        frame_probe = CUIScriptWnd()
+        local xml = CScriptXmlInit()
+        xml:ParseFile("ui_options.xml")
+        local line = xml:InitFrameLine("tab_controls:cap_keyboardsetup", frame_probe)
+        assert(line:GetWidth() > 0 and line:GetHeight() == 15)
+        line:FindChild("auto_static_0"):Show(false)
+        frame_probe:ShowDialog(true)
+    "#,
+            "@options_stock_frame_line",
+        )
+        .unwrap();
+    assert!(
+        runtime
             .scripts
-            .take_logs()
-            .into_iter()
-            .filter(|line| line.contains("ui_load_dialog"))
-        {
-            eprintln!("import detail: {line}");
-        }
+            .collect_ui_draws()
+            .unwrap()
+            .iter()
+            .any(|draw| matches!(draw,
+                xray_script::UiDraw::FrameLine { name, rect, .. }
+                    if name == "ui_inGame2_servers_list_button" && rect[3] == 15.0
+            ))
+    );
+    if gpu {
+        assert!(runtime.step_frame().unwrap());
+        assert_eq!(
+            runtime
+                .render_bridge
+                .as_ref()
+                .unwrap()
+                .script_ui_draw_count(),
+            1
+        );
+        runtime.renderer.as_mut().unwrap().wait_for_gpu().unwrap();
     }
+    runtime.scripts.execute(
+        b"frame_probe:HideDialog(); frame_probe = nil; debug.getregistry()['xray.engine.main_menu']:ShowDialog(true)",
+        "@restore_menu_after_frame_probe",
+    ).unwrap();
+    let preferences = path.parent().unwrap().join("bindings-test.ltx");
+    runtime.scripts.set_binding_profile(preferences.clone());
+    runtime
+        .scripts
+        .execute(
+            br#"
+        local menu = debug.getregistry()['xray.engine.main_menu']
+        menu:HideDialog()
+        local dialog = CUIScriptWnd()
+        local xml = CScriptXmlInit()
+        xml:ParseFile("ui_options.xml")
+        local editor = xml:InitKeyBinding("tab_controls:key_binding", dialog)
+        dialog:ShowDialog(true)
+        local manager = COptionsManager()
+        manager:SetCurrentValues("key_binding")
+        manager:SaveBackupValues("key_binding")
+        local dispatch = debug.getregistry()["xray.ui.dispatch"]
+        local function assign(name, key)
+            local cell = assert(editor:FindChild(name))
+            local bounds = cell:GetAbsoluteRect(Frect())
+            dispatch("OnMouse", false, bounds.x1 + 4, bounds.y1 + 4, ui_events.WINDOW_LBUTTON_DOWN)
+            dispatch("OnKeyboard", false, key, ui_events.WINDOW_KEY_PRESSED)
+        end
+        local stock_left = bind_to_dik(key_bindings.kLEFT, 0)
+        assert(stock_left ~= 0)
+        assign("binding_left_1", DIK_keys.DIK_W)
+        assert(xray_binding_edit(1,"left",1) == DIK_keys.DIK_W)
+        assert(xray_binding_edit(1,"forward",0) == 0)
+        assert(bind_to_dik(key_bindings.kFWD, 0) == DIK_keys.DIK_W)
+        manager:UndoGroup("key_binding")
+        assert(xray_binding_edit(1,"left",1) == 0)
+        assign("binding_left_1", DIK_keys.DIK_K)
+        assign("binding_left_0", DIK_keys.DIK_DELETE)
+        assert(xray_binding_edit(1,"left",0) == 0)
+        assert(xray_binding_edit(1,"left",1) == DIK_keys.DIK_K)
+        manager:SaveValues("key_binding")
+        manager:OptionsPostAccept()
+        assert(bind_to_dik(key_bindings.kLEFT,1) == DIK_keys.DIK_K)
+        dialog:HideDialog()
+        menu:ShowDialog(true)
+    "#,
+            "@stock_key_binding_widget",
+        )
+        .unwrap();
+    let mut restarted = xray_script::ScriptEngine::new_anomaly().unwrap();
+    restarted.set_binding_profile(preferences);
+    assert_eq!(restarted.gameplay_key_codes("left"), Some([0, 37]));
+    let extras = path.parent().unwrap().join("extras.ltx");
+    runtime.load_extras_preferences(extras.clone());
+    runtime
+        .execute_script(
+            br#"
+        local menu = debug.getregistry()['xray.engine.main_menu']
+        menu:OnButton_options_clicked()
+        local options = assert(menu.opt_dlg)
+        assert(options:IsShown())
+        local field = "video/basic/fov"
+        local control = assert(options._Track[field]).ctrl
+        control:SetFValue(82)
+        assert(control:GetFValue() == 82)
+        options:CacheValue("video/basic","fov",82,assert(options:GetOption(field)))
+        options:OnButton_Accept()
+    "#,
+            "@stock_options_apply_fov",
+        )
+        .unwrap();
+    assert!(runtime.step_frame().unwrap());
+    assert_eq!(runtime.camera.fov_deg, 82.0);
+    let mut restarted = EngineRuntime::new(EngineConfig::default(), false).unwrap();
+    restarted.load_extras_preferences(extras);
+    assert_eq!(restarted.camera.fov_deg, 82.0);
 }
 
 #[test]
@@ -402,7 +577,9 @@ fn stock_new_game_keyboard_reaches_edit_box_and_next_binding() {
     let mut runtime = EngineRuntime::new(config, false).unwrap();
     runtime.attach_title_vfs(Arc::new(vfs));
     runtime.show_original_main_menu("-fsltx stock").unwrap();
-    runtime.execute_script(br#"
+    runtime
+        .execute_script(
+            br#"
         local original = CScriptXmlInit.InitEditBox
         function CScriptXmlInit:InitEditBox(path, parent)
             local w = original(self, path, parent)
@@ -417,12 +594,21 @@ fn stock_new_game_keyboard_reaches_edit_box_and_next_binding() {
             if path == 'main_dialog:btn_start' then stock_start_parent = parent end
             return w
         end
-    "#, "@capture_stock_edit").unwrap();
-    runtime.window.push_synthetic_event(WindowEvent::KeyDown { vk: 0x0d });
-    runtime.step_frame().expect("original New Game UI (UINewGame) must open cleanly");
+    "#,
+            "@capture_stock_edit",
+        )
+        .unwrap();
+    runtime
+        .window
+        .push_synthetic_event(WindowEvent::KeyDown { vk: 0x0d });
+    runtime
+        .step_frame()
+        .expect("original New Game UI (UINewGame) must open cleanly");
     let import_logs = runtime.scripts.take_logs();
     assert!(
-        !import_logs.iter().any(|line| line.contains("utils_item.script:320")),
+        !import_logs
+            .iter()
+            .any(|line| line.contains("utils_item.script:320")),
         "utils_item.script:320 should now be resolved by real weapon factory registrations: {import_logs:?}"
     );
     assert!(
@@ -459,18 +645,38 @@ fn stock_new_game_keyboard_reaches_edit_box_and_next_binding() {
         probe:ShowDialog(true)
         probe_name:CaptureFocus(true)
     "#, "@stock_edit_probe").unwrap();
-    runtime.window.push_synthetic_event(WindowEvent::KeyUp { vk: 0x0d });
+    runtime
+        .window
+        .push_synthetic_event(WindowEvent::KeyUp { vk: 0x0d });
     runtime.step_frame().unwrap();
-    runtime.window.push_synthetic_event(WindowEvent::KeyDownScan { vk: 0x11, scan: 29 });
+    runtime
+        .window
+        .push_synthetic_event(WindowEvent::KeyDownScan { vk: 0x11, scan: 29 });
     runtime.step_frame().unwrap();
-    runtime.window.push_synthetic_event(WindowEvent::KeyDownScan { vk: 0x41, scan: 30 });
+    runtime
+        .window
+        .push_synthetic_event(WindowEvent::KeyDownScan { vk: 0x41, scan: 30 });
     runtime.step_frame().unwrap();
-    runtime.window.push_synthetic_event(WindowEvent::KeyUpScan { vk: 0x41, scan: 30 });
-    runtime.window.push_synthetic_event(WindowEvent::KeyUpScan { vk: 0x11, scan: 29 });
+    runtime
+        .window
+        .push_synthetic_event(WindowEvent::KeyUpScan { vk: 0x41, scan: 30 });
+    runtime
+        .window
+        .push_synthetic_event(WindowEvent::KeyUpScan { vk: 0x11, scan: 29 });
     runtime.step_frame().unwrap();
-    for unit in "Éclair".encode_utf16() { runtime.window.push_synthetic_event(WindowEvent::TextInput(unit)); }
+    for unit in "Éclair".encode_utf16() {
+        runtime
+            .window
+            .push_synthetic_event(WindowEvent::TextInput(unit));
+    }
     runtime.step_frame().unwrap();
-    runtime.execute_script("assert(probe_name:GetText() == 'Éclair', 'got ['..probe_name:GetText()..']')".as_bytes(), "@stock_edit_input").unwrap();
+    runtime
+        .execute_script(
+            "assert(probe_name:GetText() == 'Éclair', 'got ['..probe_name:GetText()..']')"
+                .as_bytes(),
+            "@stock_edit_input",
+        )
+        .unwrap();
     runtime.execute_script(br#"
         probe:HideDialog()
         local menu = debug.getregistry()['xray.engine.main_menu']
@@ -488,27 +694,56 @@ fn stock_new_game_keyboard_reaches_edit_box_and_next_binding() {
     "#, "@stock_button_probe").unwrap();
     use xray_script::{DialogEvent, UiDraw};
     let has_texture = |runtime: &mut EngineRuntime, expected: &str| {
-        runtime.scripts.collect_ui_draws().unwrap().iter().any(|d|
-            matches!(d, UiDraw::Texture { name, .. } if name == expected))
+        runtime
+            .scripts
+            .collect_ui_draws()
+            .unwrap()
+            .iter()
+            .any(|d| matches!(d, UiDraw::Texture { name, .. } if name == expected))
     };
     assert!(has_texture(&mut runtime, "ui_inGame2_button_e"));
-    runtime.execute_script(b"back:Enable(false)", "@disable_stock_button").unwrap();
+    runtime
+        .execute_script(b"back:Enable(false)", "@disable_stock_button")
+        .unwrap();
     assert!(has_texture(&mut runtime, "ui_inGame2_button_d"));
-    runtime.execute_script(b"back:Enable(true)", "@enable_stock_button").unwrap();
-    let rect = runtime.scripts.collect_ui_draws().unwrap().into_iter().rev().find_map(|d| match d {
-        UiDraw::Texture { name, rect, .. } if name == "ui_inGame2_button_e" => Some(rect),
-        _ => None,
-    }).unwrap();
+    runtime
+        .execute_script(b"back:Enable(true)", "@enable_stock_button")
+        .unwrap();
+    let rect = runtime
+        .scripts
+        .collect_ui_draws()
+        .unwrap()
+        .into_iter()
+        .rev()
+        .find_map(|d| match d {
+            UiDraw::Texture { name, rect, .. } if name == "ui_inGame2_button_e" => Some(rect),
+            _ => None,
+        })
+        .unwrap();
     let (x, y) = (rect[0] + rect[2] / 2., rect[1] + rect[3] / 2.);
-    runtime.scripts.dispatch_dialog(false, DialogEvent::Mouse { x, y, message: 6 }).unwrap();
+    runtime
+        .scripts
+        .dispatch_dialog(false, DialogEvent::Mouse { x, y, message: 6 })
+        .unwrap();
     assert!(has_texture(&mut runtime, "ui_inGame2_button_h"));
-    runtime.scripts.dispatch_dialog(false, DialogEvent::Mouse { x, y, message: 0 }).unwrap();
+    runtime
+        .scripts
+        .dispatch_dialog(false, DialogEvent::Mouse { x, y, message: 0 })
+        .unwrap();
     assert!(has_texture(&mut runtime, "ui_inGame2_button_t"));
-    runtime.scripts.dispatch_dialog(false, DialogEvent::Mouse { x, y, message: 3 }).unwrap();
-    runtime.execute_script(br#"
+    runtime
+        .scripts
+        .dispatch_dialog(false, DialogEvent::Mouse { x, y, message: 3 })
+        .unwrap();
+    runtime
+        .execute_script(
+            br#"
         assert(not stock_dialog:IsShown(), 'original OnQuit did not close the dialog')
         assert(stock_owner:IsShown(), 'original OnQuit did not reopen its owner')
-    "#, "@stock_button_callback").unwrap();
+    "#,
+            "@stock_button_callback",
+        )
+        .unwrap();
 }
 
 #[test]
@@ -524,9 +759,13 @@ fn stock_original_menu_new_game_starts_cordon_session() {
     runtime.attach_title_vfs(Arc::clone(&vfs));
     runtime.show_original_main_menu("-fsltx stock").unwrap();
     // Press Enter on "New game" in the stock main menu.
-    runtime.window.push_synthetic_event(WindowEvent::KeyDown { vk: 0x0d });
+    runtime
+        .window
+        .push_synthetic_event(WindowEvent::KeyDown { vk: 0x0d });
     runtime.step_frame().expect("open original UINewGame");
-    runtime.window.push_synthetic_event(WindowEvent::KeyUp { vk: 0x0d });
+    runtime
+        .window
+        .push_synthetic_event(WindowEvent::KeyUp { vk: 0x0d });
     runtime.step_frame().unwrap();
 
     // Select Stalker faction, Rookie Village (Cordon), enter character name, and trigger OnStartGame.
@@ -568,7 +807,9 @@ fn stock_original_menu_new_game_starts_cordon_session() {
     assert_eq!(c_actor.id, 0);
     let alife = runtime.alife.as_ref().expect("AlifeManager must be active");
     assert_eq!(alife.level_name, "l01_escape");
-    let srv = alife.server_actor().expect("ServerActor must be registered");
+    let srv = alife
+        .server_actor()
+        .expect("ServerActor must be registered");
     assert_eq!(srv.id, 0);
     assert_eq!(srv.character_name, "Marked Test");
     assert_eq!(srv.game_vertex_id, 454);

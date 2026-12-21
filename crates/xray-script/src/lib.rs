@@ -5,11 +5,11 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::NonNull;
+use std::rc::Rc;
 use std::slice;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
@@ -17,6 +17,8 @@ use std::time::Instant;
 use xray_core::ltx_loader::OwnedLtxDocument;
 use xray_formats::vfs_bridge::{load_ltx_tree_from_vfs, load_system_ltx_from_vfs};
 use xray_vfs::VirtualFileSystem;
+
+mod save_files;
 
 include!(concat!(env!("OUT_DIR"), "/object_factory_clsids.rs"));
 
@@ -83,8 +85,14 @@ unsafe extern "C" {
         name: *const c_char,
     ) -> c_int;
     fn xray_lua_spawn_squad(
-        state: *mut LuaState, section: *const c_char, x: f32, y: f32, z: f32,
-        level_vertex: u32, game_vertex: u16, id: *mut u16,
+        state: *mut LuaState,
+        section: *const c_char,
+        x: f32,
+        y: f32,
+        z: f32,
+        level_vertex: u32,
+        game_vertex: u16,
+        id: *mut u16,
     ) -> c_int;
     fn xray_lua_call_global(state: *mut LuaState, name: *const c_char) -> c_int;
 }
@@ -220,7 +228,10 @@ pub trait SquadHost {
     fn finish_squad(&mut self, id: u16, registered: bool);
 
     fn change_squad_member(
-        &mut self, group: u16, member: u16, register: bool,
+        &mut self,
+        group: u16,
+        member: u16,
+        register: bool,
     ) -> Result<ScriptSquadLocation, String>;
 }
 
@@ -254,6 +265,11 @@ struct HostState {
     squad_host: Option<Rc<RefCell<dyn SquadHost>>>,
     music_volume: f32,
     keys: keybindings::KeyBindings,
+    pending_keys: Option<keybindings::KeyBindings>,
+    backup_keys: Option<keybindings::KeyBindings>,
+    binding_profile: Option<std::path::PathBuf>,
+    console_values: HashMap<String, CString>,
+    save_directory: Option<std::path::PathBuf>,
     main_menu: Weak<MainMenuService>,
     last_main_menu_string: Option<CString>,
     command_line: String,
@@ -375,6 +391,32 @@ impl ScriptEngine {
         self.execute(VFS_SEARCHER, "@xray/vfs_searcher.lua")
     }
 
+    pub fn set_save_directory(&mut self, directory: std::path::PathBuf) {
+        self.host.save_directory = Some(directory);
+    }
+
+    pub fn set_binding_profile(&mut self, path: std::path::PathBuf) {
+        self.host.binding_profile = Some(path);
+        self.host.load_binding_profile();
+    }
+
+    pub fn gameplay_key_codes(&self, action: &str) -> Option<[i32; 2]> {
+        self.host.binding_profile.as_ref()?;
+        let id = keybindings::KeyBindings::action_id(action)?;
+        Some([self.host.keys.key_for(id, 0), self.host.keys.key_for(id, 1)])
+    }
+
+    pub fn gameplay_binding_label(&self, action: &str) -> Option<String> {
+        let codes = self.gameplay_key_codes(action)?;
+        let Some(name) = codes
+            .into_iter()
+            .find_map(keybindings::KeyBindings::key_name)
+        else {
+            return Some(String::from("?"));
+        };
+        Some(name.strip_prefix('k').unwrap_or(name).to_ascii_uppercase())
+    }
+
     /// Replace the VFS used by explicit file loading and Lua's module searcher.
     pub fn attach_vfs(&mut self, vfs: Arc<VirtualFileSystem>) {
         self.host.keys.clear();
@@ -399,7 +441,32 @@ impl ScriptEngine {
                 }
             }
         }
-        if self.host.vfs.as_ref().is_none_or(|current| !Arc::ptr_eq(current, &vfs)) {
+        self.host.pending_keys = None;
+        self.host.backup_keys = None;
+        self.host.console_values.clear();
+        for path in ["configs/default_controls.ltx", "user.ltx"] {
+            if let Ok(profile) = vfs.read_to_string_lossy(path) {
+                for line in profile.lines() {
+                    let line = line.split(';').next().unwrap_or("").trim();
+                    if !line.starts_with(['[', '#'])
+                        && !line.starts_with("//")
+                        && let Some((name, value)) = line.split_once(char::is_whitespace)
+                        && let Ok(value) = CString::new(value.trim())
+                    {
+                        self.host
+                            .console_values
+                            .insert(name.to_ascii_lowercase(), value);
+                    }
+                }
+            }
+        }
+        self.host.load_binding_profile();
+        if self
+            .host
+            .vfs
+            .as_ref()
+            .is_none_or(|current| !Arc::ptr_eq(current, &vfs))
+        {
             self.host.relations = relations::RelationRegistry::load(&vfs).ok();
         }
         self.host.vfs = Some(vfs);
@@ -414,6 +481,14 @@ impl ScriptEngine {
 
     pub fn set_alife_active(&mut self, active: bool) {
         self.host.alife_active = active;
+    }
+
+    pub fn set_console_option(&mut self, name: &str, value: &str) {
+        if let Ok(value) = CString::new(value) {
+            self.host
+                .console_values
+                .insert(name.to_ascii_lowercase(), value);
+        }
     }
 
     pub fn set_music_volume(&mut self, volume: f32) {
@@ -625,7 +700,10 @@ impl ScriptEngine {
             let status = unsafe { xray_lua_register_entities(self.state.as_ptr()) };
             self.finish_call("entity and actor script exports", status)?;
         }
-        let mut key_exports = String::from("key_bindings={} DIK_keys={}\n");
+        let mut key_exports = String::from("key_bindings={} DIK_keys={} xray_key_names={}\n");
+        for &(name, code) in key_catalog::KEYS.iter().rev() {
+            key_exports.push_str(&format!("xray_key_names[{code}]={}\n", lua_string(name)));
+        }
         for &(_, name, id, _) in key_catalog::ACTIONS {
             key_exports.push_str(&format!("key_bindings[{}]={id}\n", lua_string(name)));
         }
@@ -739,7 +817,11 @@ impl ScriptEngine {
         if self.has_factory_class("ON_OFF_S") {
             for (id, creator, label) in [
                 ("SMRT_C_S", "se_smart_cover.se_smart_cover", "smartcover_s"),
-                ("SMRTTRRN", "smart_terrain.se_smart_terrain", "smart_terrain"),
+                (
+                    "SMRTTRRN",
+                    "smart_terrain.se_smart_terrain",
+                    "smart_terrain",
+                ),
                 ("AI_STL_S", "se_stalker.se_stalker", "script_stalker"),
             ] {
                 if !self.has_factory_class(id) {
@@ -885,13 +967,19 @@ impl ScriptEngine {
         } else if matches!(id.trim_end(), "AMMO" | "A_VOG25" | "A_OG7B" | "A_M209") {
             "CWeaponAmmo".to_owned()
         } else {
-            let class = self.host.script_factory_classes.iter()
+            let class = self
+                .host
+                .script_factory_classes
+                .iter()
                 .find(|class| class.clsid.trim_end() == id.trim_end() && class.creator_refs[0] >= 0)
                 .ok_or_else(|| ScriptError {
                     source: clsid.into(),
                     message: "client creator not registered".into(),
                 })?;
-            format!("registry['xray.factory.creators'][{}]", class.creator_refs[0])
+            format!(
+                "registry['xray.factory.creators'][{}]",
+                class.creator_refs[0]
+            )
         };
         let script_clsid = object_factory_script_clsid(&self.host, clsid);
         let source = format!(
@@ -951,13 +1039,19 @@ impl ScriptEngine {
         } else if matches!(id.trim_end(), "AMMO" | "A_VOG25" | "A_OG7B" | "A_M209") {
             "cse_alife_item_ammo".to_owned()
         } else {
-            let class = self.host.script_factory_classes.iter()
+            let class = self
+                .host
+                .script_factory_classes
+                .iter()
                 .find(|class| class.clsid.trim_end() == id.trim_end())
                 .ok_or_else(|| ScriptError {
                     source: clsid.into(),
                     message: "server creator not registered".into(),
                 })?;
-            format!("registry['xray.factory.creators'][{}]", class.creator_refs[1])
+            format!(
+                "registry['xray.factory.creators'][{}]",
+                class.creator_refs[1]
+            )
         };
         let script_clsid = object_factory_script_clsid(&self.host, clsid);
         let section_lit = lua_string(section);
@@ -1327,8 +1421,11 @@ impl ScriptEngine {
             }
             DialogEvent::Text(value) => {
                 let mut bytes = [0; 4];
-                text = CString::new(value.encode_utf8(&mut bytes).as_bytes()).map_err(|_| ScriptError {
-                    source: "UI".into(), message: "NUL is not a text input character".into()
+                text = CString::new(value.encode_utf8(&mut bytes).as_bytes()).map_err(|_| {
+                    ScriptError {
+                        source: "UI".into(),
+                        message: "NUL is not a text input character".into(),
+                    }
                 })?;
                 control = text.as_ptr();
                 (c"OnText", -1, 0., 0.)
@@ -1413,7 +1510,16 @@ impl ScriptEngine {
         let [x, y, z] = position;
         let mut id = u16::MAX;
         let status = unsafe {
-            xray_lua_spawn_squad(self.state.as_ptr(), section.as_ptr(), x, y, z, level_vertex, game_vertex, &mut id)
+            xray_lua_spawn_squad(
+                self.state.as_ptr(),
+                section.as_ptr(),
+                x,
+                y,
+                z,
+                level_vertex,
+                game_vertex,
+                &mut id,
+            )
         };
         self.finish_call(SOURCE, status)?;
         Ok(id)
@@ -1722,6 +1828,21 @@ unsafe extern "C" fn xray_rust_bind_to_dik(
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn xray_rust_console_get_string(
+    userdata: *mut c_void,
+    name: *const c_char,
+) -> *const c_char {
+    catch_unwind(AssertUnwindSafe(|| {
+        let host = host_from_userdata(userdata)?;
+        let name = unsafe { c_string(name) }?.to_ascii_lowercase();
+        Some(host.console_values.get(&name)?.as_ptr())
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(std::ptr::null())
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn xray_rust_console_get_float(
     userdata: *mut c_void,
     name: *const c_char,
@@ -1799,32 +1920,54 @@ unsafe extern "C" fn xray_rust_create_script_squad(
     output: *mut ScriptSquadRegistration,
 ) -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
-        let Some(host) = host_from_userdata(userdata) else { return 0 };
-        let Some(section) = (unsafe { c_string(section) }) else { return 0 };
+        let Some(host) = host_from_userdata(userdata) else {
+            return 0;
+        };
+        let Some(section) = (unsafe { c_string(section) }) else {
+            return 0;
+        };
         let (Some(world), Some(output)) = (&host.squad_host, unsafe { output.as_mut() }) else {
             return 0;
         };
-        let Some(factory) = host.script_factory_classes.iter().find(|class| class.clsid == "ON_OFF_S") else {
+        let Some(factory) = host
+            .script_factory_classes
+            .iter()
+            .find(|class| class.clsid == "ON_OFF_S")
+        else {
             return 0;
         };
         let script_clsid = object_factory_script_clsid(host, "ON_OFF_S");
-        match world.borrow_mut().create_squad(section, [x, y, z], level_vertex, game_vertex) {
+        match world
+            .borrow_mut()
+            .create_squad(section, [x, y, z], level_vertex, game_vertex)
+        {
             Ok(id) => {
-                *output = ScriptSquadRegistration { id, creator: factory.creator_refs[1], script_clsid };
+                *output = ScriptSquadRegistration {
+                    id,
+                    creator: factory.creator_refs[1],
+                    script_clsid,
+                };
                 1
             }
             Err(error) => {
-                host.logs.push(format!("alife():create({section}): {error}"));
+                host.logs
+                    .push(format!("alife():create({section}): {error}"));
                 0
             }
         }
-    })).unwrap_or(0)
+    }))
+    .unwrap_or(0)
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn xray_rust_finish_script_squad(userdata: *mut c_void, id: u16, registered: c_int) {
+unsafe extern "C" fn xray_rust_finish_script_squad(
+    userdata: *mut c_void,
+    id: u16,
+    registered: c_int,
+) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        if let Some(world) = host_from_userdata(userdata).and_then(|host| host.squad_host.as_ref()) {
+        if let Some(world) = host_from_userdata(userdata).and_then(|host| host.squad_host.as_ref())
+        {
             world.borrow_mut().finish_squad(id, registered != 0);
         }
     }));
@@ -1839,21 +1982,28 @@ unsafe extern "C" fn xray_rust_change_script_squad_member(
     output: *mut ScriptSquadLocation,
 ) -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
-        let Some(host) = host_from_userdata(userdata) else { return 0 };
+        let Some(host) = host_from_userdata(userdata) else {
+            return 0;
+        };
         let (Some(world), Some(output)) = (&host.squad_host, unsafe { output.as_mut() }) else {
             return 0;
         };
-        match world.borrow_mut().change_squad_member(group, member, register != 0) {
+        match world
+            .borrow_mut()
+            .change_squad_member(group, member, register != 0)
+        {
             Ok(location) => {
                 *output = location;
                 1
             }
             Err(error) => {
-                host.logs.push(format!("squad {group}, member {member}: {error}"));
+                host.logs
+                    .push(format!("squad {group}, member {member}: {error}"));
                 0
             }
         }
-    })).unwrap_or(0)
+    }))
+    .unwrap_or(0)
 }
 
 #[unsafe(no_mangle)]
@@ -1906,10 +2056,10 @@ unsafe extern "C" fn xray_rust_time_global_async(userdata: *mut c_void) -> u32 {
 
 mod level_objects;
 pub use level_objects::LevelLocation;
-mod vector;
 mod console;
 pub mod item;
 pub mod relations;
+mod vector;
 pub use console::EngineCommand;
 
 #[unsafe(no_mangle)]
@@ -1998,14 +2148,24 @@ unsafe extern "C" fn xray_rust_object_factory_add(
                 .push("object_factory.register received an invalid string".into());
             return 1;
         };
-        let Ok(id) = class_id_key(clsid) else { return 1 };
+        let Ok(id) = class_id_key(clsid) else {
+            return 1;
+        };
         if BUILTIN_SCRIPT_CLSIDS.iter().any(|(key, _)| *key == id)
-            || host.script_factory_classes.iter().any(|class| class_id_key(&class.clsid).ok().as_deref() == Some(id.as_str()))
+            || host
+                .script_factory_classes
+                .iter()
+                .any(|class| class_id_key(&class.clsid).ok().as_deref() == Some(id.as_str()))
         {
             return 2;
         }
-        if BUILTIN_SCRIPT_CLSIDS.iter().any(|(_, name)| *name == script_clsid)
-            || host.script_factory_classes.iter().any(|class| class.script_clsid == script_clsid)
+        if BUILTIN_SCRIPT_CLSIDS
+            .iter()
+            .any(|(_, name)| *name == script_clsid)
+            || host
+                .script_factory_classes
+                .iter()
+                .any(|class| class.script_clsid == script_clsid)
         {
             return 3;
         }
@@ -2017,7 +2177,8 @@ unsafe extern "C" fn xray_rust_object_factory_add(
             creator_refs: [client_ref, server_ref],
         });
         0
-    })).unwrap_or(1)
+    }))
+    .unwrap_or(1)
 }
 
 #[unsafe(no_mangle)]
@@ -2341,7 +2502,9 @@ mod tests {
         let mut engine = ScriptEngine::new_anomaly().unwrap();
         engine.attach_vfs(test_vfs(&root));
         engine.prepare_anomaly_bootstrap("").unwrap();
-        engine.execute(br#"
+        engine
+            .execute(
+                br#"
             local lines = {
                 "[defaults]", "priority = 12",
                 "[logic@guard]:defaults", "active = walker@guard",
@@ -2359,7 +2522,10 @@ mod tests {
             assert(not create_ini_file(""):section_exist("logic@guard"))
             assert(not pcall(create_ini_file, {}))
             assert(not pcall(create_ini_file, "[bad]" .. string.char(0)))
-        "#, "@generated_job_ini.lua").unwrap();
+        "#,
+                "@generated_job_ini.lua",
+            )
+            .unwrap();
         assert_eq!(fs::read_dir(configs).unwrap().count(), 2);
     }
 
@@ -2563,16 +2729,23 @@ mod tests {
         let mut engine = ScriptEngine::new_anomaly().unwrap();
         engine.attach_vfs(test_vfs(&root));
         engine.prepare_anomaly_bootstrap("").unwrap();
-        engine.execute(br#"
+        engine
+            .execute(
+                br#"
             class "MenuCreator" (CUIScriptWnd)
             function MenuCreator:__init() super() end
             function MenuCreator:_construct() returned=CUIScriptWnd(); return returned end
             get_object_factory():register('MenuCreator','MAIN_MNU','main_menu')
-        "#, "@menu_creator").unwrap();
+        "#,
+                "@menu_creator",
+            )
+            .unwrap();
         engine.activate_main_menu_dialog().unwrap();
         engine.execute(b"assert(debug.getregistry()['xray.engine.main_menu']==returned and returned:IsShown())", "@constructed_menu").unwrap();
         engine.deactivate_main_menu_dialog().unwrap();
-        engine.execute(b"assert(not returned:IsShown())", "@closed_menu").unwrap();
+        engine
+            .execute(b"assert(not returned:IsShown())", "@closed_menu")
+            .unwrap();
     }
 
     #[test]
@@ -2597,7 +2770,9 @@ mod tests {
             collectgarbage("collect")
         "#,"@test_creator").unwrap();
         engine.probe_client_constructor("TEST_C").unwrap();
-        engine.execute(br#"
+        engine
+            .execute(
+                br#"
             assert(created)
             local f=get_object_factory()
             local ok, err=pcall(function() f:register('CUIScriptWnd','TEST_C','other_client') end)
@@ -2607,7 +2782,10 @@ mod tests {
             ok=pcall(function() f:register('CUIScriptWnd','TOO_LONG_ID','other_client') end)
             assert(not ok)
             collectgarbage('collect')
-        "#, "@duplicate").unwrap();
+        "#,
+                "@duplicate",
+            )
+            .unwrap();
         engine.probe_client_constructor("TEST_C").unwrap();
         assert_eq!(engine.host.script_factory_classes.len(), 1);
         engine.register_script_object_factory().unwrap();
@@ -2810,11 +2988,39 @@ mod tests {
             host.count=0; host:AddCallback('check',ui_events.BUTTON_CLICKED,function(o) o.count=o.count+1 end,host)
             host:ShowDialog(true); check:Update(); assert(not dep:IsEnabled())
         "#, "@check_setup").unwrap();
-        engine.dispatch_dialog(false, DialogEvent::Mouse { x: 15., y: 25., message: 0 }).unwrap();
+        engine
+            .dispatch_dialog(
+                false,
+                DialogEvent::Mouse {
+                    x: 15.,
+                    y: 25.,
+                    message: 0,
+                },
+            )
+            .unwrap();
         engine.execute(b"assert(check:GetCheck() and host.count==1); check:Update(); assert(dep:IsEnabled())", "@check_click").unwrap();
-        assert!(engine.collect_ui_draws().unwrap().iter().any(|d| matches!(d, UiDraw::Texture {name,..} if name == "ui_inGame2_checkbox_t")));
-        engine.dispatch_dialog(false, DialogEvent::Key { scan: 30, down: true }).unwrap();
-        engine.execute(b"assert(not check:GetCheck() and host.count==2); host:HideDialog()", "@check_key").unwrap();
+        assert!(
+            engine
+                .collect_ui_draws()
+                .unwrap()
+                .iter()
+                .any(|d| matches!(d, UiDraw::Texture {name,..} if name == "ui_inGame2_checkbox_t"))
+        );
+        engine
+            .dispatch_dialog(
+                false,
+                DialogEvent::Key {
+                    scan: 30,
+                    down: true,
+                },
+            )
+            .unwrap();
+        engine
+            .execute(
+                b"assert(not check:GetCheck() and host.count==2); host:HideDialog()",
+                "@check_key",
+            )
+            .unwrap();
     }
 
     #[test]
@@ -2826,7 +3032,11 @@ mod tests {
         fs::write(config.join("system.ltx"), b"[system]\nvalue = 1\n").unwrap();
         fs::write(config.join("script.ltx"), b"[common]\nscript = _G\n").unwrap();
         fs::write(root.0.join("gamedata/scripts/_G.script"), b"ready = true").unwrap();
-        fs::write(config.join("ui/combo.xml"), br#"<w><combo x="10" y="20" width="100" height="99" list_length="3"/></w>"#).unwrap();
+        fs::write(
+            config.join("ui/combo.xml"),
+            br#"<w><combo x="10" y="20" width="100" height="99" list_length="3"/></w>"#,
+        )
+        .unwrap();
         let mut engine = ScriptEngine::new_anomaly().unwrap();
         engine.attach_vfs(test_vfs(&root));
         engine.prepare_anomaly_bootstrap("").unwrap();
@@ -2839,15 +3049,77 @@ mod tests {
             host.count=0; host:AddCallback('combo',ui_events.LIST_ITEM_SELECT,function(o) o.count=o.count+1 end,host)
             host:ShowDialog(true)
         "#, "@combo_setup").unwrap();
-        engine.dispatch_dialog(false, DialogEvent::Mouse { x: 15., y: 25., message: 0 }).unwrap();
-        engine.dispatch_dialog(false, DialogEvent::Mouse { x: 15., y: 65., message: 0 }).unwrap();
+        engine
+            .dispatch_dialog(
+                false,
+                DialogEvent::Mouse {
+                    x: 15.,
+                    y: 25.,
+                    message: 0,
+                },
+            )
+            .unwrap();
+        engine
+            .dispatch_dialog(
+                false,
+                DialogEvent::Mouse {
+                    x: 15.,
+                    y: 65.,
+                    message: 0,
+                },
+            )
+            .unwrap();
         engine.execute(b"assert(combo:GetText()=='Beta' and combo:CurrentID()==34 and combo:GetCurrentIdx()==1 and host.count==1)", "@combo_click").unwrap();
-        engine.dispatch_dialog(false, DialogEvent::Key { scan: 200, down: true }).unwrap();
+        engine
+            .dispatch_dialog(
+                false,
+                DialogEvent::Key {
+                    scan: 200,
+                    down: true,
+                },
+            )
+            .unwrap();
         engine.execute(b"assert(combo:GetText()=='Alpha' and combo:CurrentID()==12 and host.count==2); combo:AddItem('Gamma',56); combo:AddItem('Delta',78); combo:AddItem('Epsilon',90); combo:SetVertScroll(false)", "@combo_key").unwrap();
-        engine.dispatch_dialog(false, DialogEvent::Mouse { x: 15., y: 25., message: 0 }).unwrap();
-        engine.dispatch_dialog(false, DialogEvent::Mouse { x: 15., y: 45., message: 8 }).unwrap();
-        engine.dispatch_dialog(false, DialogEvent::Mouse { x: 15., y: 45., message: 8 }).unwrap();
-        engine.dispatch_dialog(false, DialogEvent::Mouse { x: 15., y: 85., message: 0 }).unwrap();
+        engine
+            .dispatch_dialog(
+                false,
+                DialogEvent::Mouse {
+                    x: 15.,
+                    y: 25.,
+                    message: 0,
+                },
+            )
+            .unwrap();
+        engine
+            .dispatch_dialog(
+                false,
+                DialogEvent::Mouse {
+                    x: 15.,
+                    y: 45.,
+                    message: 8,
+                },
+            )
+            .unwrap();
+        engine
+            .dispatch_dialog(
+                false,
+                DialogEvent::Mouse {
+                    x: 15.,
+                    y: 45.,
+                    message: 8,
+                },
+            )
+            .unwrap();
+        engine
+            .dispatch_dialog(
+                false,
+                DialogEvent::Mouse {
+                    x: 15.,
+                    y: 85.,
+                    message: 0,
+                },
+            )
+            .unwrap();
         engine.execute(b"assert(combo:GetText()=='Epsilon' and combo:CurrentID()==90 and combo:GetCurrentIdx()==4); combo:ClearList(); assert(combo:GetText()=='' and combo:CurrentID()==0); host:HideDialog()", "@combo_scroll").unwrap();
     }
 
@@ -2885,23 +3157,110 @@ mod tests {
             assert(not pcall(function() xml:Init3tButton('sound', host) end))
             host:ShowDialog(true)
         "#, "@button_setup").unwrap();
-        let has_texture = |engine: &mut ScriptEngine, expected: &str| engine.collect_ui_draws().unwrap().iter()
-            .any(|d| matches!(d, UiDraw::Texture { name, .. } if name == expected));
+        let has_texture = |engine: &mut ScriptEngine, expected: &str| {
+            engine
+                .collect_ui_draws()
+                .unwrap()
+                .iter()
+                .any(|d| matches!(d, UiDraw::Texture { name, .. } if name == expected))
+        };
         assert!(has_texture(&mut engine, "button_art_e"));
-        engine.dispatch_dialog(false, DialogEvent::Mouse { x: 15., y: 25., message: 6 }).unwrap();
+        engine
+            .dispatch_dialog(
+                false,
+                DialogEvent::Mouse {
+                    x: 15.,
+                    y: 25.,
+                    message: 6,
+                },
+            )
+            .unwrap();
         assert!(has_texture(&mut engine, "button_art_h"));
-        engine.dispatch_dialog(false, DialogEvent::Mouse { x: 15., y: 25., message: 0 }).unwrap();
+        engine
+            .dispatch_dialog(
+                false,
+                DialogEvent::Mouse {
+                    x: 15.,
+                    y: 25.,
+                    message: 0,
+                },
+            )
+            .unwrap();
         assert!(has_texture(&mut engine, "button_art_t"));
-        engine.dispatch_dialog(false, DialogEvent::Mouse { x: 200., y: 25., message: 6 }).unwrap();
-        engine.dispatch_dialog(false, DialogEvent::Mouse { x: 200., y: 25., message: 3 }).unwrap();
-        engine.execute(b"assert(host.downs == 1 and host.clicks == 0)", "@cancel_click").unwrap();
-        engine.dispatch_dialog(false, DialogEvent::Mouse { x: 15., y: 25., message: 0 }).unwrap();
-        engine.dispatch_dialog(false, DialogEvent::Mouse { x: 15., y: 25., message: 3 }).unwrap();
-        engine.dispatch_dialog(false, DialogEvent::Key { scan: 28, down: true }).unwrap();
-        engine.execute(b"assert(host.downs == 2 and host.clicks == 2); button:Enable(false)", "@button_callbacks").unwrap();
+        engine
+            .dispatch_dialog(
+                false,
+                DialogEvent::Mouse {
+                    x: 200.,
+                    y: 25.,
+                    message: 6,
+                },
+            )
+            .unwrap();
+        engine
+            .dispatch_dialog(
+                false,
+                DialogEvent::Mouse {
+                    x: 200.,
+                    y: 25.,
+                    message: 3,
+                },
+            )
+            .unwrap();
+        engine
+            .execute(
+                b"assert(host.downs == 1 and host.clicks == 0)",
+                "@cancel_click",
+            )
+            .unwrap();
+        engine
+            .dispatch_dialog(
+                false,
+                DialogEvent::Mouse {
+                    x: 15.,
+                    y: 25.,
+                    message: 0,
+                },
+            )
+            .unwrap();
+        engine
+            .dispatch_dialog(
+                false,
+                DialogEvent::Mouse {
+                    x: 15.,
+                    y: 25.,
+                    message: 3,
+                },
+            )
+            .unwrap();
+        engine
+            .dispatch_dialog(
+                false,
+                DialogEvent::Key {
+                    scan: 28,
+                    down: true,
+                },
+            )
+            .unwrap();
+        engine
+            .execute(
+                b"assert(host.downs == 2 and host.clicks == 2); button:Enable(false)",
+                "@button_callbacks",
+            )
+            .unwrap();
         assert!(has_texture(&mut engine, "button_art_d"));
-        engine.dispatch_dialog(false, DialogEvent::Key { scan: 28, down: true }).unwrap();
-        engine.execute(b"assert(host.clicks == 2)", "@disabled_button").unwrap();
+        engine
+            .dispatch_dialog(
+                false,
+                DialogEvent::Key {
+                    scan: 28,
+                    down: true,
+                },
+            )
+            .unwrap();
+        engine
+            .execute(b"assert(host.clicks == 2)", "@disabled_button")
+            .unwrap();
     }
 
     #[test]
@@ -2922,7 +3281,9 @@ mod tests {
         let mut engine = ScriptEngine::new_anomaly().unwrap();
         engine.attach_vfs(test_vfs(&root));
         engine.prepare_anomaly_bootstrap("").unwrap();
-        engine.execute(br#"
+        engine
+            .execute(
+                br#"
             host = CUIScriptWnd()
             local xml = CScriptXmlInit()
             xml:ParseFile('edit.xml')
@@ -2935,25 +3296,95 @@ mod tests {
             assert(edit:GetText()=='1234567')
             password:SetText('secret')
             host:ShowDialog(true)
-        "#, "@edit_setup").unwrap();
+        "#,
+                "@edit_setup",
+            )
+            .unwrap();
         let draws = engine.collect_ui_draws().unwrap();
-        assert!(draws.iter().any(|d| matches!(d, UiDraw::Text { text, .. } if text == "******")));
-        engine.dispatch_dialog(false, DialogEvent::Mouse { x: 15., y: 25., message: 0 }).unwrap();
+        assert!(
+            draws
+                .iter()
+                .any(|d| matches!(d, UiDraw::Text { text, .. } if text == "******"))
+        );
+        engine
+            .dispatch_dialog(
+                false,
+                DialogEvent::Mouse {
+                    x: 15.,
+                    y: 25.,
+                    message: 0,
+                },
+            )
+            .unwrap();
         for (scan, down) in [(29, true), (30, true), (30, false), (29, false)] {
-            engine.dispatch_dialog(false, DialogEvent::Key { scan, down }).unwrap();
+            engine
+                .dispatch_dialog(false, DialogEvent::Key { scan, down })
+                .unwrap();
         }
-        for ch in "Éclair".chars() { engine.dispatch_dialog(false, DialogEvent::Text(ch)).unwrap(); }
-        engine.execute("assert(edit:GetText()=='Éclair')".as_bytes(), "@edit_selection").unwrap();
-        engine.dispatch_dialog(false, DialogEvent::Key { scan: 14, down: true }).unwrap();
-        engine.dispatch_dialog(false, DialogEvent::Text('!')).unwrap();
-        engine.execute("assert(edit:GetText()=='Éclai!')".as_bytes(), "@edit_backspace").unwrap();
-        engine.dispatch_dialog(false, DialogEvent::Mouse { x: 15., y: 65., message: 0 }).unwrap();
-        engine.dispatch_dialog(false, DialogEvent::Text('x')).unwrap();
-        engine.dispatch_dialog(false, DialogEvent::Text('5')).unwrap();
-        engine.execute(b"assert(number:GetText()=='5')", "@edit_number").unwrap();
-        engine.dispatch_dialog(false, DialogEvent::Mouse { x: 15., y: 105., message: 0 }).unwrap();
-        engine.dispatch_dialog(false, DialogEvent::Text('x')).unwrap();
-        engine.execute(b"assert(readonly:GetText()=='')", "@edit_readonly").unwrap();
+        for ch in "Éclair".chars() {
+            engine
+                .dispatch_dialog(false, DialogEvent::Text(ch))
+                .unwrap();
+        }
+        engine
+            .execute(
+                "assert(edit:GetText()=='Éclair')".as_bytes(),
+                "@edit_selection",
+            )
+            .unwrap();
+        engine
+            .dispatch_dialog(
+                false,
+                DialogEvent::Key {
+                    scan: 14,
+                    down: true,
+                },
+            )
+            .unwrap();
+        engine
+            .dispatch_dialog(false, DialogEvent::Text('!'))
+            .unwrap();
+        engine
+            .execute(
+                "assert(edit:GetText()=='Éclai!')".as_bytes(),
+                "@edit_backspace",
+            )
+            .unwrap();
+        engine
+            .dispatch_dialog(
+                false,
+                DialogEvent::Mouse {
+                    x: 15.,
+                    y: 65.,
+                    message: 0,
+                },
+            )
+            .unwrap();
+        engine
+            .dispatch_dialog(false, DialogEvent::Text('x'))
+            .unwrap();
+        engine
+            .dispatch_dialog(false, DialogEvent::Text('5'))
+            .unwrap();
+        engine
+            .execute(b"assert(number:GetText()=='5')", "@edit_number")
+            .unwrap();
+        engine
+            .dispatch_dialog(
+                false,
+                DialogEvent::Mouse {
+                    x: 15.,
+                    y: 105.,
+                    message: 0,
+                },
+            )
+            .unwrap();
+        engine
+            .dispatch_dialog(false, DialogEvent::Text('x'))
+            .unwrap();
+        engine
+            .execute(b"assert(readonly:GetText()=='')", "@edit_readonly")
+            .unwrap();
     }
 
     #[test]
@@ -2972,7 +3403,9 @@ mod tests {
         let mut engine = ScriptEngine::new_anomaly().unwrap();
         engine.attach_vfs(test_vfs(&root));
         engine.prepare_anomaly_bootstrap("").unwrap();
-        engine.execute(br#"
+        engine
+            .execute(
+                br#"
             local xml = CScriptXmlInit()
             xml:ParseFile('scroll_test.xml')
             local parent = CUIWindow()
@@ -2993,7 +3426,10 @@ mod tests {
             local detached = xml:InitScrollView('list', nil)
             assert(not detached:IsAutoDelete())
             assert(not pcall(function() xml:InitScrollView('unsupported', parent) end))
-        "#, "@scroll_view_test").unwrap();
+        "#,
+                "@scroll_view_test",
+            )
+            .unwrap();
     }
 
     #[test]

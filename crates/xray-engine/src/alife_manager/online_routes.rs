@@ -408,6 +408,7 @@ impl AlifeManager {
             let dt = available(id);
             if dt == 0.
                 || m.velocity != [0.; 3]
+                || self.combat.pending_contact(id)
                 || self.npc_combat_state(id).is_some_and(|(action, target)| {
                     action != NpcCombatAction::Idle || target.is_some()
                 })
@@ -510,6 +511,7 @@ impl AlifeManager {
                         && m.health > 0.
                         && self.entity_on_active_level(m)
                         && m.velocity == [0.; 3]
+                        && !self.combat.pending_contact(id)
                         && self
                             .npc_combat_state(id)
                             .is_none_or(|(_, target)| target.is_none())
@@ -583,6 +585,7 @@ impl AlifeManager {
             let dt = available(id);
             if dt == 0.
                 || unavailable.contains(&id)
+                || self.combat.pending_contact(id)
                 || self.npc_combat_state(id).is_some_and(|(action, target)| {
                     action != NpcCombatAction::Idle || target.is_some()
                 })

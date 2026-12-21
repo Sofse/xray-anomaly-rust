@@ -1130,15 +1130,22 @@ impl RenderBridge {
         }
         let mut posed = Vec::with_capacity(rest.len());
         for (part, material) in surfaces.into_iter().zip(rest) {
-            let vertices: Vec<_> = part.vertices.iter().map(|vertex| XRayVertex {
-                position: vertex.position,
-                normal: vertex.normal,
-                uv: vertex.uv,
-                tangent: vertex.tangent,
-            }).collect();
+            let vertices: Vec<_> = part
+                .vertices
+                .iter()
+                .map(|vertex| XRayVertex {
+                    position: vertex.position,
+                    normal: vertex.normal,
+                    uv: vertex.uv,
+                    tangent: vertex.tangent,
+                })
+                .collect();
             let mesh_handle = renderer.create_mesh(&vertices, &part.indices)?;
             self.posed_meshes.push(mesh_handle);
-            posed.push(GpuOgfSubMesh { mesh_handle, ..material.clone() });
+            posed.push(GpuOgfSubMesh {
+                mesh_handle,
+                ..material.clone()
+            });
         }
         Ok(Some(posed.into()))
     }
@@ -1223,12 +1230,15 @@ impl RenderBridge {
             let mut attachment = None;
             let mut at_animpoint = false;
             let surfaces = if ent.role == EntityRole::Stalker {
-                vfs.and_then(|fs| self.stalkers.pose(fs, alife, ent.id, inventory?, elapsed_sec))
-                    .map(|pose| {
-                        at_animpoint = pose.at_animpoint;
-                        attachment = pose.weapon;
-                        pose.surfaces
-                    })
+                vfs.and_then(|fs| {
+                    self.stalkers
+                        .pose(fs, alife, ent.id, inventory?, elapsed_sec)
+                })
+                .map(|pose| {
+                    at_animpoint = pose.at_animpoint;
+                    attachment = pose.weapon;
+                    pose.surfaces
+                })
             } else {
                 alife.npc_posed_surfaces(ent.id, elapsed_sec)
             };
@@ -1252,7 +1262,8 @@ impl RenderBridge {
                 visibility,
             });
             if animated && let Some(weapon) = attachment {
-                let submeshes = self.ensure_dynamic_ogf_cached(renderer, vfs, &weapon.visual, world, false)?;
+                let submeshes =
+                    self.ensure_dynamic_ogf_cached(renderer, vfs, &weapon.visual, world, false)?;
                 if !submeshes.is_empty() {
                     let transform = matrix_mul_43(&xf, &weapon.transform);
                     draws.push(DynamicDrawInstance {
@@ -1489,7 +1500,7 @@ impl RenderBridge {
 
         if draws
             .iter()
-            .any(|draw| matches!(draw, UiDraw::Texture { .. }))
+            .any(|draw| matches!(draw, UiDraw::Texture { .. } | UiDraw::FrameLine { .. }))
         {
             self.ensure_inventory_atlas(vfs);
         }
@@ -1508,6 +1519,18 @@ impl RenderBridge {
                     vp: viewport,
                 }
                 .draw_texture(name, *rect, *source, *color, *stretch),
+                UiDraw::FrameLine {
+                    name,
+                    rect,
+                    color,
+                    vertical,
+                } => MenuArt {
+                    renderer,
+                    vfs: Some(vfs),
+                    atlas: self.inventory_atlas.as_ref(),
+                    vp: viewport,
+                }
+                .draw_frame_line(name, *rect, *color, *vertical),
                 UiDraw::Text {
                     text,
                     font,
@@ -2052,27 +2075,36 @@ impl RenderBridge {
         let mut stats = FrameRenderStats::default();
         // Resolve DDS before starting the graphics command list. Texture uploads
         // may submit their own copy work. Only emit batches with a real atlas.
-        if let Some(hw)=hud_weapon.as_ref(){
-            for batch in hw.particles.batches(camera){
-                let Some(texture)=batch.texture.as_deref().and_then(|v|crate::hud_weapon::effects::WeaponParticles::textures(v).next()) else{continue;};
-                let Some(index)=try_load_vfs_texture(renderer,vfs,texture) else{continue;};
-                let blend_mode=match batch.shader.as_deref(){
-                    Some(r"particles\add"|r"particles\alpha_add"|r"particles\xadd")=>1,
-                    Some(r"particles\xdistort")=>continue,
-                    _=>0,
+        if let Some(hw) = hud_weapon.as_ref() {
+            for batch in hw.particles.batches(camera) {
+                let Some(texture) = batch
+                    .texture
+                    .as_deref()
+                    .and_then(|v| crate::hud_weapon::effects::WeaponParticles::textures(v).next())
+                else {
+                    continue;
                 };
-                stats.weapon_particle_instances_drawn+=batch.instances.len() as u32;
-                self.frame_particles.extend(batch.instances.into_iter().map(|p|GpuParticleInstance{
-                    position:p.center,
-                    rotation:p.rotation_rad,
-                    size:p.half_size.map(|x|2.*x),
-                    color:p.color_rgba,
-                    texture_index:index.0,
-                    uv_min:p.uv_min,
-                    uv_max:p.uv_max,
-                    blend_mode,
-                    ..Default::default()
-                }));
+                let Some(index) = try_load_vfs_texture(renderer, vfs, texture) else {
+                    continue;
+                };
+                let blend_mode = match batch.shader.as_deref() {
+                    Some(r"particles\add" | r"particles\alpha_add" | r"particles\xadd") => 1,
+                    Some(r"particles\xdistort") => continue,
+                    _ => 0,
+                };
+                stats.weapon_particle_instances_drawn += batch.instances.len() as u32;
+                self.frame_particles
+                    .extend(batch.instances.into_iter().map(|p| GpuParticleInstance {
+                        position: p.center,
+                        rotation: p.rotation_rad,
+                        size: p.half_size.map(|x| 2. * x),
+                        color: p.color_rgba,
+                        texture_index: index.0,
+                        uv_min: p.uv_min,
+                        uv_max: p.uv_max,
+                        blend_mode,
+                        ..Default::default()
+                    }));
             }
         }
         let cam_constants = camera.to_render_constants();
@@ -2159,7 +2191,9 @@ impl RenderBridge {
         let mut hud_draws = hud_weapon
             .as_deref_mut()
             .filter(|weapon| {
-                weapon.mounted.is_none() && scope_layers.is_none() && (self.show_hud_weapon || weapon.backpack_blocks_input())
+                weapon.mounted.is_none()
+                    && scope_layers.is_none()
+                    && (self.show_hud_weapon || weapon.backpack_blocks_input())
             })
             .and_then(|weapon| self.prepare_hud_draws(renderer, weapon, camera, vfs));
 
@@ -2250,8 +2284,12 @@ impl RenderBridge {
                 stats.gbuffer_animated_draws += u32::from(inst.animated);
                 stats.gbuffer_animpoint_draws += u32::from(inst.at_animpoint);
                 match inst.weapon_posture {
-                    Some(xray_script::WeaponPosture::InHand) => stats.gbuffer_held_weapon_draws += 1,
-                    Some(xray_script::WeaponPosture::Strapped) => stats.gbuffer_strapped_weapon_draws += 1,
+                    Some(xray_script::WeaponPosture::InHand) => {
+                        stats.gbuffer_held_weapon_draws += 1
+                    }
+                    Some(xray_script::WeaponPosture::Strapped) => {
+                        stats.gbuffer_strapped_weapon_draws += 1
+                    }
                     _ => {}
                 }
             }

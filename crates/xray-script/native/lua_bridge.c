@@ -258,6 +258,18 @@ static int emit_text(lua_State *L)
     return 0;
 }
 
+void xray_rust_ui_frame_line(void *, const char *, const float *, unsigned, int);
+
+static int emit_frame_line(lua_State *L)
+{
+    const char *name = luaL_checkstring(L, 1);
+    float rect[4];
+    ui_rect(L, 2, rect);
+    unsigned color = (unsigned)luaL_checkinteger(L, 6);
+    xray_rust_ui_frame_line(binding_host(L), name, rect, color, lua_toboolean(L, 7));
+    return 0;
+}
+
 static int protected_collect_ui(lua_State *L)
 {
     void *host = lua_touserdata(L, 1);
@@ -266,7 +278,9 @@ static int protected_collect_ui(lua_State *L)
     lua_pushcclosure(L, emit_texture, 1);
     lua_pushlightuserdata(L, host);
     lua_pushcclosure(L, emit_text, 1);
-    lua_call(L, 2, 0);
+    lua_pushlightuserdata(L, host);
+    lua_pushcclosure(L, emit_frame_line, 1);
+    lua_call(L, 3, 0);
     return 0;
 }
 

@@ -4,6 +4,19 @@
 
 Le dépôt bac à sable (`ac27fc6`, 7 597 fichiers) n’a **pas** été fusionné dans GitHub. L’audit montre que `ai-development` possède déjà des sur-ensembles : `npc_combat`, escouades ALife, `relations.rs`. Seuls la documentation `parity/*`, `set_entity_level_origin` et un test unitaire sur la formule `switch_distance`/`switch_factor` ont été ajoutés sur `parity/recovery-integration`. Rapport : [`parity/integration/INTEGRATION_REPORT.md`](../parity/integration/INTEGRATION_REPORT.md).
 
+## Checkpoint WIP local (21 décembre 2026)
+
+| Domaine | État | Preuve |
+| --- | --- | --- |
+| Mémoire PNJ (`memory.rs`) | Intégré | `cargo test -p xray-engine` (combat suites) |
+| Menu pause / chargement Lua | Intégré | `engine_lifecycle`, `anomaly_bootstrap_probe` |
+| Listage sauvegardes VFS | Intégré | `save_files.rs` + sonde bootstrap |
+| Bindings touches stock | Intégré | `input.rs` + `escape_pauses_the_level…` |
+| Boar animations LTX/OGF | Source ajoutée, non câblée | `npc_combat/boar.rs` sans `mod boar` |
+| Parcours jouable visible | Documenté seulement | [`RELEASE_PLAYABLE_VALIDATION.md`](RELEASE_PLAYABLE_VALIDATION.md) |
+
+Pas de validation Anomaly live revendiquée pour ce checkpoint (`XRAY_ANOMALY_ROOT` optionnel sur les tests stock).
+
 ## Attaques sautées des mutants en ligne
 
 [Le suivi des sauts](AI_PARITY_IMPLEMENTATION.md#attaques-sautées) couvre le chien, le chat et le pseudochien. L’IA vérifie le contact visuel, la portée, la hauteur, le cap et le délai avant de prendre la main sur le déplacement. Une fois le mutant en vol, la disparition de la cible laisse la gravité agir jusqu’au sol. Les capacités psychiques et les sauts de rotation restent à porter.
@@ -61,6 +74,12 @@ The [installed-data test](RAPPORT_ALIFE_LUA_TASKS.md) covers the original squad 
 Au Cordon, l’hôte utilise les scripts Lua d’Anomaly pour créer des groupes de stalkers, de bandits et de mutants. En ligne, les membres suivent les liens de `level.ai`. La sauvegarde conserve les délais de réapparition et l’origine de chaque groupe. La sélection des tâches Lua fonctionne sur les 21 Smart Terrains du Cordon. Le test redémarre le moteur pendant le déplacement et vérifie la réservation après reprise. Les anciennes mentions de l’échec d’import de `sim_squad_scripted` décrivent les versions précédentes.
 
 [Feuille de route des priorités stratégiques du portage](ROADMAP_PRIORITES_STRATEGIQUES.md) — 18 décembre 2026.
+
+## Validation Release du parcours solo
+
+La Release a affiché le menu original sous DX12 et atteint le Cordon via les clics **New game** et **Start**. F5 a écrit la paire SCOP/SCOC dans un profil isolé. Le menu a fermé le processus avec un code 0. Last save a ensuite repris une copie de la sauvegarde du test dans un second processus DX12, avec le Fort équipé à 0/12 et le bandage au sol. Le dialogue Chargement s'ouvre dans le test stock et la sélection déclenche la commande de reprise. Le cadre XML d'Options est soumis sous DX12 masqué. L'ouverture complète d'Options s'arrête sur `InitKeyBinding`. [Validation Release](RELEASE_PLAYABLE_VALIDATION.md)
+
+Les diagnostics historiques sur la classe manquante ont précédé le travail local sur les escouades. La sonde actuelle charge `sim_squad_scripted` avec zéro erreur de namespace. Le test moteur vérifie une création explicite depuis Lua avec inscription dans ALife et dans `sim_board`, ainsi que les mutations de membres. Le peuplement autonome et la reconstruction des groupes Lua depuis une sauvegarde restent ouverts.
 
 ## Armes solo et munitions — 19 décembre 2026
 

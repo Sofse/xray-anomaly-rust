@@ -16,6 +16,8 @@ La [carte des API Lua](docs/LUA_API_DEPENDENCIES.md) relie les scripts installé
 
 Récupération parité (2026-12-21) : les prototypes du bac à sable `ac27fc6` n’ont **pas** été fusionnés en bloc ; voir [`parity/integration/INTEGRATION_REPORT.md`](parity/integration/INTEGRATION_REPORT.md). La branche GitHub `ai-development` contient déjà l’IA stalker/mutant via `npc_combat` et les escouades.
 
+WIP récent sur `ai-development` : persistance mémoire PNJ, liste des sauvegardes pour le menu Lua, bindings pause avec repli sur touches par défaut, et bilan du parcours jouable dans [`docs/RELEASE_PLAYABLE_VALIDATION.md`](docs/RELEASE_PLAYABLE_VALIDATION.md) (observations en fenêtre, sans parité live automatisée).
+
 Le rendu des stalkers et des mutants suit désormais l’orientation utilisée par la navigation et le combat. À son apparition, le joueur devient détectable par l’IA. Le test du Cordon vérifie la poursuite et les dégâts de morsure sans forcer le joueur en ligne. Le résultat visuel reste à confirmer en jeu.
 
 Les scripts Lua originaux peuvent [retrouver un objet client](docs/LIVE_OBJECT_API_IMPLEMENTATION.md) et lire sa position et son vertex de navigation. Les tests sur données installées couvrent la création d’escouade, le déplacement, la suppression d’un objet, la restauration et le changement de niveau. Des écarts subsistent à l’apparition face au C++.

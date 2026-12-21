@@ -1523,9 +1523,15 @@ mod tests {
         eprintln!("Traveling mutant group {id} members {members:?}");
         // All squads can find a slot even with the same Lua seed. Make a real
         // target selection fail for a second squad before saving the retry clock.
-        let waiting = ids.iter().copied().find(|&other| other != id && sim.squad_smart(other).is_some()).unwrap();
+        let waiting = ids
+            .iter()
+            .copied()
+            .find(|&other| other != id && sim.squad_smart(other).is_some())
+            .unwrap();
         rt.cancel_cordon_task(waiting).unwrap();
-        rt.scripts.execute(br#"
+        rt.scripts
+            .execute(
+                br#"
             local locks = {}
             for _,entry in pairs(SIMBOARD.smarts) do
                 local smart = entry.smrt
@@ -1536,10 +1542,18 @@ mod tests {
                 for _,v in ipairs(locks) do v[1].locked = v[2] end
                 debug.getregistry()["test.restore_locks"] = nil
             end
-        "#, "@close_targets").unwrap();
+        "#,
+                "@close_targets",
+            )
+            .unwrap();
         rt.alife.as_mut().unwrap().game_time_ms += 1_000;
         rt.tick_cordon_population();
-        rt.scripts.execute(br#"debug.getregistry()["test.restore_locks"]()"#, "@open_targets").unwrap();
+        rt.scripts
+            .execute(
+                br#"debug.getregistry()["test.restore_locks"]()"#,
+                "@open_targets",
+            )
+            .unwrap();
         let sim = rt.alife.as_ref().unwrap();
         let state = |sim: &AlifeManager| {
             sim.extra_chunks
@@ -2005,13 +2019,14 @@ mod tests {
         let mut hit = false;
         let mut retreated = false;
         let mut saw_retreat = false;
+        let mut clock_origin = 0.;
         let mut stages = BTreeSet::new();
         let mut jumped = BTreeSet::new();
         let mut airborne = BTreeSet::new();
         let jumping = matches!(species, "dog" | "cat" | "pseudodog");
         for tick in 1..=600 {
             let dt = 1. / 60.;
-            let now = tick as f32 * dt;
+            let now = tick as f32 * dt - clock_origin;
             let frame = CombatFrame {
                 now,
                 dt,
@@ -2146,6 +2161,18 @@ mod tests {
                     sim.apply_npc_melee_hit(source, victim, power, now);
                     hit = true;
                 }
+            }
+            if retreated && clock_origin == 0. {
+                // Reload in the middle of retreat. Losing the hit here
+                // would leave this flesh fleeing from the player.
+                let bytes = sim.export_to_scop(None).to_bytes().unwrap();
+                *sim = AlifeManager::from_scop_bytes(&bytes).unwrap();
+                sim.restore_game_graph(&vfs);
+                sim.set_spatial_level(&world.level_dir, true);
+                assert_eq!(sim.squad_destination(group), Some(goal));
+                assert!(sim.entities[&leader].health < 1.);
+                clock_origin = now;
+                eprintln!("Reloaded wounded flesh {leader} before counterattack");
             }
             if species == "pseudodog" && airborne.contains(&leader) && hit {
                 sim.entities.get_mut(&actor).unwrap().health = 0.;

@@ -104,13 +104,16 @@ impl AlifeManager {
         if self.active_level.as_ref() != Some(&level) {
             self.retired_clients
                 .extend(self.entities.values().filter(|e| e.online).map(|e| e.id));
-            self.reset_npc_combat();
-            // First attachment must keep destinations decoded from SCOP.
+            // First attachment must keep pending contacts and destinations decoded from SCOP.
             if self.active_level.is_some() {
+                self.reset_npc_combat();
                 self.online_routes = Default::default();
             }
+            self.active_level = Some(level);
+            // Loaded items are built before level attachment. An NPC's
+            // equipment must be online before the first tactical decision.
+            self.update_item_levels();
         }
-        self.active_level = Some(level);
         self.has_level_ai = has_level_ai;
     }
 

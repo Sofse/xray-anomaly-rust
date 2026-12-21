@@ -434,6 +434,7 @@ impl AlifeManager {
                 inventory_switch |= member.role == EntityRole::Stalker && member.online != online;
                 if member.online && !online {
                     self.retired_clients.insert(mid);
+                    self.combat.remove(mid);
                     self.online_routes.retire(mid);
                 }
                 member.dirty_net_sync |= member.online != online;

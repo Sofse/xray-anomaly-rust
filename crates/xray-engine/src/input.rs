@@ -25,6 +25,59 @@ pub enum Action {
     Slot6,
     PrimaryFire,
     SecondaryFire,
+    QuickSave,
+}
+
+impl Action {
+    const ALL: [Self; 21] = [
+        Self::MoveForward,
+        Self::MoveBackward,
+        Self::MoveLeft,
+        Self::MoveRight,
+        Self::Jump,
+        Self::Sprint,
+        Self::Crouch,
+        Self::Use,
+        Self::Reload,
+        Self::Inventory,
+        Self::Pda,
+        Self::Menu,
+        Self::Slot1,
+        Self::Slot2,
+        Self::Slot3,
+        Self::Slot4,
+        Self::Slot5,
+        Self::Slot6,
+        Self::PrimaryFire,
+        Self::SecondaryFire,
+        Self::QuickSave,
+    ];
+
+    fn xray_name(self) -> &'static str {
+        match self {
+            Self::MoveForward => "forward",
+            Self::MoveBackward => "back",
+            Self::MoveLeft => "lstrafe",
+            Self::MoveRight => "rstrafe",
+            Self::Jump => "jump",
+            Self::Sprint => "accel",
+            Self::Crouch => "crouch",
+            Self::Use => "use",
+            Self::Reload => "wpn_reload",
+            Self::Inventory => "inventory",
+            Self::Pda => "active_jobs",
+            Self::Menu => "quit",
+            Self::Slot1 => "wpn_1",
+            Self::Slot2 => "wpn_2",
+            Self::Slot3 => "wpn_3",
+            Self::Slot4 => "wpn_4",
+            Self::Slot5 => "wpn_5",
+            Self::Slot6 => "wpn_6",
+            Self::PrimaryFire => "wpn_fire",
+            Self::SecondaryFire => "wpn_zoom",
+            Self::QuickSave => "quick_save",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -41,6 +94,8 @@ pub struct EngineInput {
     key_just_pressed: [bool; 256],
     key_just_released: [bool; 256],
     key_scan: [Option<u8>; 256],
+    action_codes: [Option<[i32; 2]>; Action::ALL.len()],
+    combat_blocked: bool,
     text_input: Vec<u16>,
 
     // Mouse button states
@@ -101,6 +156,8 @@ impl EngineInput {
             key_just_pressed: [false; 256],
             key_just_released: [false; 256],
             key_scan: [None; 256],
+            action_codes: [None; Action::ALL.len()],
+            combat_blocked: false,
             text_input: Vec::new(),
             mouse_down: [false; 3],
             mouse_just_pressed: [false; 3],
@@ -124,8 +181,12 @@ impl EngineInput {
         self.wheel_delta = 0.0;
     }
 
-    pub(crate) fn on_text_input(&mut self, unit: u16) { self.text_input.push(unit); }
-    pub(crate) fn text_input(&self) -> &[u16] { &self.text_input }
+    pub(crate) fn on_text_input(&mut self, unit: u16) {
+        self.text_input.push(unit);
+    }
+    pub(crate) fn text_input(&self) -> &[u16] {
+        &self.text_input
+    }
 
     /// Record a key down event
     pub fn on_key_down(&mut self, vk: usize) {
@@ -274,6 +335,7 @@ impl EngineInput {
     /// Return a cloned input snapshot with weapon firing / aiming / slot keys cleared while modal UI is active.
     pub fn without_combat_inputs(&self) -> Self {
         let mut copy = self.clone();
+        copy.combat_blocked = true;
         copy.mouse_down = [false; 3];
         copy.mouse_just_pressed = [false; 3];
         copy.mouse_just_released = [false; 3];
@@ -297,8 +359,68 @@ impl EngineInput {
         copy
     }
 
+    pub(crate) fn apply_xray_bindings(&mut self, scripts: &xray_script::ScriptEngine) {
+        for action in Action::ALL {
+            self.action_codes[action as usize] = scripts.gameplay_key_codes(action.xray_name());
+        }
+    }
+
+    pub(crate) fn dik_for_virtual_key(&self, vk: usize) -> Option<u8> {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC_EX, MapVirtualKeyW};
+        self.physical_scan(vk).or_else(|| {
+            let code = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC_EX) };
+            (code != 0).then(|| code as u8 | if code > 255 { 0x80 } else { 0 })
+        })
+    }
+
+    fn bindings_active(&self, action: Action) -> bool {
+        self.action_codes[action as usize].is_some_and(|codes| codes.iter().any(|&code| code != 0))
+    }
+
+    fn mapped_action(&self, action: Action, pressed: bool) -> Option<bool> {
+        let codes = self.action_codes[action as usize]?;
+        if self.combat_blocked
+            && matches!(
+                action,
+                Action::PrimaryFire
+                    | Action::SecondaryFire
+                    | Action::Reload
+                    | Action::Slot1
+                    | Action::Slot2
+                    | Action::Slot3
+                    | Action::Slot4
+                    | Action::Slot5
+                    | Action::Slot6
+            )
+        {
+            return Some(false);
+        }
+        let keys = if pressed {
+            &self.key_just_pressed
+        } else {
+            &self.key_down
+        };
+        let buttons = if pressed {
+            &self.mouse_just_pressed
+        } else {
+            &self.mouse_down
+        };
+        Some(codes.into_iter().any(|code| {
+            match code {
+                337..=339 => buttons[(code - 337) as usize],
+                1..=255 => keys.iter().enumerate().any(|(vk, &active)| {
+                    active && self.dik_for_virtual_key(vk) == Some(code as u8)
+                }),
+                _ => false,
+            }
+        }))
+    }
+
     /// Check if action is currently active
     pub fn is_action_down(&self, action: Action) -> bool {
+        if self.bindings_active(action) {
+            return self.mapped_action(action, false).unwrap_or(false);
+        }
         match action {
             Action::MoveForward => self.is_key_down(Self::VK_KEY_W),
             Action::MoveBackward => self.is_key_down(Self::VK_KEY_S),
@@ -320,11 +442,15 @@ impl EngineInput {
             Action::Slot6 => self.is_key_down(Self::VK_KEY_6),
             Action::PrimaryFire => self.is_mouse_down(MouseButton::Left),
             Action::SecondaryFire => self.is_mouse_down(MouseButton::Right),
+            Action::QuickSave => self.is_key_down(Self::VK_F5),
         }
     }
 
     /// Check if action was triggered this frame
     pub fn is_action_just_pressed(&self, action: Action) -> bool {
+        if self.bindings_active(action) {
+            return self.mapped_action(action, true).unwrap_or(false);
+        }
         match action {
             Action::MoveForward => self.is_key_just_pressed(Self::VK_KEY_W),
             Action::MoveBackward => self.is_key_just_pressed(Self::VK_KEY_S),
@@ -348,6 +474,7 @@ impl EngineInput {
             Action::Slot6 => self.is_key_just_pressed(Self::VK_KEY_6),
             Action::PrimaryFire => self.is_mouse_just_pressed(MouseButton::Left),
             Action::SecondaryFire => self.is_mouse_just_pressed(MouseButton::Right),
+            Action::QuickSave => self.is_key_just_pressed(Self::VK_F5),
         }
     }
 

@@ -25,6 +25,45 @@ fn inspect_stock_anomaly_bootstrap_inputs() {
         .bootstrap_anomaly("-fsltx stock")
         .expect("run ordered Anomaly script bootstrap");
 
+    for (name, seconds) in [("xray_probe_old.scop", 1000), ("xray_probe_new.scop", 2000)] {
+        vfs.write_mounted_file(&format!("$app_data_root$/savedgames/{name}"), b"fixture")
+            .unwrap();
+        let xray_vfs::VfsSource::LooseFile(path) =
+            vfs.resolve(&format!("savedgames/{name}")).unwrap()
+        else {
+            panic!("expected a loose save fixture");
+        };
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds)),
+            )
+            .unwrap();
+    }
+    scripts
+        .execute(
+            br#"
+        local flags = bit_or(FS.FS_ListFiles, FS.FS_RootOnly)
+        local result = getFS():file_list_open_ex("$game_saves$", flags, "xray_probe_new.scop")
+        assert(result:Size() == 1 and result:GetAt(0):NameFull() == "xray_probe_new.scop")
+        assert(result:GetAt(1) == nil)
+        local saves = getFS():file_list_open_ex("$game_saves$", flags, "*.scop")
+        saves:Sort(FS.FS_sort_by_modif_down)
+        local newer, older
+        for index = 0, saves:Size() - 1 do
+            local name = saves:GetAt(index):NameFull()
+            if name == "xray_probe_new.scop" then newer = index end
+            if name == "xray_probe_old.scop" then older = index end
+        end
+        assert(newer and older and newer < older)
+    "#,
+            "@verify_stock_save_list.script",
+        )
+        .unwrap();
+
     eprintln!("{:#?}", report.namespace_failures);
     assert_eq!(report.executed_registrators, report.class_registrators);
     assert_eq!(report.common_scripts, ["_G"]);
@@ -53,40 +92,102 @@ fn inspect_stock_anomaly_bootstrap_inputs() {
     assert!(report.object_factory_ids_complete);
     // All 18 stock weapon creator pairs (including `wpn_pm_s` and `wpn_auto_shotgun_s`) and
     // `script_actor` (`S_ACTOR`) are now registered through the real client/server factory path.
-    assert!(report.factory_entries.iter().any(|(_, name)| name == "script_actor"));
-    assert!(report.factory_entries.iter().any(|(id, _)| id == "S_ACTOR "));
-    assert!(report.factory_entries.iter().any(|(_, name)| name == "wpn_pm_s"));
-    assert!(report.factory_entries.iter().any(|(_, name)| name == "wpn_auto_shotgun_s"));
-    assert!(report.factory_entries.iter().any(|(id, _)| id == "WP_ASHTG"));
+    assert!(
+        report
+            .factory_entries
+            .iter()
+            .any(|(_, name)| name == "script_actor")
+    );
+    assert!(
+        report
+            .factory_entries
+            .iter()
+            .any(|(id, _)| id == "S_ACTOR ")
+    );
+    assert!(
+        report
+            .factory_entries
+            .iter()
+            .any(|(_, name)| name == "wpn_pm_s")
+    );
+    assert!(
+        report
+            .factory_entries
+            .iter()
+            .any(|(_, name)| name == "wpn_auto_shotgun_s")
+    );
+    assert!(
+        report
+            .factory_entries
+            .iter()
+            .any(|(id, _)| id == "WP_ASHTG")
+    );
     for namespace in ["game_registrator", "smart_terrain", "se_stalker"] {
-        assert!(report.loaded_namespaces.iter().any(|name|name==namespace));
+        assert!(
+            report
+                .loaded_namespaces
+                .iter()
+                .any(|name| name == namespace)
+        );
     }
     assert_eq!(
         report.missing_object_factory_classes[0],
         "Cannot register class ce_smart_zone"
     );
-    assert!(!report.namespace_failures.iter().any(|diagnostic| {
-        diagnostic.starts_with("sim_squad_scripted:")
-    }));
-    assert!(report.loaded_namespaces.iter().any(|name| name == "sim_squad_scripted"));
-    assert!(report.factory_entries.iter().any(|(id, name)| {
-        id == "ON_OFF_S" && name == "online_offline_group_s"
-    }));
+    assert!(
+        !report
+            .namespace_failures
+            .iter()
+            .any(|diagnostic| { diagnostic.starts_with("sim_squad_scripted:") })
+    );
+    assert!(
+        report
+            .loaded_namespaces
+            .iter()
+            .any(|name| name == "sim_squad_scripted")
+    );
+    assert!(
+        report
+            .factory_entries
+            .iter()
+            .any(|(id, name)| { id == "ON_OFF_S" && name == "online_offline_group_s" })
+    );
     assert!(
         report
             .globals_before_scripts
             .iter()
             .any(|export| { export.starts_with("cse_alife_online_offline_group:") })
     );
-    for (id, label) in [("SMRTTRRN","smart_terrain"), ("AI_STL_S","script_stalker")] {
-        assert!(report.factory_entries.iter().any(|(key,name)|key==id && name==label));
+    for (id, label) in [
+        ("SMRTTRRN", "smart_terrain"),
+        ("AI_STL_S", "script_stalker"),
+    ] {
+        assert!(
+            report
+                .factory_entries
+                .iter()
+                .any(|(key, name)| key == id && name == label)
+        );
     }
-    assert!(report.loaded_namespaces.iter().any(|name| name=="se_monster"));
-    for (class, section) in [("SM_DOG_S","dog_weak"), ("SM_BOARW","boar_normal"), ("SM_FLESH","flesh_01a_weak")] {
+    assert!(
+        report
+            .loaded_namespaces
+            .iter()
+            .any(|name| name == "se_monster")
+    );
+    for (class, section) in [
+        ("SM_DOG_S", "dog_weak"),
+        ("SM_BOARW", "boar_normal"),
+        ("SM_FLESH", "flesh_01a_weak"),
+    ] {
         assert!(scripts.has_factory_class(class));
         let cls = scripts.create_server_object(class, section, 246).unwrap();
-        scripts.sync_server_object(246,246,u16::MAX,cls,section,[0.;3],[0.;3]).unwrap();
-        scripts.execute(br#"
+        scripts
+            .sync_server_object(246, 246, u16::MAX, cls, section, [0.; 3], [0.; 3])
+            .unwrap();
+        scripts
+            .execute(
+                br#"
             local n=debug.getregistry()["xray.engine.server_objects"][246]
             assert(n.id==246 and n.group_id==65535 and n:smart_terrain_id()==65535)
             n:on_before_register()
@@ -94,7 +195,10 @@ fn inspect_stock_anomaly_bootstrap_inputs() {
             assert(not n:brain().independent_tasks and db.offline_objects[246])
             n:on_unregister()
             assert(not db.offline_objects[246])
-        "#, "@stock_monster.script").unwrap();
+        "#,
+                "@stock_monster.script",
+            )
+            .unwrap();
         assert!(scripts.destroy_server_object(246).unwrap());
     }
     let squad = 248;
@@ -103,11 +207,20 @@ fn inspect_stock_anomaly_bootstrap_inputs() {
         .create_server_object("ON_OFF_S", section, squad)
         .expect("construct stock scripted squad through the registered factory");
     scripts
-        .sync_server_object(squad, squad, u16::MAX, scripts.script_clsid_index("ON_OFF_S").unwrap(),
-                            section, [0.; 3], [0.; 3])
+        .sync_server_object(
+            squad,
+            squad,
+            u16::MAX,
+            scripts.script_clsid_index("ON_OFF_S").unwrap(),
+            section,
+            [0.; 3],
+            [0.; 3],
+        )
         .unwrap();
     scripts.set_alife_active(true);
-    scripts.execute(br#"
+    scripts
+        .execute(
+            br#"
         local group = alife_object(248)
         assert(group == debug.getregistry()['xray.engine.server_objects'][248])
         assert(alife():object(65535) == nil and alife():object(247) == nil)
@@ -116,9 +229,17 @@ fn inspect_stock_anomaly_bootstrap_inputs() {
         assert(group:npc_count() == 0 and group:commander_id() == 65535)
         assert(not group:used_ai_locations())
         for member in group:squad_members() do error(member.id) end
-    "#, "@verify_stock_squad_factory.script").unwrap();
+    "#,
+            "@verify_stock_squad_factory.script",
+        )
+        .unwrap();
     scripts.register_server_squad(squad).unwrap();
-    scripts.execute(b"assert(sim_board.get_sim_board().squads[248])", "@test_stock_sim_board.script").unwrap();
+    scripts
+        .execute(
+            b"assert(sim_board.get_sim_board().squads[248])",
+            "@test_stock_sim_board.script",
+        )
+        .unwrap();
     let mut group_state = xray_formats::spawns::AlifeOnlineOfflineGroupState {
         alife: xray_formats::spawns::AlifeObjectState {
             game_vertex_id: 0,
@@ -135,14 +256,19 @@ fn inspect_stock_anomaly_bootstrap_inputs() {
         trailing: Vec::new(),
     };
     scripts.sync_server_squad(squad, &group_state).unwrap();
-    scripts.execute(br#"
+    scripts
+        .execute(
+            br#"
         local group = debug.getregistry()['xray.engine.server_objects'][248]
         assert(group:npc_count() == 2 and group:commander_id() == 317)
         assert(group:used_ai_locations())
         local ids = {}
         for member in group:squad_members() do ids[#ids+1] = member.id end
         assert(ids[1] == 317 and ids[2] == 402 and ids[3] == nil)
-    "#, "@verify_stock_squad_members.script").unwrap();
+    "#,
+            "@verify_stock_squad_members.script",
+        )
+        .unwrap();
     group_state.member_ids.clear();
     scripts.sync_server_squad(squad, &group_state).unwrap();
     scripts.execute(br#"
@@ -151,7 +277,12 @@ fn inspect_stock_anomaly_bootstrap_inputs() {
     "#, "@verify_stock_squad_members_removed.script").unwrap();
     scripts.unregister_server_squad(squad).unwrap();
     assert!(scripts.destroy_server_object(squad).unwrap());
-    scripts.execute(b"assert(alife_object(248) == nil and sim_board.get_sim_board().squads[248] == nil)", "@verify_stock_squad_lookup_after_release.script").unwrap();
+    scripts
+        .execute(
+            b"assert(alife_object(248) == nil and sim_board.get_sim_board().squads[248] == nil)",
+            "@verify_stock_squad_lookup_after_release.script",
+        )
+        .unwrap();
     scripts.set_alife_active(false);
     let destination = vfs.update_path("$game_config$", "axr_options.ltx").unwrap();
     let written = std::fs::read(&destination).expect("bootstrap persists options in the overlay");
@@ -230,7 +361,10 @@ fn inspect_stock_anomaly_bootstrap_inputs() {
             .any(|command| command == "r__clear_models_on_unload 0")
     );
     assert!(
-        report.factory_entries.iter().any(|(_, name)| name == "script_actor"),
+        report
+            .factory_entries
+            .iter()
+            .any(|(_, name)| name == "script_actor"),
         "S_ACTOR / script_actor should now be registered via CActor and se_actor.se_actor"
     );
     scripts
