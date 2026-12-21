@@ -90,14 +90,19 @@ impl CombatState {
 
     pub(super) fn attach_memory(&mut self, frame: &CombatFrame<'_, '_>, manager: &AlifeManager) {
         let Some(graph) = frame.graph else {
-            self.memory = Memory::default();
+            // Combat may run before game.graph is restored; keep deferred MEM1 rows.
             return;
         };
         let saved = std::mem::take(&mut self.memory.pending);
         self.memory.now = frame.now;
-        let old = self.memory.guid.replace(graph.header.guid);
-        if old != self.memory.guid {
-            return;
+        let current = graph.header.guid;
+        match self.memory.guid {
+            Some(existing) if existing != current => {
+                // MEM1 chunk targets another game.graph — drop stale observations.
+                return;
+            }
+            None => self.memory.guid = Some(current),
+            Some(_) => {}
         }
         for Record {
             owner,
