@@ -12,7 +12,8 @@ Le dépôt bac à sable (`ac27fc6`, 7 597 fichiers) n’a **pas** été fusion
 | Menu pause / chargement Lua | Intégré | `engine_lifecycle`, `anomaly_bootstrap_probe` |
 | Listage sauvegardes VFS | Intégré | `save_files.rs` + sonde bootstrap |
 | Bindings touches stock | Intégré | `input.rs` + `escape_pauses_the_level…` |
-| Boar animations LTX/OGF | Source ajoutée, non câblée | `npc_combat/boar.rs` sans `mod boar` |
+| Boar animations LTX/OGF | Intégré (chantier B) | `npc_combat/boar.rs` + `plan_boar_action` |
+| Bloodsucker camouflage (priority B) | Intégré | `npc_combat/bloodsucker.rs` — perception tracks, pas de bit `weapon_state` |
 | Parcours jouable visible | Documenté seulement | [`RELEASE_PLAYABLE_VALIDATION.md`](RELEASE_PLAYABLE_VALIDATION.md) |
 
 Pas de validation Anomaly live revendiquée pour ce checkpoint (`XRAY_ANOMALY_ROOT` optionnel sur les tests stock).

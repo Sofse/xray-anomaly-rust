@@ -71,6 +71,7 @@ struct Brain {
     controller: Option<StalkerController>,
     monster: Option<monster::MonsterState>,
     boar: Option<boar::BoarState>,
+    bloodsucker_visibility: Option<bloodsucker::VisibilityState>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -724,7 +725,19 @@ impl AlifeManager {
         }
         let mut monsters = BTreeMap::new();
         let mut boars = BTreeMap::new();
+        let mut bloodsuckers = BTreeSet::new();
         let mut unprofiled_mutants = BTreeSet::new();
+        for entity in self
+            .entities
+            .values()
+            .filter(|e| e.role == EntityRole::Mutant && is_present(e))
+        {
+            let species = frame.settings.read_str(&entity.section, "species");
+            if bloodsucker::entity_is_bloodsucker(&entity.section, species) {
+                bloodsuckers.insert(entity.id);
+                continue;
+            }
+        }
         if let Some(vfs) = frame.vfs {
             for entity in self
                 .entities
@@ -732,7 +745,7 @@ impl AlifeManager {
                 .filter(|e| e.role == EntityRole::Mutant && is_present(e))
             {
                 let species = frame.settings.read_str(&entity.section, "species");
-                if !combat_mutant_species(species) {
+                if bloodsuckers.contains(&entity.id) || !combat_mutant_species(species) {
                     continue;
                 }
                 let visual = entity
@@ -785,7 +798,8 @@ impl AlifeManager {
                 (e.role == EntityRole::Stalker
                     || monsters.contains_key(&e.id)
                     || boars.contains_key(&e.id)
-                    || unprofiled_mutants.contains(&e.id))
+                    || unprofiled_mutants.contains(&e.id)
+                    || bloodsuckers.contains(&e.id))
                     && is_present(e)
             })
             .map(|e| e.id)
@@ -905,7 +919,8 @@ impl AlifeManager {
             let boar_profile = boars
                 .get(&id)
                 .and_then(|key| state.boar_profiles[key].as_ref());
-            let unprofiled = unprofiled_mutants.contains(&id);
+            let is_bloodsucker = bloodsuckers.contains(&id);
+            let unprofiled = unprofiled_mutants.contains(&id) || is_bloodsucker;
             let mutant = profile.is_some() || boar_profile.is_some() || unprofiled;
             let can_detour = state.brains.get(&id).is_some_and(|brain| {
                 brain.due(frame.now)
@@ -1047,6 +1062,23 @@ impl AlifeManager {
                         }
                     }
                 } else if unprofiled {
+                    if is_bloodsucker {
+                        brain.bloodsucker_visibility = Some(
+                            if let Some(target) = brain.target {
+                                let dist = bloodsucker::horizontal_distance(
+                                    self.entities[&id].position,
+                                    target.position,
+                                );
+                                bloodsucker::visibility_from_enemy_distance(
+                                    frame.settings,
+                                    &self.entities[&id].section,
+                                    dist,
+                                )
+                            } else {
+                                bloodsucker::VisibilityState::Full
+                            },
+                        );
+                    }
                     self.plan_unprofiled_mutant(id, brain, frame, workspace);
                 } else {
                     let panic = brain.target.is_some()
@@ -1235,7 +1267,7 @@ impl AlifeManager {
         frame: &CombatFrame<'_, '_>,
         workspace: &mut AiSearchWorkspace,
     ) {
-        // Bloodsucker / snork / etc.: generic pursuit only — no cloak PPE or psychic stubs.
+        // Bloodsucker: generic pursuit; camouflage affects observer tracks only (no weapon_state).
         let Some(target) = brain.target else {
             brain.clear_order();
             return;
@@ -1294,6 +1326,18 @@ impl AlifeManager {
             };
             if check_ray && !visible_ray(frame, eye, center, vision.transparency_threshold) {
                 sight = Sight::Lost;
+            }
+            let other_section = &self.entities[&other.id].section;
+            let other_species = frame.settings.read_str(other_section, "species");
+            if bloodsucker::entity_is_bloodsucker(other_section, other_species) {
+                let dist =
+                    bloodsucker::horizontal_distance(own.position, other.position);
+                let camouflage = bloodsucker::visibility_from_enemy_distance(
+                    frame.settings,
+                    other_section,
+                    dist,
+                );
+                sight = bloodsucker::camouflage_sight(sight, camouflage);
             }
             let sound = if sounds.is_empty() {
                 None
@@ -1358,6 +1402,7 @@ impl AlifeManager {
     }
 }
 
+mod bloodsucker;
 mod boar;
 mod memory;
 mod monster;

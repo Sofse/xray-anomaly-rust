@@ -23,7 +23,7 @@
 ### Added (finalisation 1.5.2 — Phase 2, 2026-12-21)
 
 - Stalker suppression fire subset: `fire_make_sense` / fire-at-last-known (`tactics.rs`, `ai_stalker_fire.cpp` defaults), GOAP peek analogue (`LookOut` → cover at last-seen vertex), `parity_step_integration` publish test (P1-7).
-- Mutant: bloodsucker unprofiled path documented; no cloak `weapon_state` stub on publish tree.
+- Mutant priority B: `npc_combat/bloodsucker.rs` behavioural camouflage on perception tracks (`full` / `partial` / `no` visibility radii from LTX); bloodsuckers enrolled in online combat without fake `weapon_state` cloak.
 
 ### Fixed
 

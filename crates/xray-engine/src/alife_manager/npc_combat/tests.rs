@@ -29,6 +29,26 @@ fn cover_evaluator_penalizes_members_within_the_native_radius() {
 }
 
 #[test]
+#[ignore = "requires XRAY_ANOMALY_ROOT (stock bloodsucker_normal LTX radii)"]
+fn bloodsucker_camouflage_uses_installed_visibility_radii() {
+    let Some(root) = anomaly_root::resolve_anomaly_root() else {
+        eprintln!("bloodsucker_camouflage_uses_installed_visibility_radii: no install root");
+        return;
+    };
+    let vfs = xray_vfs::VirtualFileSystem::mount_game_root(&root).expect("mount");
+    let settings =
+        load_ltx_tree_from_vfs(&vfs, "configs/system.ltx", &[]).expect("ltx");
+    let section = "bloodsucker_normal";
+    let full = settings.read_f32(section, "full_visibility_radius", 5.);
+    let partial = settings.read_f32(section, "partial_visibility_radius", 10.);
+    let mid = (full + partial) * 0.5;
+    assert_eq!(
+        bloodsucker::visibility_from_enemy_distance(&settings, section, mid),
+        bloodsucker::VisibilityState::Partial
+    );
+}
+
+#[test]
 fn vision_accumulates_and_loss_preserves_the_observed_position() {
     let vision = Vision {
         half_fov: 80_f32.to_radians(),

@@ -48,6 +48,22 @@ fn mutant_brain_bloodsucker_not_in_profiled_combat_list() {
 }
 
 #[test]
+fn mutant_brain_bloodsucker_section_routes_to_camouflage_module() {
+    assert!(bloodsucker::entity_is_bloodsucker(
+        "bloodsucker_normal",
+        Some("bloodsucker")
+    ));
+    assert_eq!(
+        bloodsucker::visibility_from_enemy_distance(
+            &xray_core::ltx_loader::OwnedLtxDocument::default(),
+            "bloodsucker_normal",
+            8.
+        ),
+        bloodsucker::VisibilityState::Partial
+    );
+}
+
+#[test]
 fn mutant_brain_unprofiled_combat_species_not_silently_dropped() {
     assert!(combat_mutant_species(Some("boar")));
     let mut unprofiled = BTreeSet::new();
