@@ -7,6 +7,11 @@
 - `client_factory.rs` + `respawn_alife_factory_clients`: Lua ObjectFactory recreate on online switch for stalkers and cordon mutants (`CSE_CLIENT_FACTORY.md`).
 - Partial `synchronize_dynamic_location` with `level.ai`; game loop refresh when `retired_clients` pending.
 
+### Added (ALife client factory integrator, 2026-12-22)
+
+- Full CSE factory matrix (`client_factory_matrix`, create/restore/destroy columns) + `plan_factory_respawn` diagnostics for unsupported families.
+- Idempotent `apply_dynamic_online_registries(..., transitioning)`; `client_factory_invariant_violations`; squad online factory queue test; SCOP reload → online factory queue test.
+
 ### Added / Fixed (Chantier A+B, 2026-12-21)
 
 - Stock Cordon combat pipeline test (`stock_cordon_combat_pipeline`) with `resolve_anomaly_root()` / `XRAY_ANOMALY_ROOT` (hostile→fire→MEM1→Lua route).

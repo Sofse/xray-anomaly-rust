@@ -127,7 +127,7 @@ impl AlifeManager {
         }
         ent.online = true;
         ent.dirty_net_sync = true;
-        self.apply_dynamic_online_registries(id, gvid);
+        self.apply_dynamic_online_registries(id, gvid, true);
         if matches!(role, EntityRole::Stalker) {
             self.update_item_levels();
         }
@@ -154,9 +154,21 @@ impl AlifeManager {
         &mut self,
         id: u16,
         game_vertex_id: u16,
+        transitioning: bool,
     ) {
         self.scheduled_objects.remove(&id);
-        self.retired_clients.insert(id);
+        let pending_respawn = self.retired_clients.contains(&id);
+        // C++ `add_online(false)`: registry-only when already online with a live client.
+        if !transitioning
+            && self.entities.get(&id).is_some_and(|e| e.online)
+            && !pending_respawn
+        {
+            if let Some((level_id, _)) = self.resolve_level_for_game_vertex(game_vertex_id) {
+                self.graph_objects.entry(level_id).or_default().insert(id);
+            }
+            return;
+        }
+        self.queue_client_factory_respawn(id);
         if let Some((level_id, _)) = self.resolve_level_for_game_vertex(game_vertex_id) {
             self.graph_objects.entry(level_id).or_default().insert(id);
         }
@@ -164,7 +176,7 @@ impl AlifeManager {
 
     /// Registry side of `CALifeSwitchManager::remove_online` for dynamics still in ALife.
     pub(in crate::alife_manager) fn apply_dynamic_offline_registries(&mut self, id: u16) {
-        self.retired_clients.insert(id);
+        self.queue_client_factory_respawn(id);
         self.online_routes.retire(id);
         self.archive_combat_before_offline(id);
         for set in self.graph_objects.values_mut() {
@@ -290,5 +302,22 @@ mod tests {
         assert!(!mgr.entity(5).unwrap().online);
         assert_eq!(mgr.entity(5).unwrap().velocity, [0.0; 3]);
         assert!(mgr.scheduled_objects().contains(&5));
+    }
+
+    #[test]
+    fn apply_dynamic_online_registries_idempotent_without_pending_respawn() {
+        let mut mgr = AlifeManager::default();
+        mgr.set_spatial_level("l01_escape", true);
+        mgr.insert_entity(switchable_entity(6, [0.0; 3], true));
+        mgr.set_entity_level_origin(6, "l01_escape");
+        mgr.finish_client_factory_respawn(6);
+        assert!(!mgr.needs_client_factory_respawn(6));
+        mgr.apply_dynamic_online_registries(6, 0, false);
+        assert!(
+            !mgr.needs_client_factory_respawn(6),
+            "registry-only add_online must not re-queue factory when client is live"
+        );
+        mgr.apply_dynamic_online_registries(6, 0, false);
+        assert!(!mgr.needs_client_factory_respawn(6));
     }
 }

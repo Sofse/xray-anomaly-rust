@@ -453,7 +453,7 @@ impl AlifeManager {
                     self.apply_dynamic_offline_registries(mid);
                 } else if !was_member_online && online {
                     let gvid = self.entities[&mid].game_vertex_id;
-                    self.apply_dynamic_online_registries(mid, gvid);
+                    self.apply_dynamic_online_registries(mid, gvid, true);
                 }
             }
             for mid in members {
@@ -960,5 +960,106 @@ mod switch_distance_tests {
         };
         assert!((online - 80.).abs() < 1e-4);
         assert!((offline - 120.).abs() < 1e-4);
+    }
+}
+
+#[cfg(test)]
+mod online_offline_group_factory {
+    use crate::alife_manager::{
+        AlifeManager, EntityRole, LiveAlifeEntity, ScopAlifeEntity, ScopAlifePayload,
+    };
+    use xray_formats::scop::ScopAlifeKind;
+    use xray_formats::spawns::{
+        AlifeObjectState, AlifeOnlineOfflineGroupState, INVALID_OBJECT_ID, INVALID_STORY_ID,
+        alife_object_flags,
+    };
+
+    #[test]
+    fn squad_going_online_queues_member_factory_respawn() {
+        let mut mgr = AlifeManager::default();
+        mgr.set_switch_distances(100.0, 0.1);
+        mgr.set_spatial_level("l01_escape", true);
+        mgr.host_actor_id = Some(0);
+        mgr.entities.insert(
+            0,
+            LiveAlifeEntity {
+                id: 0,
+                parent_id: INVALID_OBJECT_ID,
+                story_id: 0,
+                name: "actor".into(),
+                section: "actor".into(),
+                role: EntityRole::LocalHostActor,
+                kind: ScopAlifeKind::Actor,
+                position: [0.0; 3],
+                angle: [0.0; 3],
+                velocity: [0.0; 3],
+                health: 1.0,
+                online: true,
+                game_vertex_id: 0,
+                level_vertex_id: 0,
+                anim_state: 0,
+                weapon_state: 0,
+                visual_name: None,
+                dirty_net_sync: false,
+                source_scop: None,
+            },
+        );
+        mgr.set_entity_level_origin(0, "l01_escape");
+        let member = 31u16;
+        mgr.insert_entity(LiveAlifeEntity {
+            id: member,
+            parent_id: INVALID_OBJECT_ID,
+            story_id: member as u32,
+            name: format!("npc_{member}"),
+            section: "sim_default_stalker".into(),
+            role: EntityRole::Stalker,
+            kind: ScopAlifeKind::Stalker,
+            position: [15.0, 0.0, 0.0],
+            angle: [0.0; 3],
+            velocity: [0.0; 3],
+            health: 1.0,
+            online: false,
+            game_vertex_id: 0,
+            level_vertex_id: 0,
+            anim_state: 0,
+            weapon_state: 0,
+            visual_name: None,
+            dirty_net_sync: false,
+            source_scop: None,
+        });
+        mgr.set_entity_level_origin(member, "l01_escape");
+        let flags = alife_object_flags::USE_SWITCHES
+            | alife_object_flags::SWITCH_ONLINE
+            | alife_object_flags::SWITCH_OFFLINE;
+        let group_id = 32u16;
+        let group_entity = ScopAlifeEntity::new(
+            group_id,
+            "sim_squad_bandit",
+            String::from("leader_squad"),
+            [15.0, 0.0, 0.0],
+            [0.0; 3],
+            ScopAlifePayload::OnlineOfflineGroup(AlifeOnlineOfflineGroupState {
+                alife: AlifeObjectState {
+                    game_vertex_id: 0,
+                    level_vertex_id: 0,
+                    distance: 0.0,
+                    direct_control: true,
+                    flags,
+                    custom_data: String::new(),
+                    story_id: INVALID_STORY_ID,
+                    spawn_story_id: INVALID_STORY_ID,
+                    subclass_payload: vec![],
+                },
+                member_ids: vec![member],
+                trailing: vec![],
+            }),
+        );
+        let mut group_live = LiveAlifeEntity::from_scop_entity(&group_entity);
+        group_live.online = false;
+        mgr.insert_entity(group_live);
+        mgr.step_squads(0.1);
+        assert!(mgr.entity(member).unwrap().online);
+        assert!(mgr.needs_client_factory_respawn(member));
+        assert!(mgr.client_factory_invariant_violations().is_empty());
     }
 }

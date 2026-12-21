@@ -225,3 +225,26 @@ fn alife_online_mixed_standalone_and_squad_member_offline_save() {
     assert!(restored.entity(group_id).is_some());
     assert!(restored.entity(21).is_some());
 }
+
+#[test]
+fn alife_online_offline_save_load_new_manager_online_factory_queue() {
+    let mut mgr = harness("l01_escape");
+    mgr.insert_entity(switchable_stalker(40, [22.0, 0.0, 0.0], true));
+    mgr.set_entity_level_origin(40, "l01_escape");
+    mgr.entities.get_mut(&40).unwrap().position = [500.0, 0.0, 0.0];
+    mgr.step_calife_online_offline(0.1);
+    assert!(!mgr.entity(40).unwrap().online);
+    let bytes = mgr.export_to_scop(None).to_bytes().unwrap();
+    let mut loaded = AlifeManager::from_scop_bytes(&bytes).unwrap();
+    loaded.set_switch_distances(100.0, 0.1);
+    loaded.set_spatial_level("l01_escape", true);
+    loaded.host_actor_id = Some(0);
+    loaded.set_entity_level_origin(0, "l01_escape");
+    loaded.set_entity_level_origin(40, "l01_escape");
+    loaded.entities.get_mut(&0).unwrap().position = [22.0, 0.0, 0.0];
+    loaded.entities.get_mut(&40).unwrap().position = [25.0, 0.0, 0.0];
+    loaded.step_calife_online_offline(0.1);
+    assert!(loaded.entity(40).unwrap().online);
+    assert!(loaded.needs_client_factory_respawn(40));
+    assert!(loaded.client_factory_invariant_violations().is_empty());
+}

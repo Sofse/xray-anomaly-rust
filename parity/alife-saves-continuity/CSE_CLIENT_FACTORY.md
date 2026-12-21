@@ -4,18 +4,37 @@ Reference: `src/xrGame/alife_switch_manager.cpp` (`entity_Destroy` + `Process_sp
 
 Rust entry: `crates/xray-engine/src/alife_manager/client_factory.rs`, `level_objects.rs::respawn_alife_factory_clients`.
 
-| CSE type (Anomaly 1.5.2) | Client game class (C++) | Server CLSID (LTX `class`) | Rust support |
-| --- | --- | --- | --- |
-| `CSE_ALifeCreatureActor` | `CActor` | `S_ACTOR` (section `actor`) | **Integrated** — session bootstrap |
-| `CSE_ALifeHumanStalker` | `CAI_Stalker` | `AI_STL_S` | **Integrated** — online switch factory |
-| `CSE_ALifeMonsterBase` | `CAI_*` per species | `SM_BOARW`, `SM_DOG_S`, `SM_BLOOD`, … | **Integrated** — cordon mutant set |
-| `CSE_ALifeTrader` | `CAI_Trader` | `AI_TRD_S` | **Partial** — CLSID mapped; trader spawn rare in tests |
-| `CSE_ALifeItemWeapon*` | `CWeapon*` | `WP_*` | **Integrated** — `rebind_level_clients` / items |
-| `CSE_ALifeInventoryItem` | `CInventoryItem` | `II_*`, `AMMO`, … | **Integrated** — attached items |
-| `CSE_ALifeOnlineOfflineGroup` | (no level object) | `ON_OFF_S` | **Partial** — squad registry + member switches; no group `CGameObject` |
-| `CSE_ALifeSmartTerrain` | `CSmartTerrain` | `SMRTTRRN` | **Absent** — planning server only |
-| `CSE_ALifeDynamicObject` | varies | `O_PHYS_S`, … | **Partial** — SCOP only, no factory client |
-| `CSE_ALifeHelicopter` / `CSE_ALifeCar` | `CHelicopter` / `CCar` | `C_HLCP_S` / `E_CAR` | **Absent** |
+Code matrix: `client_factory::client_factory_matrix()` (kept in sync with this table).
+
+| CSE type | Client (C++) | Server CLSID | Create | Restore | Destroy | Status |
+| --- | --- | --- | --- | --- | --- | --- |
+| `CSE_ALifeCreatureActor` | `CActor` | `S_ACTOR` | Integrated | Integrated | Integrated | **Integrated** |
+| `CSE_ALifeHumanStalker` | `CAI_Stalker` | `AI_STL_S` | Integrated | Integrated | Integrated | **Integrated** |
+| `CSE_ALifeMonsterBase` | `CAI_*` | `SM_*` (cordon set) | Integrated | Integrated | Integrated | **Integrated** |
+| `CSE_ALifeTrader` | `CAI_Trader` | `AI_TRD_S` | Partial | Partial | Partial | **Partial** |
+| `CSE_ALifeItemWeapon*` | `CWeapon*` | `WP_*` | Integrated | Integrated | Integrated | **Integrated** |
+| `CSE_ALifeInventoryItem` | `CInventoryItem` | `II_*`, `AMMO` | Integrated | Integrated | Integrated | **Integrated** |
+| `CSE_ALifeOnlineOfflineGroup` | (none) | `ON_OFF_S` | Unsupported | Partial (SCOP) | Unsupported | **Partial** |
+| `CSE_ALifeSmartTerrain` | `CSmartTerrain` | `SMRTTRRN` | Unsupported | Partial (SCOP) | Unsupported | **Absent** |
+| `CSE_ALifeDynamicObject` | varies | `O_PHYS_S`, … | Unsupported | Partial (SCOP) | Partial | **Partial** |
+| `CSE_ALifeSchedulableObject` | (schedule only) | CSE only | Unsupported | Partial (`SCH1`) | Unsupported | **Partial** |
+| `CSE_ALifeHelicopter` | `CHelicopter` | `C_HLCP_S` | Unsupported | Unsupported | Unsupported | **Absent** |
+| `CSE_ALifeCar` | `CCar` | `E_CAR` | Unsupported | Unsupported | Unsupported | **Absent** |
+
+**Create** = online switch / `respawn_alife_factory_clients` via Lua ObjectFactory. **Restore** = load `.scop` + level attach + factory queue. **Destroy** = offline switch tears down Lua server/client when supported.
+
+Unsupported families log `[level] client factory id N: skipped (...)` instead of empty stubs.
+
+## Offline → online order (Rust vs C++)
+
+| Step | C++ `CALifeSwitchManager::add_online` | Rust |
+| --- | --- | --- |
+| 1 | `m_bOnline = true` | `ent.online = true` (standalone/squad) |
+| 2 | `entity_Destroy` + `Process_spawn` | `retired_clients` → `respawn_alife_factory_clients` |
+| 3 | `object->add_online(update_registries)` | `apply_dynamic_online_registries` (graph + schedule) |
+| Idempotent | N/A | Second `apply_dynamic_online_registries` while client live: registry only |
+
+**Offline:** C++ `Perform_destroy` + `add_offline`; Rust `apply_dynamic_offline_registries` (`archive_combat_before_offline`, `SCH1`, factory destroy via same respawn pass).
 
 ## `synchronize_location`
 
@@ -24,5 +43,5 @@ Rust entry: `crates/xray-engine/src/alife_manager/client_factory.rs`, `level_obj
 
 ## `online_offline_group`
 
-- **Integrated:** member online/offline hooks, commander position copy (`squads.rs`).
-- **NON:** frame-identical batch switch loop in `alife_online_offline_group.cpp::switch_online`.
+- **Integrated:** member online/offline hooks, commander position copy (`squads.rs`); C++ batch `add_online(member, false)` mirrored per member on group toggle.
+- **NON:** frame-identical batch switch loop in `alife_online_offline_group.cpp::switch_online`; offline fold picks first online member (C++) vs min member id (Rust).

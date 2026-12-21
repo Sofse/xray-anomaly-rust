@@ -36,9 +36,8 @@ impl AlifeManager {
         if !local {
             return None;
         }
-        let factory = actor
-            || item.is_some()
-            || self.entity_expects_factory_client(settings, entity);
+        let factory =
+            actor || item.is_some() || self.entity_expects_factory_client(settings, entity);
         Some(LevelLocation {
             id: entity.id,
             position: entity.position,
@@ -78,55 +77,67 @@ impl EngineRuntime {
                 finished.push(id);
                 continue;
             };
-            if matches!(
-                entity.role,
-                EntityRole::OnlineOfflineGroup | EntityRole::LocalHostActor
-            ) {
-                finished.push(id);
-                continue;
+            let plan = client_factory::plan_factory_respawn(
+                manager,
+                &entity,
+                settings,
+                spawned_actor,
+                |class| self.scripts.has_factory_class(class),
+            );
+            match plan {
+                client_factory::FactoryRespawnPlan::Skip(reason) => {
+                    if matches!(
+                        reason,
+                        client_factory::FactoryRespawnBlockReason::GroupOrActorPassthrough
+                            | client_factory::FactoryRespawnBlockReason::NoLevelClientRow
+                    ) {
+                        finished.push(id);
+                        continue;
+                    }
+                    if matches!(
+                        reason,
+                        client_factory::FactoryRespawnBlockReason::UnsupportedCseFamily
+                            | client_factory::FactoryRespawnBlockReason::FactoryClassNotBootstrapped
+                    ) {
+                        eprintln!("[level] client factory id {id}: skipped ({reason:?})");
+                    }
+                    continue;
+                }
+                client_factory::FactoryRespawnPlan::DestroyLevelObjectsOnly => {
+                    let _ = self.scripts.destroy_client_object(id);
+                    let _ = self.scripts.destroy_server_object(id);
+                    finished.push(id);
+                }
+                client_factory::FactoryRespawnPlan::RecreateViaObjectFactory => {
+                    let class = client_factory::server_clsid_for_entity(settings, &entity)
+                        .expect("plan guarantees CLSID");
+                    if self.scripts.has_client_object(id).unwrap_or(false) {
+                        let _ = self.scripts.destroy_client_object(id);
+                        let _ = self.scripts.destroy_server_object(id);
+                    }
+                    let cls = self
+                        .scripts
+                        .create_server_object(class, &entity.section, id)?;
+                    self.scripts.sync_server_object(
+                        id,
+                        id,
+                        entity.parent_id,
+                        cls,
+                        &entity.name,
+                        entity.position,
+                        entity.angle,
+                    )?;
+                    self.scripts.sync_server_location(
+                        id,
+                        entity.online,
+                        entity.level_vertex_id,
+                        entity.game_vertex_id,
+                        entity.story_id,
+                    )?;
+                    self.scripts.create_client_object(class, id)?;
+                    finished.push(id);
+                }
             }
-            if !entity.online {
-                let _ = self.scripts.destroy_client_object(id);
-                let _ = self.scripts.destroy_server_object(id);
-                finished.push(id);
-                continue;
-            }
-            if manager
-                .level_client(&entity, spawned_actor, settings)
-                .is_none()
-            {
-                finished.push(id);
-                continue;
-            }
-            let Some(class) = client_factory::server_clsid_for_entity(settings, &entity) else {
-                continue;
-            };
-            if !self.scripts.has_factory_class(class) {
-                continue;
-            }
-            let _ = self.scripts.destroy_client_object(id);
-            let _ = self.scripts.destroy_server_object(id);
-            let cls = self
-                .scripts
-                .create_server_object(class, &entity.section, id)?;
-            self.scripts.sync_server_object(
-                id,
-                id,
-                entity.parent_id,
-                cls,
-                &entity.name,
-                entity.position,
-                entity.angle,
-            )?;
-            self.scripts.sync_server_location(
-                id,
-                entity.online,
-                entity.level_vertex_id,
-                entity.game_vertex_id,
-                entity.story_id,
-            )?;
-            self.scripts.create_client_object(class, id)?;
-            finished.push(id);
         }
         if let Some(manager) = &mut self.alife {
             for id in finished {
@@ -271,7 +282,7 @@ mod tests {
             source_scop: None,
         });
         sim.set_entity_level_origin(42, "l01_escape");
-        sim.apply_dynamic_online_registries(42, 0);
+        sim.apply_dynamic_online_registries(42, 0, true);
         assert!(sim.needs_client_factory_respawn(42));
 
         let class = "AI_STL_S";
@@ -284,14 +295,14 @@ mod tests {
         scripts
             .sync_server_object(42, 42, u16::MAX, cls, "npc_42", [10.0, 0.0, 0.0], [0.0; 3])
             .unwrap();
-        scripts
-            .sync_server_location(42, true, 0, 0, 42)
-            .unwrap();
+        scripts.sync_server_location(42, true, 0, 0, 42).unwrap();
         scripts.create_client_object(class, 42).unwrap();
         sim.finish_client_factory_respawn(42);
         assert!(!sim.needs_client_factory_respawn(42));
         assert!(scripts.has_client_object(42).unwrap());
-        let row = sim.level_client(&sim.entities[&42], None, Some(&settings)).unwrap();
+        let row = sim
+            .level_client(&sim.entities[&42], None, Some(&settings))
+            .unwrap();
         assert_eq!(row.factory, 1);
         scripts.sync_level_objects(&[row]).unwrap();
     }

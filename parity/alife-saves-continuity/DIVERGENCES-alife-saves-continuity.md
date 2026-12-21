@@ -16,7 +16,7 @@
 
 ## Remaining gaps vs Monolith
 
-- **INTÉGRÉ (subset):** Client `add_online` for stalkers + cordon mutant CLSIDs — `respawn_alife_factory_clients` recreates Lua server/client via ObjectFactory when `retired_clients` is set ([`CSE_CLIENT_FACTORY.md`](CSE_CLIENT_FACTORY.md)). Actor/items unchanged.
+- **INTÉGRÉ (subset):** Client `add_online` for stalkers + cordon mutant CLSIDs — `respawn_alife_factory_clients` + `plan_factory_respawn` recreate Lua server/client when `retired_clients` is set; unsupported types log explicit skips ([`CSE_CLIENT_FACTORY.md`](CSE_CLIENT_FACTORY.md)). Actor/items unchanged.
 - **PARTIELLE:** Types without script factory mapping keep `replaced` stubs; traders/helicopters/cars/smart terrains.
 - **PARTIELLE:** `online_offline_group` — member switches + commander pose; not frame-identical batch switch.
 - **PARTIELLE:** `synchronize_dynamic_location` for online entities with `level.ai`; offline graph `change` still **NON**.

@@ -143,7 +143,11 @@ impl AlifeManager {
         if !self.has_level_ai {
             return false;
         }
-        let Some(position) = self.entities.get(&id).filter(|e| e.online).map(|e| e.position)
+        let Some(position) = self
+            .entities
+            .get(&id)
+            .filter(|e| e.online)
+            .map(|e| e.position)
         else {
             return self.entities.get(&id).is_some_and(|e| !e.online);
         };
@@ -388,6 +392,64 @@ mod tests {
                 },
             )),
         )
+    }
+
+    #[test]
+    fn synchronize_dynamic_location_snaps_online_entity_to_level_ai() {
+        use xray_formats::ai_graph::{AiGraphHeader, AiVertex, LevelGraph};
+        let ai = LevelGraph {
+            header: AiGraphHeader {
+                version: 10,
+                vertex_count: 4,
+                cell_size: 1.,
+                factor_y: 1.,
+                box_aabb: Default::default(),
+                guid: [0; 2],
+                row_length: 2,
+                column_length: 2,
+            },
+            vertices: (0..4)
+                .map(|xz| AiVertex {
+                    xz,
+                    y: 0,
+                    plane: 0,
+                    cover_high: 0,
+                    cover_low: 0,
+                    links: [u32::MAX; 4],
+                })
+                .collect(),
+        };
+        let mut mgr = AlifeManager::default();
+        mgr.set_spatial_level("l01_escape", true);
+        let pos = ai.vertex_position(2).unwrap();
+        mgr.insert_entity(LiveAlifeEntity {
+            id: 30,
+            parent_id: xray_formats::spawns::INVALID_OBJECT_ID,
+            story_id: 30,
+            name: "npc_30".into(),
+            section: "sim_default_stalker".into(),
+            role: EntityRole::Stalker,
+            kind: ScopAlifeKind::Stalker,
+            position: pos,
+            angle: [0.0; 3],
+            velocity: [0.0; 3],
+            health: 1.0,
+            online: true,
+            game_vertex_id: 0,
+            level_vertex_id: 0,
+            anim_state: 0,
+            weapon_state: 0,
+            visual_name: None,
+            dirty_net_sync: false,
+            source_scop: None,
+        });
+        mgr.set_entity_level_origin(30, "l01_escape");
+        assert!(mgr.synchronize_dynamic_location(30, &ai));
+        let ent = mgr.entity(30).unwrap();
+        assert_eq!(ent.level_vertex_id, 2);
+        assert!(ent.dirty_net_sync);
+        mgr.entities.get_mut(&30).unwrap().online = false;
+        assert!(mgr.synchronize_dynamic_location(30, &ai));
     }
 
     #[test]

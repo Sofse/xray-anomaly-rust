@@ -10,7 +10,6 @@ use xray_formats::scop::{ScopAlifeKind, classify_alife_section};
 
 /// Parity coverage label for `CSE_ALife*` → client constructor mapping (audit table).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum CseClientFactorySupport {
     /// Rust recreates Lua server + client objects on online switch when bootstrap registered the CLSID.
     Integrated,
@@ -18,6 +17,50 @@ pub enum CseClientFactorySupport {
     Partial,
     /// Not represented in live ALife or intentionally out of scope.
     Absent,
+}
+
+/// Per-operation status for the factory matrix (`CSE_CLIENT_FACTORY.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum FactoryLifecycleOp {
+    /// Same as C++ `Process_spawn` + ObjectFactory for this family.
+    Integrated,
+    /// SCOP/server registry only, or stub `sync_level_objects` row.
+    Partial,
+    /// Explicit no-op with diagnostic when invoked.
+    Unsupported,
+}
+
+/// One audit row: CSE family → server CLSID, Lua client, lifecycle ops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct CseFactoryMatrixRow {
+    pub cse_type: &'static str,
+    pub client_game_class: &'static str,
+    pub server_clsid: &'static str,
+    pub create: FactoryLifecycleOp,
+    pub restore: FactoryLifecycleOp,
+    pub destroy: FactoryLifecycleOp,
+    pub status: CseClientFactorySupport,
+}
+
+/// Why `respawn_alife_factory_clients` skipped or cannot run for an entity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FactoryRespawnBlockReason {
+    MissingEntity,
+    NoLevelClientRow,
+    UnsupportedCseFamily,
+    MissingLtxClass,
+    FactoryClassNotBootstrapped,
+    OfflineEntity,
+    GroupOrActorPassthrough,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FactoryRespawnPlan {
+    RecreateViaObjectFactory,
+    DestroyLevelObjectsOnly,
+    Skip(FactoryRespawnBlockReason),
 }
 
 const MUTANT_SERVER_CLASSES: &[&str] = &[
@@ -59,19 +102,207 @@ impl AlifeManager {
     pub fn pending_client_factory_ids(&self) -> impl Iterator<Item = u16> + '_ {
         self.retired_clients.iter().copied()
     }
+
+    /// C++ `CALifeSwitchManager::add_online` idempotency: one server id, at most one pending factory pass.
+    pub(in crate::alife_manager) fn queue_client_factory_respawn(&mut self, id: u16) {
+        self.retired_clients.insert(id);
+    }
+
+    /// Host/save audit: duplicate ALife ids, orphan `retired_clients`, story↔id mismatches.
+    pub fn client_factory_invariant_violations(&self) -> Vec<String> {
+        let mut issues = Vec::new();
+        let ids: Vec<u16> = self.entities.keys().copied().collect();
+        let mut seen = std::collections::BTreeSet::new();
+        for id in &ids {
+            if !seen.insert(*id) {
+                issues.push(format!("duplicate alife id {id}"));
+            }
+        }
+        for id in &self.retired_clients {
+            if !self.entities.contains_key(id) {
+                issues.push(format!("retired_clients orphan {id}"));
+            }
+        }
+        for (story, &id) in &self.story_id_index {
+            if self.entities.get(&id).is_some_and(|e| e.story_id != *story) {
+                issues.push(format!(
+                    "story_id_index {story} points at entity {id} with different story"
+                ));
+            }
+        }
+        issues
+    }
+}
+
+/// Static matrix for docs and tests (`parity/alife-saves-continuity/CSE_CLIENT_FACTORY.md`).
+#[allow(dead_code)]
+pub fn client_factory_matrix() -> &'static [CseFactoryMatrixRow] {
+    &[
+        CseFactoryMatrixRow {
+            cse_type: "CSE_ALifeCreatureActor",
+            client_game_class: "CActor",
+            server_clsid: "S_ACTOR",
+            create: FactoryLifecycleOp::Integrated,
+            restore: FactoryLifecycleOp::Integrated,
+            destroy: FactoryLifecycleOp::Integrated,
+            status: CseClientFactorySupport::Integrated,
+        },
+        CseFactoryMatrixRow {
+            cse_type: "CSE_ALifeHumanStalker",
+            client_game_class: "CAI_Stalker",
+            server_clsid: "AI_STL_S",
+            create: FactoryLifecycleOp::Integrated,
+            restore: FactoryLifecycleOp::Integrated,
+            destroy: FactoryLifecycleOp::Integrated,
+            status: CseClientFactorySupport::Integrated,
+        },
+        CseFactoryMatrixRow {
+            cse_type: "CSE_ALifeMonsterBase",
+            client_game_class: "CAI_*",
+            server_clsid: "SM_*",
+            create: FactoryLifecycleOp::Integrated,
+            restore: FactoryLifecycleOp::Integrated,
+            destroy: FactoryLifecycleOp::Integrated,
+            status: CseClientFactorySupport::Integrated,
+        },
+        CseFactoryMatrixRow {
+            cse_type: "CSE_ALifeTrader",
+            client_game_class: "CAI_Trader",
+            server_clsid: "AI_TRD_S",
+            create: FactoryLifecycleOp::Partial,
+            restore: FactoryLifecycleOp::Partial,
+            destroy: FactoryLifecycleOp::Partial,
+            status: CseClientFactorySupport::Partial,
+        },
+        CseFactoryMatrixRow {
+            cse_type: "CSE_ALifeItemWeapon*",
+            client_game_class: "CWeapon*",
+            server_clsid: "WP_*",
+            create: FactoryLifecycleOp::Integrated,
+            restore: FactoryLifecycleOp::Integrated,
+            destroy: FactoryLifecycleOp::Integrated,
+            status: CseClientFactorySupport::Integrated,
+        },
+        CseFactoryMatrixRow {
+            cse_type: "CSE_ALifeInventoryItem",
+            client_game_class: "CInventoryItem",
+            server_clsid: "II_* / AMMO",
+            create: FactoryLifecycleOp::Integrated,
+            restore: FactoryLifecycleOp::Integrated,
+            destroy: FactoryLifecycleOp::Integrated,
+            status: CseClientFactorySupport::Integrated,
+        },
+        CseFactoryMatrixRow {
+            cse_type: "CSE_ALifeOnlineOfflineGroup",
+            client_game_class: "(none)",
+            server_clsid: "ON_OFF_S",
+            create: FactoryLifecycleOp::Unsupported,
+            restore: FactoryLifecycleOp::Partial,
+            destroy: FactoryLifecycleOp::Unsupported,
+            status: CseClientFactorySupport::Partial,
+        },
+        CseFactoryMatrixRow {
+            cse_type: "CSE_ALifeSmartTerrain",
+            client_game_class: "CSmartTerrain",
+            server_clsid: "SMRTTRRN",
+            create: FactoryLifecycleOp::Unsupported,
+            restore: FactoryLifecycleOp::Partial,
+            destroy: FactoryLifecycleOp::Unsupported,
+            status: CseClientFactorySupport::Absent,
+        },
+        CseFactoryMatrixRow {
+            cse_type: "CSE_ALifeDynamicObject",
+            client_game_class: "varies",
+            server_clsid: "O_PHYS_S, …",
+            create: FactoryLifecycleOp::Unsupported,
+            restore: FactoryLifecycleOp::Partial,
+            destroy: FactoryLifecycleOp::Partial,
+            status: CseClientFactorySupport::Partial,
+        },
+        CseFactoryMatrixRow {
+            cse_type: "CSE_ALifeSchedulableObject",
+            client_game_class: "(schedule only)",
+            server_clsid: "(CSE only)",
+            create: FactoryLifecycleOp::Unsupported,
+            restore: FactoryLifecycleOp::Partial,
+            destroy: FactoryLifecycleOp::Unsupported,
+            status: CseClientFactorySupport::Partial,
+        },
+        CseFactoryMatrixRow {
+            cse_type: "CSE_ALifeHelicopter",
+            client_game_class: "CHelicopter",
+            server_clsid: "C_HLCP_S",
+            create: FactoryLifecycleOp::Unsupported,
+            restore: FactoryLifecycleOp::Unsupported,
+            destroy: FactoryLifecycleOp::Unsupported,
+            status: CseClientFactorySupport::Absent,
+        },
+        CseFactoryMatrixRow {
+            cse_type: "CSE_ALifeCar",
+            client_game_class: "CCar",
+            server_clsid: "E_CAR",
+            create: FactoryLifecycleOp::Unsupported,
+            restore: FactoryLifecycleOp::Unsupported,
+            destroy: FactoryLifecycleOp::Unsupported,
+            status: CseClientFactorySupport::Absent,
+        },
+    ]
+}
+
+pub(in crate::alife_manager) fn plan_factory_respawn(
+    manager: &AlifeManager,
+    entity: &LiveAlifeEntity,
+    settings: Option<&OwnedLtxDocument>,
+    spawned_actor: Option<u16>,
+    factory_class_registered: impl Fn(&str) -> bool,
+) -> FactoryRespawnPlan {
+    if matches!(
+        entity.role,
+        EntityRole::OnlineOfflineGroup | EntityRole::LocalHostActor
+    ) {
+        return FactoryRespawnPlan::Skip(FactoryRespawnBlockReason::GroupOrActorPassthrough);
+    }
+    if !entity.online {
+        return FactoryRespawnPlan::DestroyLevelObjectsOnly;
+    }
+    if manager
+        .level_client(entity, spawned_actor, settings)
+        .is_none()
+    {
+        return FactoryRespawnPlan::Skip(FactoryRespawnBlockReason::NoLevelClientRow);
+    }
+    let Some(class) = server_clsid_for_entity(settings, entity) else {
+        return FactoryRespawnPlan::Skip(FactoryRespawnBlockReason::UnsupportedCseFamily);
+    };
+    if settings.is_some_and(|doc| doc.read_str(&entity.section, "class").is_none()) {
+        return FactoryRespawnPlan::Skip(FactoryRespawnBlockReason::MissingLtxClass);
+    }
+    if !factory_class_registered(class) {
+        return FactoryRespawnPlan::Skip(FactoryRespawnBlockReason::FactoryClassNotBootstrapped);
+    }
+    FactoryRespawnPlan::RecreateViaObjectFactory
 }
 
 /// Static audit rows for `parity/alife-saves-continuity/CSE_CLIENT_FACTORY.md`.
 #[allow(dead_code)]
 pub fn cse_client_factory_audit_rows() -> &'static [(&'static str, CseClientFactorySupport)] {
     &[
-        ("CSE_ALifeCreatureActor", CseClientFactorySupport::Integrated),
+        (
+            "CSE_ALifeCreatureActor",
+            CseClientFactorySupport::Integrated,
+        ),
         ("CSE_ALifeHumanStalker", CseClientFactorySupport::Integrated),
         ("CSE_ALifeMonsterBase", CseClientFactorySupport::Integrated),
         ("CSE_ALifeTrader", CseClientFactorySupport::Partial),
         ("CSE_ALifeItemWeapon*", CseClientFactorySupport::Integrated),
-        ("CSE_ALifeInventoryItem", CseClientFactorySupport::Integrated),
-        ("CSE_ALifeOnlineOfflineGroup", CseClientFactorySupport::Partial),
+        (
+            "CSE_ALifeInventoryItem",
+            CseClientFactorySupport::Integrated,
+        ),
+        (
+            "CSE_ALifeOnlineOfflineGroup",
+            CseClientFactorySupport::Partial,
+        ),
         ("CSE_ALifeSmartTerrain", CseClientFactorySupport::Absent),
         ("CSE_ALifeDynamicObject", CseClientFactorySupport::Partial),
         ("CSE_ALifeHelicopter", CseClientFactorySupport::Absent),
@@ -142,10 +373,7 @@ mod tests {
         );
         let blood = settings_with_class("bloodsucker_normal", "SM_BLOOD");
         let bs = live_mutant(5, "bloodsucker_normal");
-        assert_eq!(
-            server_clsid_for_entity(Some(&blood), &bs),
-            Some("SM_BLOOD")
-        );
+        assert_eq!(server_clsid_for_entity(Some(&blood), &bs), Some("SM_BLOOD"));
     }
 
     #[test]
@@ -190,5 +418,67 @@ mod tests {
             )),
         };
         assert!(server_clsid_for_entity(Some(&settings), &entity).is_none());
+    }
+
+    #[test]
+    fn factory_matrix_covers_documented_cse_families() {
+        let rows = client_factory_matrix();
+        assert!(rows.iter().any(|r| r.cse_type.contains("Stalker")));
+        assert!(rows.iter().any(|r| r.server_clsid == "AI_STL_S"));
+        assert!(
+            rows.len() >= cse_client_factory_audit_rows().len(),
+            "matrix must be at least as wide as legacy audit rows"
+        );
+    }
+
+    #[test]
+    fn plan_factory_respawn_diagnoses_unsupported_phys_object() {
+        let settings = settings_with_class("physic_stalker", "O_PHYS_S");
+        let entity = LiveAlifeEntity {
+            role: EntityRole::DynamicObject,
+            kind: ScopAlifeKind::DynamicObject,
+            section: "physic_stalker".into(),
+            id: 9,
+            parent_id: INVALID_OBJECT_ID,
+            story_id: INVALID_STORY_ID,
+            name: "box".into(),
+            position: [0.0; 3],
+            angle: [0.0; 3],
+            velocity: [0.0; 3],
+            health: 1.0,
+            online: true,
+            game_vertex_id: 0,
+            level_vertex_id: 0,
+            anim_state: 0,
+            weapon_state: 0,
+            visual_name: None,
+            dirty_net_sync: false,
+            source_scop: None,
+        };
+        let mut mgr = AlifeManager::default();
+        mgr.set_spatial_level("l01_escape", true);
+        mgr.set_entity_level_origin(9, "l01_escape");
+        assert!(matches!(
+            plan_factory_respawn(&mgr, &entity, Some(&settings), None, |_| true),
+            FactoryRespawnPlan::Skip(FactoryRespawnBlockReason::UnsupportedCseFamily)
+        ));
+    }
+
+    #[test]
+    fn client_factory_invariants_hold_for_default_manager() {
+        assert!(
+            AlifeManager::default()
+                .client_factory_invariant_violations()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn queue_client_factory_respawn_is_idempotent_for_online_entity() {
+        let mut mgr = AlifeManager::default();
+        mgr.insert_entity(live_stalker(2, "sim_default_stalker"));
+        mgr.queue_client_factory_respawn(2);
+        mgr.queue_client_factory_respawn(2);
+        assert_eq!(mgr.pending_client_factory_ids().count(), 1);
     }
 }
