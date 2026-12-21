@@ -174,6 +174,9 @@ impl AlifeManager {
         if let Some(state) = &mut brain.monster {
             state.stop_attack();
         }
+        if let Some(state) = &mut brain.boar {
+            state.stop_attack();
+        }
         if keep {
             return;
         }

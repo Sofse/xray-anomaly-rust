@@ -13,6 +13,14 @@ use xray_script::relations::CharacterStanding;
 const THINK_PERIOD: f32 = 0.2;
 const MEMORY_SECONDS: f32 = 10.0;
 
+const COMBAT_MUTANT_SPECIES: &[&str] = &[
+    "boar", "dog", "tushkano", "cat", "flesh", "pseudodog",
+];
+
+fn combat_mutant_species(species: Option<&str>) -> bool {
+    species.is_some_and(|s| COMBAT_MUTANT_SPECIES.contains(&s))
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NpcCombatAction {
     #[default]
@@ -64,6 +72,7 @@ struct Brain {
     enemy_weapon: Option<(u16, u32)>,
     controller: Option<StalkerController>,
     monster: Option<monster::MonsterState>,
+    boar: Option<boar::BoarState>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -86,6 +95,7 @@ pub(super) struct CombatState {
     victory: Option<Option<std::sync::Arc<weapon_effectiveness::Victory>>>,
     animation_seed: Option<u32>,
     monster_profiles: BTreeMap<(String, String), Option<monster::MonsterProfile>>,
+    boar_profiles: BTreeMap<(String, String), Option<boar::BoarProfile>>,
     sounds: BTreeMap<(u16, SoundKind), AudibleEvent>,
     hits: BTreeMap<u16, NpcContact>,
 }
@@ -166,6 +176,9 @@ impl Brain {
         self.reload = None;
         if let Some(monster) = &mut self.monster {
             monster.stop_attack();
+        }
+        if let Some(boar) = &mut self.boar {
+            boar.stop_attack();
         }
     }
 }
@@ -556,12 +569,11 @@ impl AlifeManager {
         id: u16,
         now: f32,
     ) -> Option<Vec<xray_formats::skinning::SkinnedMeshPart>> {
-        self.combat
-            .brains
-            .get(&id)?
-            .monster
-            .as_ref()?
-            .posed_surfaces(now)
+        let brain = self.combat.brains.get(&id)?;
+        if let Some(boar) = brain.boar.as_ref() {
+            return boar.posed_surfaces(now);
+        }
+        brain.monster.as_ref()?.posed_surfaces(now)
     }
 
     pub(crate) fn apply_npc_melee_hit(&mut self, source: u16, victim: u16, power: f32, now: f32) {
@@ -702,31 +714,56 @@ impl AlifeManager {
             });
         }
         let mut monsters = BTreeMap::new();
+        let mut boars = BTreeMap::new();
+        let mut unprofiled_mutants = BTreeSet::new();
         if let Some(vfs) = frame.vfs {
-            for entity in self.entities.values().filter(|e| {
-                e.role == EntityRole::Mutant
-                    && is_present(e)
-                    && matches!(
-                        frame.settings.read_str(&e.section, "species"),
-                        Some("boar" | "dog" | "tushkano" | "cat" | "flesh" | "pseudodog")
-                    )
-            }) {
-                let Some(visual) = entity
+            for entity in self
+                .entities
+                .values()
+                .filter(|e| e.role == EntityRole::Mutant && is_present(e))
+            {
+                let species = frame.settings.read_str(&entity.section, "species");
+                if !combat_mutant_species(species) {
+                    continue;
+                }
+                let visual = entity
                     .visual_name
                     .as_deref()
-                    .or_else(|| frame.settings.read_str(&entity.section, "visual"))
-                else {
+                    .or_else(|| frame.settings.read_str(&entity.section, "visual"));
+                let Some(visual) = visual else {
+                    unprofiled_mutants.insert(entity.id);
                     continue;
                 };
                 let key = (entity.section.clone(), visual.to_owned());
-                let profile = state
-                    .monster_profiles
-                    .entry(key.clone())
-                    .or_insert_with(|| {
-                        monster::MonsterProfile::load(vfs, frame.settings, &entity.section, visual)
-                    });
-                if profile.is_some() {
-                    monsters.insert(entity.id, key);
+                match species {
+                    Some("boar") => {
+                        let profile = state.boar_profiles.entry(key.clone()).or_insert_with(|| {
+                            boar::BoarProfile::load(vfs, frame.settings, &entity.section, visual)
+                        });
+                        if profile.is_some() {
+                            boars.insert(entity.id, key);
+                        } else {
+                            unprofiled_mutants.insert(entity.id);
+                        }
+                    }
+                    Some("dog" | "tushkano" | "cat" | "flesh" | "pseudodog") => {
+                        let profile = state.monster_profiles.entry(key.clone()).or_insert_with(
+                            || {
+                                monster::MonsterProfile::load(
+                                    vfs,
+                                    frame.settings,
+                                    &entity.section,
+                                    visual,
+                                )
+                            },
+                        );
+                        if profile.is_some() {
+                            monsters.insert(entity.id, key);
+                        } else {
+                            unprofiled_mutants.insert(entity.id);
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -734,7 +771,11 @@ impl AlifeManager {
             .entities
             .values()
             .filter(|e| {
-                (e.role == EntityRole::Stalker || monsters.contains_key(&e.id)) && is_present(e)
+                (e.role == EntityRole::Stalker
+                    || monsters.contains_key(&e.id)
+                    || boars.contains_key(&e.id)
+                    || unprofiled_mutants.contains(&e.id))
+                    && is_present(e)
             })
             .map(|e| e.id)
             .collect::<BTreeSet<_>>();
@@ -846,6 +887,11 @@ impl AlifeManager {
             let profile = monsters
                 .get(&id)
                 .and_then(|key| state.monster_profiles[key].as_ref());
+            let boar_profile = boars
+                .get(&id)
+                .and_then(|key| state.boar_profiles[key].as_ref());
+            let unprofiled = unprofiled_mutants.contains(&id);
+            let mutant = profile.is_some() || boar_profile.is_some() || unprofiled;
             let can_detour = state.brains.get(&id).is_some_and(|brain| {
                 brain.due(frame.now)
                     && brain.action == NpcCombatAction::Search
@@ -883,10 +929,13 @@ impl AlifeManager {
                     .get(&id)
                     .filter(|hit| candidates.contains_key(&hit.id))
                     .filter(|hit| {
-                        profile.is_none_or(|p| {
-                            p.feels_hit(own.position, hit, frame.now)
-                                && own.hostile_to(&candidates[&hit.id], frame.relations)
-                        })
+                        let feels = boar_profile
+                            .map(|p| p.feels_hit(own.position, hit, frame.now))
+                            .or_else(|| {
+                                profile.map(|p| p.feels_hit(own.position, hit, frame.now))
+                            })
+                            .unwrap_or(true);
+                        feels && own.hostile_to(&candidates[&hit.id], frame.relations)
                     });
                 self.update_npc_contacts(
                     brain,
@@ -895,6 +944,7 @@ impl AlifeManager {
                     &state.sounds,
                     hit,
                     profile,
+                    boar_profile,
                     frame,
                     vision,
                     dt,
@@ -910,7 +960,7 @@ impl AlifeManager {
                 if let Some(hit) = hit {
                     brain.receive(*hit);
                 }
-                brain.target = if profile.is_some() {
+                brain.target = if mutant {
                     let home = self.local_jobs.get(&id).and_then(|job| {
                         let center = frame
                             .graph?
@@ -944,7 +994,22 @@ impl AlifeManager {
                     )
                 };
                 let under_fire = hit.is_some_and(|hit| frame.now - hit.observed_at < 1.);
-                if let Some(profile) = profile {
+                if let Some(boar_profile) = boar_profile {
+                    if let Some(target) = brain.target
+                        && self.monster_panics(
+                            own,
+                            brain,
+                            frame,
+                            boar_profile.panic_threshold,
+                            state.hits.contains_key(&id),
+                            effectiveness.zip(victory),
+                        )
+                    {
+                        self.panic_run(id, brain, target, frame, workspace);
+                    } else {
+                        self.plan_boar_action(id, brain, boar_profile, frame, workspace);
+                    }
+                } else if let Some(profile) = profile {
                     // Perception continues while the jump owns movement.
                     if !brain
                         .monster
@@ -968,6 +1033,8 @@ impl AlifeManager {
                             );
                         }
                     }
+                } else if unprofiled {
+                    self.plan_unprofiled_mutant(id, brain, frame, workspace);
                 } else {
                     let panic = brain.target.is_some()
                         && self.stalker_panics(
@@ -1004,7 +1071,18 @@ impl AlifeManager {
                 brain.last_think = None;
                 brain.action = NpcCombatAction::Idle;
             }
-            self.move_combatant(id, brain, profile, frame);
+            self.move_combatant(id, brain, profile, boar_profile, frame);
+            if let Some(boar_profile) = boar_profile {
+                self.step_boar_attack(id, brain, boar_profile, frame, orders);
+                let pursuit = brain.controller.is_some() && brain.waypoint < brain.path.len();
+                let active_path = pursuit || self.online_routes.walking(id);
+                let health = self.entities[&id].health;
+                brain
+                    .boar
+                    .get_or_insert_with(|| boar::BoarState::new(boar_profile, frame.now))
+                    .update_gait(boar_profile, active_path, health, frame.now);
+                continue;
+            }
             if let Some(profile) = profile {
                 let seed = state.animation_seed.get_or_insert(self.character_seed);
                 self.step_monster_attack(id, brain, profile, frame, orders, seed);
@@ -1132,6 +1210,33 @@ impl AlifeManager {
         reports
     }
 
+    fn plan_unprofiled_mutant(
+        &mut self,
+        id: u16,
+        brain: &mut Brain,
+        frame: &CombatFrame<'_, '_>,
+        workspace: &mut AiSearchWorkspace,
+    ) {
+        let Some(target) = brain.target else {
+            brain.clear_order();
+            return;
+        };
+        brain.action = if target.visible {
+            NpcCombatAction::Advance
+        } else {
+            NpcCombatAction::Search
+        };
+        if let Some(graph) = frame.graph
+            && let Some(here) = graph.find_vertex_by_position(self.entities[&id].position)
+            && let Some(goal) = graph.find_vertex_by_position(target.position)
+        {
+            self.set_combat_path(id, brain, graph, here, goal, workspace);
+        } else {
+            brain.path.clear();
+            brain.goal = None;
+        }
+    }
+
     fn update_npc_contacts(
         &self,
         brain: &mut Brain,
@@ -1140,6 +1245,7 @@ impl AlifeManager {
         sounds: &BTreeMap<(u16, SoundKind), AudibleEvent>,
         hit: Option<&NpcContact>,
         profile: Option<&monster::MonsterProfile>,
+        boar_profile: Option<&boar::BoarProfile>,
         frame: &CombatFrame<'_, '_>,
         vision: Vision,
         dt: f32,
@@ -1207,7 +1313,10 @@ impl AlifeManager {
                 && (track
                     .observation
                     .is_some_and(|c| frame.now - c.observed_at <= monster::MEMORY)
-                    || profile.is_none_or(|p| p.feels_sound(own.position, s.position)))
+                    || boar_profile
+                        .map(|p| p.feels_sound(own.position, s.position))
+                        .or_else(|| profile.map(|p| p.feels_sound(own.position, s.position)))
+                        .unwrap_or(true))
             {
                 track.observation = Some(NpcContact {
                     id: other.id,
@@ -1217,7 +1326,8 @@ impl AlifeManager {
                 });
             }
         }
-        let lifetime = memory::lifetime(profile.is_some(), false);
+        let lifetime =
+            memory::lifetime(profile.is_some() || boar_profile.is_some(), false);
         brain.tracks.retain(|id, track| {
             candidates.get(id).is_some_and(|target| {
                 (own.hostile_to(target, frame.relations) || hit.is_some_and(|h| h.id == *id))
@@ -1230,10 +1340,13 @@ impl AlifeManager {
     }
 }
 
+mod boar;
 mod memory;
 mod monster;
 mod panic;
 mod tactics;
+#[cfg(test)]
+mod mutant_brain_scenarios;
 #[cfg(test)]
 mod tests;
 mod weapon_effectiveness;
