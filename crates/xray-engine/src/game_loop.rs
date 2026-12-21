@@ -6,7 +6,7 @@
 //!
 //! ## Gameplay call graph (host sim)
 //! 1. `AlifeManager::step` — clock, default spatial filters, offline squad sim
-//! 2. `step_calife_online_offline` — no-op until chantier C
+//! 2. `step_calife_online_offline` — standalone CALife distance switches (chantier C)
 //! 3. `AlifeManager::step_online_squads` — level.ai routes (needs `world.level_ai`)
 //! 4. `step_mutant_abilities` — no-op until chantier B
 //! 5. `AlifeManager::step_npc_combat` → `CombatOrder` → `fire_npc_weapon` / melee
@@ -20,12 +20,8 @@ mod items;
 mod mounted;
 mod squads;
 
-/// Placeholders for chantier A/B/C APIs that do not exist on `9c4c1017`.
-/// After merge, matching inherent `AlifeManager` methods take precedence.
+/// Fallback for chantier B API when not merged into `npc_combat`.
 trait PendingAlifeMergeHooks {
-    /// Chantier C: CALife online/offline switches around the actor.
-    fn step_calife_online_offline(&mut self, _dt: f32) {}
-    /// Chantier B: mutant cloak / ability step if kept outside `npc_combat`.
     fn step_mutant_abilities(&mut self, _dt: f32) {}
 }
 

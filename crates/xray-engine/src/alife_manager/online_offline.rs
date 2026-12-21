@@ -9,6 +9,11 @@ use super::*;
 use xray_formats::spawns::alife_object_flags;
 
 impl AlifeManager {
+    /// Host gameplay hook: CALife distance switches for standalone dynamics (chantier C).
+    pub fn step_calife_online_offline(&mut self, _dt: f32) {
+        self.update_standalone_online_offline_switches();
+    }
+
     pub fn set_switch_distances(&mut self, switch_distance: f32, switch_factor: f32) {
         if switch_distance.is_finite()
             && switch_distance > 0.

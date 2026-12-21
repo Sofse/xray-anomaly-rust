@@ -1641,7 +1641,6 @@ impl AlifeManager {
             }
         }
         self.step_squads(fixed_dt);
-        self.update_standalone_online_offline_switches();
     }
 
     /// Current calendar date/time derived from `game_time_ms`.

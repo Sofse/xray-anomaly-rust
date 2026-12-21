@@ -90,6 +90,7 @@ fn alife_online_standalone_switches_via_alife_step() {
     mgr.insert_entity(switchable_stalker(3, [30.0, 0.0, 0.0], false));
     mgr.set_entity_level_origin(3, "l01_escape");
     mgr.step(0.1);
+    mgr.step_calife_online_offline(0.1);
     assert!(
         mgr.entity(3).unwrap().online,
         "P0-3: standalone NPC must go online near actor"
@@ -103,6 +104,7 @@ fn alife_online_standalone_offline_after_actor_leaves() {
     mgr.set_entity_level_origin(4, "l01_escape");
     mgr.entities.get_mut(&4).unwrap().position = [300.0, 0.0, 0.0];
     mgr.step(0.1);
+    mgr.step_calife_online_offline(0.1);
     assert!(!mgr.entity(4).unwrap().online);
     assert!(mgr.scheduled_objects().contains(&4));
 }
@@ -116,5 +118,6 @@ fn alife_online_insert_entity_preserves_level_pin() {
     refreshed.position = [11.0, 0.0, 0.0];
     mgr.insert_entity(refreshed);
     mgr.step(0.05);
+    mgr.step_calife_online_offline(0.05);
     assert!(mgr.entity(7).unwrap().online);
 }
