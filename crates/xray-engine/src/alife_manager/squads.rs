@@ -229,6 +229,8 @@ const SQUAD_CHUNK: u32 = u32::from_le_bytes(*b"SQD1");
 pub(super) struct SquadSimulation {
     pub(super) groups: BTreeMap<u16, Option<Travel>>,
     distances: Option<(f32, f32)>,
+    /// Online stalker member → assigned hostile id (`CAgentEnemyManager` distribute subset).
+    pub(super) stalker_assignments: BTreeMap<u16, u16>,
 }
 
 #[derive(Debug, Clone)]
@@ -679,7 +681,148 @@ impl AlifeManager {
     }
 }
 
+fn horizontal_dist(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (a[0] - b[0]).hypot(a[2] - b[2])
+}
+
+/// Greedy assignment with pairwise swaps when members collide on one enemy
+/// (`CAgentEnemyManager::permutate_enemies`, without weapon-effectiveness gates).
+pub(super) fn distribute_stalker_enemies(
+    members: &[u16],
+    positions: &BTreeMap<u16, [f32; 3]>,
+    eligible: &BTreeMap<u16, Vec<u16>>,
+) -> BTreeMap<u16, u16> {
+    let mut assignment = BTreeMap::new();
+    let pick_nearest = |member: u16, avoid: Option<u16>| {
+        let pos = *positions.get(&member)?;
+        let list = eligible.get(&member)?;
+        list.iter()
+            .filter(|enemy| avoid.is_none_or(|id| **enemy != id))
+            .min_by(|a, b| {
+                horizontal_dist(pos, positions[*a])
+                    .total_cmp(&horizontal_dist(pos, positions[*b]))
+            })
+            .copied()
+    };
+    for &member in members {
+        if let Some(enemy) = pick_nearest(member, None) {
+            assignment.insert(member, enemy);
+        }
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for i in 0..members.len() {
+            for j in (i + 1)..members.len() {
+                let m0 = members[i];
+                let m1 = members[j];
+                let Some(e0) = assignment.get(&m0).copied() else {
+                    continue;
+                };
+                let Some(e1) = assignment.get(&m1).copied() else {
+                    continue;
+                };
+                if e0 != e1 {
+                    continue;
+                }
+                let alt0 = pick_nearest(m0, Some(e0));
+                let alt1 = pick_nearest(m1, Some(e1));
+                match (alt0, alt1) {
+                    (Some(a0), Some(a1)) if a0 != a1 => {
+                        assignment.insert(m0, a0);
+                        assignment.insert(m1, a1);
+                        changed = true;
+                    }
+                    (Some(a0), _) => {
+                        assignment.insert(m0, a0);
+                        changed = true;
+                    }
+                    (_, Some(a1)) => {
+                        assignment.insert(m1, a1);
+                        changed = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    assignment
+}
+
 impl AlifeManager {
+    pub fn squad_commander_id(&self, group_id: u16) -> Option<u16> {
+        let members = &Self::squad_state(self.entity(group_id)?)?.member_ids;
+        members.iter().copied().min()
+    }
+
+    pub fn stalker_enemy_assignment(&self, member: u16) -> Option<u16> {
+        self.squad_sim.stalker_assignments.get(&member).copied()
+    }
+
+    pub(super) fn refresh_stalker_enemy_assignments(
+        &mut self,
+        hostile_tracks: &BTreeMap<u16, Vec<u16>>,
+    ) {
+        self.squad_sim.stalker_assignments.clear();
+        for entity in self.entities.values() {
+            let ScopAlifePayload::OnlineOfflineGroup(group) =
+                &entity.source_scop.as_ref().unwrap().payload
+            else {
+                continue;
+            };
+            let stalkers: Vec<u16> = group
+                .member_ids
+                .iter()
+                .copied()
+                .filter(|id| {
+                    self.entities.get(id).is_some_and(|m| {
+                        m.role == EntityRole::Stalker
+                            && m.online
+                            && m.health > 0.
+                            && self.entity_on_active_level(m)
+                    })
+                })
+                .collect();
+            if stalkers.len() < 2 {
+                continue;
+            }
+            let members: Vec<u16> = stalkers.iter().copied().collect();
+            let positions: BTreeMap<_, _> = members
+                .iter()
+                .map(|id| (*id, self.entities[id].position))
+                .collect();
+            let mut eligible: BTreeMap<u16, Vec<u16>> = BTreeMap::new();
+            for &member in &members {
+                let Some(tracked) = hostile_tracks.get(&member) else {
+                    continue;
+                };
+                let alive: Vec<_> = tracked
+                    .iter()
+                    .copied()
+                    .filter(|enemy| self.entities.get(enemy).is_some_and(|e| e.health > 0.))
+                    .collect();
+                if !alive.is_empty() {
+                    eligible.insert(member, alive);
+                }
+            }
+            if eligible.is_empty() {
+                continue;
+            }
+            let enemy_positions: BTreeMap<u16, [f32; 3]> = eligible
+                .values()
+                .flatten()
+                .copied()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .filter_map(|id| self.entities.get(&id).map(|e| (id, e.position)))
+                .collect();
+            let mut merged = positions;
+            merged.extend(enemy_positions);
+            let assigned = distribute_stalker_enemies(&members, &merged, &eligible);
+            self.squad_sim.stalker_assignments.extend(assigned);
+        }
+    }
+
     pub fn squad_smart(&self, id: u16) -> Option<u16> {
         self.squad_task(id).map(|(target, _)| target)
     }
@@ -738,6 +881,46 @@ impl AlifeManager {
                 self.set_member_smart(member, INVALID_OBJECT_ID, false);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tactical_stalker_tests {
+    use super::{distribute_stalker_enemies, *};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    #[test]
+    fn tactical_stalker_commander_uses_minimum_member_id() {
+        let mut mgr = AlifeManager::default();
+        mgr.new_game_server_ids = Some(crate::server_ids::ServerIds::new());
+        let group = mgr
+            .register_scripted_squad("sim_squad_bandit", [0.; 3], 0, 0)
+            .unwrap();
+        let source = mgr.entities.get_mut(&group).unwrap().source_scop.as_mut().unwrap();
+        let ScopAlifePayload::OnlineOfflineGroup(state) = &mut source.payload else {
+            unreachable!()
+        };
+        state.member_ids = vec![42, 7, 99];
+        assert_eq!(mgr.squad_commander_id(group), Some(7));
+    }
+
+    #[test]
+    fn tactical_stalker_distribute_splits_duplicate_enemy() {
+        let members = [10, 20];
+        let positions = BTreeMap::from([
+            (10, [0., 0., 0.]),
+            (20, [2., 0., 0.]),
+            (100, [5., 0., 0.]),
+            (101, [5., 0., 10.]),
+        ]);
+        let eligible = BTreeMap::from([
+            (10, vec![100, 101]),
+            (20, vec![100, 101]),
+        ]);
+        let assigned = distribute_stalker_enemies(&members, &positions, &eligible);
+        assert_eq!(assigned.len(), 2);
+        let targets: BTreeSet<_> = assigned.values().copied().collect();
+        assert_eq!(targets.len(), 2, "members must not stack on one enemy");
     }
 }
 

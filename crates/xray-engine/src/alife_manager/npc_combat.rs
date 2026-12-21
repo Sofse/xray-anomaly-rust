@@ -484,6 +484,23 @@ fn select_target(brain: &Brain, from: [f32; 3], now: f32) -> Option<NpcContact> 
     })
 }
 
+fn select_stalker_target(
+    brain: &Brain,
+    assigned_enemy: Option<u16>,
+    from: [f32; 3],
+    now: f32,
+) -> Option<NpcContact> {
+    if let Some(enemy_id) = assigned_enemy {
+        if let Some(contact) = brain
+            .contacts(now, MEMORY_SECONDS)
+            .find(|c| c.id == enemy_id)
+        {
+            return Some(contact);
+        }
+    }
+    select_target(brain, from, now)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum CombatOrder {
     Reload(u16),
@@ -795,6 +812,32 @@ impl AlifeManager {
                 })
                 .collect::<BTreeMap<_, _>>();
             let reports = self.squad_contacts(&state, &ids, &mut candidates);
+            let mut hostile_tracks = BTreeMap::new();
+            for &member in ids.iter().filter(|id| {
+                self.entities
+                    .get(id)
+                    .is_some_and(|e| e.role == EntityRole::Stalker)
+            }) {
+                let Some(brain) = state.brains.get(&member) else {
+                    continue;
+                };
+                let Some(own) = candidates.get(&member) else {
+                    continue;
+                };
+                let tracked: Vec<u16> = brain
+                    .contacts(frame.now, MEMORY_SECONDS)
+                    .filter(|contact| {
+                        candidates
+                            .get(&contact.id)
+                            .is_some_and(|enemy| own.hostile_to(enemy, frame.relations))
+                    })
+                    .map(|contact| contact.id)
+                    .collect();
+                if !tracked.is_empty() {
+                    hostile_tracks.insert(member, tracked);
+                }
+            }
+            self.refresh_stalker_enemy_assignments(&hostile_tracks);
             (candidates, reports)
         } else {
             (BTreeMap::new(), BTreeMap::new())
@@ -893,7 +936,12 @@ impl AlifeManager {
                             )
                     })
                 } else {
-                    select_target(brain, own.position, frame.now)
+                    select_stalker_target(
+                        brain,
+                        self.squad_sim.stalker_assignments.get(&id).copied(),
+                        own.position,
+                        frame.now,
+                    )
                 };
                 let under_fire = hit.is_some_and(|hit| frame.now - hit.observed_at < 1.);
                 if let Some(profile) = profile {
