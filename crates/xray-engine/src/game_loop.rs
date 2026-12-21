@@ -3,10 +3,33 @@
 //! Ties together Win32 window event polling, high-precision timing, camera updates,
 //! fixed-timestep simulation ticks (capsule physics/ALife/network), and the 7-stage
 //! DirectX 12 render graph frame pipeline.
+//!
+//! ## Gameplay call graph (host sim)
+//! 1. `AlifeManager::step` — clock, default spatial filters, offline squad sim
+//! 2. `step_calife_online_offline` — no-op until chantier C
+//! 3. `AlifeManager::step_online_squads` — level.ai routes (needs `world.level_ai`)
+//! 4. `step_mutant_abilities` — no-op until chantier B
+//! 5. `AlifeManager::step_npc_combat` → `CombatOrder` → `fire_npc_weapon` / melee
+//!
+//! Merge still required for full parity: A (`memory` / stalker tactics inside `npc_combat`),
+//! B (boar/monster brain inside `npc_combat`), C (`online_routes` + CALife switches).
+//! Those files are not owned here; inherent methods with the hook names below replace
+//! the trait no-ops automatically after merge (Rust prefers inherent methods).
 
 mod items;
 mod mounted;
 mod squads;
+
+/// Placeholders for chantier A/B/C APIs that do not exist on `9c4c1017`.
+/// After merge, matching inherent `AlifeManager` methods take precedence.
+trait PendingAlifeMergeHooks {
+    /// Chantier C: CALife online/offline switches around the actor.
+    fn step_calife_online_offline(&mut self, _dt: f32) {}
+    /// Chantier B: mutant cloak / ability step if kept outside `npc_combat`.
+    fn step_mutant_abilities(&mut self, _dt: f32) {}
+}
+
+impl PendingAlifeMergeHooks for crate::alife_manager::AlifeManager {}
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -1438,11 +1461,35 @@ impl EngineRuntime {
         Ok(())
     }
 
+    fn ensure_combat_catalog(
+        alife: &mut AlifeManager,
+        vfs: &VirtualFileSystem,
+        settings: Option<&xray_core::ltx_loader::OwnedLtxDocument>,
+    ) {
+        if alife.character_catalog.is_some() {
+            return;
+        }
+        let Some(settings) = settings else {
+            return;
+        };
+        match crate::alife_manager::characters::CharacterCatalog::load(vfs, settings) {
+            Ok(catalog) => alife.character_catalog = Some(Arc::new(catalog)),
+            Err(error) => eprintln!("[alife] character catalog: {error}"),
+        }
+    }
+
     /// Attach an ALife simulation manager and synchronize camera, physics, inventory & weather initial state.
     pub fn attach_alife(&mut self, mut alife: AlifeManager) {
         self.clear_level_clients();
         if let Some(world) = &self.world {
             alife.set_spatial_level(&world.level_dir, world.level_ai.is_some());
+        }
+        if let Some(vfs) = self.vfs.as_deref() {
+            Self::ensure_combat_catalog(
+                &mut alife,
+                vfs,
+                self.inventory.item_settings.as_deref(),
+            );
         }
         self.hud_weapon.inventory_bound = !alife.server_items().is_empty();
         // Hydrate inventory from ALife entities
@@ -2451,9 +2498,11 @@ impl EngineRuntime {
                     mgr.remember_footstep(physics.feet_position, now, distance, gain);
                 }
                 mgr.step(f_dt);
+                mgr.step_calife_online_offline(f_dt);
                 if let Some(ai) = level_ai {
                     mgr.step_online_squads(f_dt, ai);
                 }
+                mgr.step_mutant_abilities(f_dt);
                 if let Some(session) = net.as_mut() {
                     for delta in mgr.collect_outgoing_deltas() {
                         let _ = session.send_entity_delta(&delta);
@@ -2462,6 +2511,16 @@ impl EngineRuntime {
             }
         });
         let mut combat_orders = Vec::new();
+        if let Some(vfs) = self.vfs.clone() {
+            self.scripts.ensure_relations(&vfs);
+            if let Some(manager) = self.alife.as_mut() {
+                Self::ensure_combat_catalog(
+                    manager,
+                    &vfs,
+                    self.inventory.item_settings.as_deref(),
+                );
+            }
+        }
         if dt > 0.
             && self.network.as_ref().is_none_or(NetworkSession::is_host)
             && let (Some(manager), Some(relations), Some(settings), Some(world), Some(bvh)) = (

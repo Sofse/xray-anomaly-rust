@@ -214,6 +214,31 @@ fn test_engine_runtime_headless_lifecycle() {
 }
 
 #[test]
+fn headless_frame_ticks_alife_without_world() {
+    let config = EngineConfig {
+        window: WindowConfig {
+            title: "TestAlifeTickRuntime".to_string(),
+            width: 320,
+            height: 240,
+            visible: false,
+        },
+        fixed_dt: 1.0 / 60.0,
+        vsync: false,
+        move_speed: 5.0,
+        sprint_speed: 9.0,
+        crouch_speed: 2.5,
+    };
+    let mut runtime = EngineRuntime::new(config, false).expect("runtime init failed");
+    runtime.alife = Some(AlifeManager::default());
+    for _ in 0..5 {
+        runtime.timer.simulate_elapsed(0.05);
+        assert!(runtime.step_frame().expect("step_frame with ALife"));
+    }
+    let manager = runtime.alife.as_ref().expect("ALife remains attached");
+    assert!(manager.tick > 0);
+}
+
+#[test]
 fn test_runtime_writes_current_world_and_inventory_save_pair() {
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
