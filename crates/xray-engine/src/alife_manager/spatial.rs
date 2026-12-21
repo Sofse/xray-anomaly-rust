@@ -99,12 +99,13 @@ fn valid_geometry(entity: &LiveAlifeEntity, state: &AlifeSpaceRestrictorState) -
 }
 
 impl AlifeManager {
+    /// First attach after `from_scop` keeps decoded combat; level travel resets combat and routes.
+    /// Call [`super::AlifeManager::restore_combat_memory`] before `step_npc_combat` when MEM1 is present.
     pub fn set_spatial_level(&mut self, level: &str, has_level_ai: bool) {
         let level = canonical_level_name(level);
         if self.active_level.as_ref() != Some(&level) {
             self.retired_clients
                 .extend(self.entities.values().filter(|e| e.online).map(|e| e.id));
-            // First attachment must keep pending contacts and destinations decoded from SCOP.
             if self.active_level.is_some() {
                 self.reset_npc_combat();
                 self.online_routes = Default::default();

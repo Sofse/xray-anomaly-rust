@@ -251,6 +251,23 @@ impl SquadSimulation {
             self.distances = Some((d * (1. - f), d * (1. + f)));
         }
     }
+
+    pub(super) fn switch_thresholds(&self) -> (f32, f32) {
+        const DEFAULT_DISTANCE: f32 = 150.0;
+        const DEFAULT_FACTOR: f32 = 0.1;
+        self.distances.unwrap_or((
+            DEFAULT_DISTANCE * (1. - DEFAULT_FACTOR),
+            DEFAULT_DISTANCE * (1. + DEFAULT_FACTOR),
+        ))
+    }
+}
+
+impl AlifeManager {
+    pub(super) fn is_squad_member(&self, id: u16) -> bool {
+        self.entities.values().any(|group| {
+            Self::squad_state(group).is_some_and(|state| state.member_ids.contains(&id))
+        })
+    }
 }
 
 fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
