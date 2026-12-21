@@ -5,6 +5,7 @@
 - `[alife]` `switch_distance` / `switch_factor` → `SquadSimulation::configure` (`alife_manager.rs`).
 - Online/offline squad members, `scheduled_objects`, save round-trips covered in `npc_combat/tests.rs` and `world_alife_integration.rs`.
 - `.scop` export/import, spawn GUID, level transitions (existing engine paths).
+- Rust extension chunk `SCH1` persists `scheduled_objects` set (offline CALife ids); legacy saves without `SCH1` infer from `!online` entities.
 
 ## Sandbox `ac27fc6` (not merged)
 

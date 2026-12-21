@@ -2,6 +2,13 @@
 
 ## Unreleased — Rust Anomaly engine development
 
+### Added / Fixed (P1 closure integrator, 2026-12-21)
+
+- SCOP chunk `SCH1` for `scheduled_objects` export/import (`tests/scop_scheduled_objects.rs`).
+- Squad online switch requires actor proximity (P1-5); offline combat archives to MEM1 pending via `archive_combat_before_offline` (P1-6).
+- `game_loop` logs missing NPC-combat prerequisites once (P1-8); `npc_combat` logs missing weapon/victory VFS tables.
+- `RelationRegistry::testing_community_matrix` for integration tests.
+
 ### Added (finalisation 1.5.2 — Phase 2, 2026-12-21)
 
 - Stalker suppression fire subset: `fire_make_sense` / fire-at-last-known (`tactics.rs`, `ai_stalker_fire.cpp` defaults), GOAP peek analogue (`LookOut` → cover at last-seen vertex), `parity_step_integration` publish test (P1-7).

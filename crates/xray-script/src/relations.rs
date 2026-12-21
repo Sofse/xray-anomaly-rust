@@ -115,6 +115,30 @@ impl StandingRelations {
 }
 
 impl RelationRegistry {
+    /// Minimal community matrix for integration tests (not stock `game_relations.ltx`).
+    #[doc(hidden)]
+    pub fn testing_community_matrix(pairs: &[(i32, i32, i32)], neutral_threshold: i32) -> Self {
+        let mut humans = BTreeMap::new();
+        for &(from, to, goodwill) in pairs {
+            humans.entry(from).or_insert_with(BTreeMap::new).insert(to, goodwill);
+        }
+        Self {
+            community_ids: BTreeMap::new(),
+            humans: RelationMatrix(humans),
+            species: RelationMatrix(BTreeMap::new()),
+            ranks: StandingRelations {
+                thresholds: vec![None],
+                matrix: RelationMatrix(BTreeMap::new()),
+            },
+            reputations: StandingRelations {
+                thresholds: vec![None],
+                matrix: RelationMatrix(BTreeMap::new()),
+            },
+            neutral_threshold,
+            revision: 1,
+        }
+    }
+
     pub fn load(vfs: &VirtualFileSystem) -> Result<Self, AssetLoadError> {
         let doc = load_ltx_tree_from_vfs(vfs, "configs/creatures/game_relations.ltx", &[])?;
         let mut humans = community_pairs(&doc, "game_relations");

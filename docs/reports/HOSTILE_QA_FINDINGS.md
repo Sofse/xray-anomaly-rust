@@ -1,5 +1,22 @@
 # Hostile QA findings — Agent 15
 
+## P1 closure addendum (2026-12-21 integrator, publish `ai-development`)
+
+| P1 | Status | Evidence |
+| --- | --- | --- |
+| P1-1 MEM1 GUID | **Mitigated** | Phase 2 `memory.rs` |
+| P1-2 no graph | **Cleared** | pending retained when `frame.graph` absent |
+| P1-3 `insert_entity` | **Integrated/Tested** | level pin + same-identity combat preserved; doc on `insert_entity` |
+| P1-4 level change combat | **Integrated/Tested** | `mem1_survives_level_change_until_restore`; C++ `set_level` + MEM1 hydrate pattern |
+| P1-5 squad solo bypass | **Corrected** | `squads.rs` online requires proximity (`close`) |
+| P1-6 squad offline combat | **Integrated/Tested** | `archive_combat_before_offline` + `strip_runtime`; `parity_combat_offline_stashes_mem1_*` |
+| P1-7 integration test | **Integrated/Tested** | `parity_step_integration` smoke; cordon pipeline remains `#[ignore]` without `XRAY_ANOMALY_ROOT` |
+| P1-8 combat prerequisites | **Integrated** | `game_loop` one-shot stderr when relations/BVH/world/settings missing; VFS table load warnings |
+| P1-9 mutant charge race | **Cleared** | no sandbox velocity merge; boar via `move_combatant` |
+| P1-10 bloodsucker cloak | **Integrated/Live (test)** | behavioural only; `weapon_state` stays 0 — **C++ compared**: no stock bit without client AI |
+
+**Live validation:** `XRAY_ANOMALY_ROOT` **not set** — no interactive Cordon replay claim.
+
 ## Phase 2 addendum (2026-12-21 23:10)
 
 | P1 | Status after Phase 2 |
@@ -7,7 +24,7 @@
 | P1-1 MEM1 GUID | **Mitigated** — GUID checked before `take`; explicit stale clear on mismatch |
 | P1-2 no graph | **Cleared** (prior) — early return keeps pending |
 | P1-7 integration test | **Mitigated** — `tests/parity_step_integration.rs` on publish |
-| P1-3…P1-6, P1-8…P1-10 | **Open** — documented debt |
+| P1-3…P1-6, P1-8…P1-10 | superseded by P1 closure table above |
 
 New unit: `stalker_fire_make_sense_*` vs `ai_stalker_fire.cpp` interval/automatic gate.
 

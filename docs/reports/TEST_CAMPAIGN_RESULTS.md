@@ -1,7 +1,7 @@
 # Test campaign results — Agent 14
 
-**As of:** 2026-12-21, Phase 2 on `ai-development` after `a92c0768`.
-**This session (integrator):** `cargo check --workspace`; `escape_pauses` (1); `calife_switch` (2); `tactical_stalker` (2); `mutant_brain` (5 lib); `alife_online_offline_persistence` (3); `engine_lifecycle` (18 pass, 1 ignore); `parity_step_integration` (1); `stalker_fire_make_sense` (1) — **all pass**. No `cargo test --workspace`; `XRAY_ANOMALY_ROOT` not set.
+**As of:** 2026-12-21, P1 closure on `ai-development` after `c83c3ac6` + integrator commit.
+**This session (integrator):** `cargo check --workspace`; `escape_pauses` (1); `calife_switch` (2); `tactical_stalker` (2); `mutant_brain` (5 lib + 1 entry); `alife_online_offline_persistence` (3); `engine_lifecycle` (18 pass, 1 ignore); `parity_step_integration` (1); `scop_scheduled_objects` (1); `parity_combat_offline_stashes_mem1` + `mem1_survives_level_change` (lib); `stalker_fire_make_sense` (1) — **all pass**. No full `cargo test --workspace`; `XRAY_ANOMALY_ROOT` **not set**.
 
 **Overall campaign status:** **PARTIELLE** — integration gate green for listed suites; full workspace / stock VFS **NON**.
 

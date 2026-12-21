@@ -87,10 +87,8 @@ impl AlifeManager {
                             | EntityRole::DynamicObject
                     )
                     && self.uses_switches(e.id)
-                    && (matches!(
-                        e.role,
-                        EntityRole::Trader | EntityRole::DynamicObject
-                    ) || self.entity_on_active_level(e))
+                    && (matches!(e.role, EntityRole::Trader | EntityRole::DynamicObject)
+                        || self.entity_on_active_level(e))
             })
             .map(|e| e.id)
             .collect();
@@ -106,9 +104,7 @@ impl AlifeManager {
                 }
             } else if self.can_switch_online(id) && distance <= near {
                 self.switch_standalone_online(id);
-            } else if !self.can_switch_offline(id)
-                && self.can_switch_online(id)
-                && distance <= near
+            } else if !self.can_switch_offline(id) && self.can_switch_online(id) && distance <= near
             {
                 self.switch_standalone_online(id);
             }
@@ -146,7 +142,7 @@ impl AlifeManager {
         ent.dirty_net_sync = true;
         self.retired_clients.insert(id);
         self.online_routes.retire(id);
-        self.combat.remove(id);
+        self.archive_combat_before_offline(id);
         self.scheduled_objects.insert(id);
         for set in self.graph_objects.values_mut() {
             set.remove(&id);

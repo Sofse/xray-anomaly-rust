@@ -422,9 +422,8 @@ impl AlifeManager {
                 online = if was_online {
                     !can_leave || (can_enter && close)
                 } else {
-                    can_enter
-                        && (close
-                            || (!can_leave && self.entity_on_active_level(&self.entities[&leader])))
+                    // P1-5: proximity required — no leader-on-level bypass without `close`.
+                    can_enter && close
                 };
             }
             if was_online {
@@ -448,14 +447,17 @@ impl AlifeManager {
             }
             let g = &self.entities[&id];
             let location = (g.position, g.game_vertex_id, g.level_vertex_id);
+            for mid in members.clone() {
+                let was_member_online = self.entities[&mid].online;
+                if was_member_online && !online {
+                    self.retired_clients.insert(mid);
+                    self.online_routes.retire(mid);
+                    self.archive_combat_before_offline(mid);
+                }
+            }
             for mid in members {
                 let member = self.entities.get_mut(&mid).unwrap();
                 inventory_switch |= member.role == EntityRole::Stalker && member.online != online;
-                if member.online && !online {
-                    self.retired_clients.insert(mid);
-                    self.combat.remove(mid);
-                    self.online_routes.retire(mid);
-                }
                 member.dirty_net_sync |= member.online != online;
                 member.online = online;
                 if !online {
@@ -716,8 +718,7 @@ pub(super) fn distribute_stalker_enemies(
         list.iter()
             .filter(|enemy| avoid.is_none_or(|id| **enemy != id))
             .min_by(|a, b| {
-                horizontal_dist(pos, positions[*a])
-                    .total_cmp(&horizontal_dist(pos, positions[*b]))
+                horizontal_dist(pos, positions[*a]).total_cmp(&horizontal_dist(pos, positions[*b]))
             })
             .copied()
     };
@@ -913,7 +914,13 @@ mod tactical_stalker_tests {
         let group = mgr
             .register_scripted_squad("sim_squad_bandit", [0.; 3], 0, 0)
             .unwrap();
-        let source = mgr.entities.get_mut(&group).unwrap().source_scop.as_mut().unwrap();
+        let source = mgr
+            .entities
+            .get_mut(&group)
+            .unwrap()
+            .source_scop
+            .as_mut()
+            .unwrap();
         let ScopAlifePayload::OnlineOfflineGroup(state) = &mut source.payload else {
             unreachable!()
         };
@@ -930,10 +937,7 @@ mod tactical_stalker_tests {
             (100, [5., 0., 0.]),
             (101, [5., 0., 10.]),
         ]);
-        let eligible = BTreeMap::from([
-            (10, vec![100, 101]),
-            (20, vec![100, 101]),
-        ]);
+        let eligible = BTreeMap::from([(10, vec![100, 101]), (20, vec![100, 101])]);
         let assigned = distribute_stalker_enemies(&members, &positions, &eligible);
         assert_eq!(assigned.len(), 2);
         let targets: BTreeSet<_> = assigned.values().copied().collect();

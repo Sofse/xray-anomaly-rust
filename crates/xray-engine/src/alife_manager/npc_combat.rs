@@ -118,8 +118,8 @@ impl CombatState {
             .get(&id)
             .is_some_and(|brain| brain.controller.is_some())
     }
-    pub(super) fn remove(&mut self, id: u16) {
-        self.memory.remove(id);
+    /// Drop live controllers without erasing deferred MEM1 rows (offline archive).
+    pub(super) fn strip_runtime(&mut self, id: u16) {
         self.sounds.retain(|(source, _), _| *source != id);
         self.hits
             .retain(|victim, contact| *victim != id && contact.id != id);
@@ -132,6 +132,11 @@ impl CombatState {
                 brain.clear_order();
             }
         }
+    }
+
+    pub(super) fn remove(&mut self, id: u16) {
+        self.memory.remove(id);
+        self.strip_runtime(id);
     }
 }
 
@@ -708,7 +713,13 @@ impl AlifeManager {
         });
         if let Some(vfs) = frame.vfs {
             state.weapon_effectiveness.get_or_insert_with(|| {
-                weapon_effectiveness::WeaponEffectiveness::load(vfs).map(std::sync::Arc::new)
+                let loaded = weapon_effectiveness::WeaponEffectiveness::load(vfs);
+                if loaded.is_none() {
+                    eprintln!(
+                        "[npc_combat] weapon_effectiveness tables missing from VFS (configs/misc/weapons_*.ltx)"
+                    );
+                }
+                loaded.map(std::sync::Arc::new)
             });
         }
         let mut monsters = BTreeMap::new();
@@ -796,7 +807,11 @@ impl AlifeManager {
         }
         if let Some(vfs) = frame.vfs {
             state.victory.get_or_insert_with(|| {
-                weapon_effectiveness::Victory::load(vfs).map(std::sync::Arc::new)
+                let loaded = weapon_effectiveness::Victory::load(vfs);
+                if loaded.is_none() {
+                    eprintln!("[npc_combat] victory EFD tables missing from VFS");
+                }
+                loaded.map(std::sync::Arc::new)
             });
         }
         // Offset new controllers by network ID to distribute initial perception work.

@@ -138,6 +138,64 @@ fn target_selection_prefers_visibility_then_distance_and_expires() {
 }
 
 #[test]
+fn parity_combat_offline_stashes_mem1_before_runtime_teardown() {
+    let mut mgr = AlifeManager::default();
+    mgr.host_actor_id = Some(0);
+    mgr.entities.insert(
+        0,
+        LiveAlifeEntity {
+            id: 0,
+            parent_id: INVALID_OBJECT_ID,
+            story_id: 0,
+            name: "actor".into(),
+            section: "actor".into(),
+            role: EntityRole::LocalHostActor,
+            kind: ScopAlifeKind::Actor,
+            position: [0.0; 3],
+            angle: [0.0; 3],
+            velocity: [0.0; 3],
+            health: 1.0,
+            online: true,
+            game_vertex_id: 0,
+            level_vertex_id: 0,
+            anim_state: 0,
+            weapon_state: 0,
+            visual_name: None,
+            dirty_net_sync: false,
+            source_scop: None,
+        },
+    );
+    mgr.entities.insert(
+        3,
+        LiveAlifeEntity {
+            id: 3,
+            parent_id: INVALID_OBJECT_ID,
+            story_id: 3,
+            name: "npc".into(),
+            section: "stalker".into(),
+            role: EntityRole::Stalker,
+            kind: ScopAlifeKind::Stalker,
+            position: [8.0, 0.0, 0.0],
+            angle: [0.0; 3],
+            velocity: [0.0; 3],
+            health: 1.0,
+            online: true,
+            game_vertex_id: 0,
+            level_vertex_id: 0,
+            anim_state: 0,
+            weapon_state: 0,
+            visual_name: None,
+            dirty_net_sync: false,
+            source_scop: None,
+        },
+    );
+    mgr.combat.brains.entry(3).or_default().receive(contact(0, 5.0, 0.0, false));
+    mgr.archive_combat_before_offline(3);
+    assert!(mgr.combat.pending_contact(3), "P1-6: observation must persist offline");
+    assert!(mgr.npc_combat_state(3).is_none());
+}
+
+#[test]
 fn stalker_fire_make_sense_matches_stock_interval_and_automatic_gate() {
     use super::tactics::stalker_fire_make_sense;
     assert!(stalker_fire_make_sense(true, 0., 1., 10., 10., 0., 5));

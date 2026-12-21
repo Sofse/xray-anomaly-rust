@@ -7,6 +7,7 @@
 | Checkpoint ancestor | `9c4c1017` (required) |
 | Prior publish | `a92c0768` — chantiers A/B/C merge + P0 |
 | Phase 2 | Stalker `fire_make_sense`, MEM1 P1-1 fix, `parity_step_integration` test |
+| P1 closure | SCH1 scheduled_objects chunk, squad switch P1-5/6, combat archive offline, `game_loop` prerequisite warnings, SCOP + MEM1 tests |
 
 ## Worktrees (unchanged)
 

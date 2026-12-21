@@ -1068,6 +1068,7 @@ impl AlifeManager {
 
         mgr.restore_squads();
         mgr.restore_combat_memory();
+        mgr.restore_scheduled_objects();
         mgr
     }
 
@@ -1141,6 +1142,9 @@ impl AlifeManager {
     }
 
     /// Insert or replace an entity while maintaining `host_actor_id`, `story_id_index`, and `next_dynamic_id`.
+    ///
+    /// Replacing with the same story/section/role keeps combat state; level pins are preserved when set.
+    /// For new spawns, call [`AlifeManager::set_entity_level_origin`] after insert so switches and combat see the correct level.
     pub fn insert_entity(&mut self, entity: LiveAlifeEntity) {
         let pinned_level = self.level_spawn_origins.get(&entity.id).cloned();
         if let Some(previous) = self.entities.get(&entity.id) {
@@ -1768,9 +1772,60 @@ impl AlifeManager {
             extra_chunks: {
                 let mut chunks = self.squad_save_chunks();
                 self.save_combat_memory(&mut chunks);
+                self.save_scheduled_objects(&mut chunks);
                 chunks
             },
         }
+    }
+
+    const SCHEDULED_CHUNK: u32 = u32::from_le_bytes(*b"SCH1");
+
+    pub(in crate::alife_manager) fn restore_scheduled_objects(&mut self) {
+        let mut loaded = false;
+        self.extra_chunks.retain(|(tag, data)| {
+            if *tag != Self::SCHEDULED_CHUNK {
+                return true;
+            }
+            if !loaded {
+                loaded = true;
+                self.scheduled_objects = data
+                    .chunks_exact(2)
+                    .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                    .filter(|id| self.entities.contains_key(id))
+                    .collect();
+            }
+            false
+        });
+        if !loaded {
+            self.scheduled_objects.extend(
+                self.entities
+                    .values()
+                    .filter(|e| {
+                        !e.online
+                            && e.id != self.host_actor_id.unwrap_or(INVALID_OBJECT_ID)
+                            && matches!(
+                                e.role,
+                                EntityRole::Stalker
+                                    | EntityRole::Mutant
+                                    | EntityRole::Trader
+                                    | EntityRole::DynamicObject
+                                    | EntityRole::OnlineOfflineGroup
+                            )
+                    })
+                    .map(|e| e.id),
+            );
+        }
+    }
+
+    pub(in crate::alife_manager) fn save_scheduled_objects(&self, chunks: &mut Vec<(u32, Vec<u8>)>) {
+        if self.scheduled_objects.is_empty() {
+            return;
+        }
+        let mut data = Vec::with_capacity(self.scheduled_objects.len() * 2);
+        for id in &self.scheduled_objects {
+            data.extend(id.to_le_bytes());
+        }
+        chunks.push((Self::SCHEDULED_CHUNK, data));
     }
 
     /// Export a connected peer's live [`ScocPeerState`] back into a [`ScocFile`].

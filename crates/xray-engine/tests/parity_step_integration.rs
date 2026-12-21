@@ -119,6 +119,6 @@ fn parity_step_offline_npc_switches_online_and_unprofiled_mutant_steps() {
     assert_eq!(bs.section, "bloodsucker_normal");
     assert_eq!(
         bs.weapon_state, 0,
-        "no fake cloak PPE on unprofiled bloodsucker"
+        "no fake cloak PPE on unprofiled bloodsucker (P1-10 behavioural vs visual)"
     );
 }

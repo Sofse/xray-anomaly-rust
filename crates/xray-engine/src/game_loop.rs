@@ -1466,11 +1466,37 @@ impl EngineRuntime {
             return;
         }
         let Some(settings) = settings else {
+            eprintln!("[alife] character catalog skipped: item settings not loaded");
             return;
         };
         match crate::alife_manager::characters::CharacterCatalog::load(vfs, settings) {
             Ok(catalog) => alife.character_catalog = Some(Arc::new(catalog)),
             Err(error) => eprintln!("[alife] character catalog: {error}"),
+        }
+    }
+
+    fn warn_npc_combat_prerequisites_once(
+        relations: bool,
+        settings: bool,
+        world: bool,
+        bvh: bool,
+    ) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static WARNED: AtomicBool = AtomicBool::new(false);
+        if WARNED.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        if !relations {
+            eprintln!("[game_loop] step_npc_combat disabled: relations registry missing (load game_relations.ltx via VFS)");
+        }
+        if !settings {
+            eprintln!("[game_loop] step_npc_combat disabled: item/LTX settings not loaded");
+        }
+        if !world {
+            eprintln!("[game_loop] step_npc_combat disabled: loaded world missing");
+        }
+        if !bvh {
+            eprintln!("[game_loop] step_npc_combat disabled: level collision BVH missing");
         }
     }
 
@@ -1481,11 +1507,7 @@ impl EngineRuntime {
             alife.set_spatial_level(&world.level_dir, world.level_ai.is_some());
         }
         if let Some(vfs) = self.vfs.as_deref() {
-            Self::ensure_combat_catalog(
-                &mut alife,
-                vfs,
-                self.inventory.item_settings.as_deref(),
-            );
+            Self::ensure_combat_catalog(&mut alife, vfs, self.inventory.item_settings.as_deref());
         }
         self.hud_weapon.inventory_bound = !alife.server_items().is_empty();
         // Hydrate inventory from ALife entities
@@ -2510,23 +2532,30 @@ impl EngineRuntime {
         if let Some(vfs) = self.vfs.clone() {
             self.scripts.ensure_relations(&vfs);
             if let Some(manager) = self.alife.as_mut() {
-                Self::ensure_combat_catalog(
-                    manager,
-                    &vfs,
-                    self.inventory.item_settings.as_deref(),
-                );
+                Self::ensure_combat_catalog(manager, &vfs, self.inventory.item_settings.as_deref());
             }
         }
-        if dt > 0.
-            && self.network.as_ref().is_none_or(NetworkSession::is_host)
-            && let (Some(manager), Some(relations), Some(settings), Some(world), Some(bvh)) = (
+        if dt > 0. && self.network.as_ref().is_none_or(NetworkSession::is_host) {
+            let combat_ready = self.alife.is_some()
+                && self.scripts.relations().is_some()
+                && self.inventory.item_settings.is_some()
+                && self.world.is_some()
+                && cform_bvh.is_some();
+            if self.alife.is_some() && !combat_ready {
+                Self::warn_npc_combat_prerequisites_once(
+                    self.scripts.relations().is_some(),
+                    self.inventory.item_settings.is_some(),
+                    self.world.is_some(),
+                    cform_bvh.is_some(),
+                );
+            }
+            if let (Some(manager), Some(relations), Some(settings), Some(world), Some(bvh)) = (
                 &mut self.alife,
                 self.scripts.relations(),
                 &self.inventory.item_settings,
                 &self.world,
                 cform_bvh.as_ref(),
-            )
-        {
+            ) {
             manager.step_npc_combat(
                 &crate::alife_manager::CombatFrame {
                     now: self.elapsed_sec,
@@ -2543,6 +2572,7 @@ impl EngineRuntime {
                 &mut self.npc_path_search,
                 &mut combat_orders,
             );
+            }
         }
         self.update_actor_camera(dt);
         self.hud.health = self.inventory.actor_stats.health.clamp(0.0, 1.0);

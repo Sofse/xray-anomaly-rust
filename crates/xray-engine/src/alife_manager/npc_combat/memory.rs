@@ -135,7 +135,69 @@ impl CombatState {
     }
 }
 
+impl CombatState {
+    /// Preserve tactical observations before CALife offline teardown (P1-6).
+    pub(super) fn archive_before_offline(
+        &mut self,
+        owner: u16,
+        now: f32,
+        entities: &BTreeMap<u16, LiveAlifeEntity>,
+    ) {
+        let mut push = |r: Record| {
+            if valid_record(r, now, entities) {
+                self.memory.pending.push(r);
+            }
+        };
+        if let Some(brain) = self.brains.get(&owner) {
+            for contact in brain.tracks.values().filter_map(|t| t.observation) {
+                push(Record {
+                    owner,
+                    hit: false,
+                    contact,
+                });
+            }
+        }
+        if let Some(&contact) = self.hits.get(&owner) {
+            push(Record {
+                owner,
+                hit: true,
+                contact,
+            });
+        }
+    }
+}
+
+fn valid_record(r: Record, now: f32, entities: &BTreeMap<u16, LiveAlifeEntity>) -> bool {
+    let Some(owner) = entities.get(&r.owner) else {
+        return false;
+    };
+    let age = (now - r.contact.observed_at).max(0.);
+    owner.health > 0.
+        && matches!(owner.role, EntityRole::Stalker | EntityRole::Mutant)
+        && r.owner != r.contact.id
+        && r.contact.observed_at.is_finite()
+        && age <= lifetime(owner.role == EntityRole::Mutant, r.hit)
+        && r.contact.position.iter().all(|v| v.is_finite())
+        && entities.get(&r.contact.id).is_some_and(|e| {
+            e.health > 0.
+                && matches!(
+                    e.role,
+                    EntityRole::Stalker
+                        | EntityRole::Mutant
+                        | EntityRole::LocalHostActor
+                        | EntityRole::Trader
+                )
+        })
+}
+
 impl AlifeManager {
+    pub(in crate::alife_manager) fn archive_combat_before_offline(&mut self, id: u16) {
+        let now = self.combat.memory.now;
+        let entities = &self.entities;
+        self.combat.archive_before_offline(id, now, entities);
+        self.combat.strip_runtime(id);
+    }
+
     pub(in crate::alife_manager) fn restore_combat_memory(&mut self) {
         let mut seen = false;
         let mut decoded = None;
@@ -154,26 +216,7 @@ impl AlifeManager {
     }
 
     fn valid_memory(&self, r: Record, now: f32) -> bool {
-        let Some(owner) = self.entities.get(&r.owner) else {
-            return false;
-        };
-        let age = (now - r.contact.observed_at).max(0.);
-        owner.health > 0.
-            && matches!(owner.role, EntityRole::Stalker | EntityRole::Mutant)
-            && r.owner != r.contact.id
-            && r.contact.observed_at.is_finite()
-            && age <= lifetime(owner.role == EntityRole::Mutant, r.hit)
-            && r.contact.position.iter().all(|v| v.is_finite())
-            && self.entities.get(&r.contact.id).is_some_and(|e| {
-                e.health > 0.
-                    && matches!(
-                        e.role,
-                        EntityRole::Stalker
-                            | EntityRole::Mutant
-                            | EntityRole::LocalHostActor
-                            | EntityRole::Trader
-                    )
-            })
+        valid_record(r, now, &self.entities)
     }
 
     pub(in crate::alife_manager) fn save_combat_memory(&self, chunks: &mut Vec<(u32, Vec<u8>)>) {
@@ -226,5 +269,93 @@ impl AlifeManager {
         if data.len() > GUID_SIZE {
             chunks.push((TAG, data));
         }
+    }
+}
+
+#[cfg(test)]
+mod mem1_level_change_tests {
+    use super::*;
+    use xray_formats::scop::ScopAlifeKind;
+    use xray_formats::spawns::INVALID_OBJECT_ID;
+
+    #[test]
+    fn mem1_survives_level_change_until_restore() {
+        let mut mgr = AlifeManager::default();
+        mgr.extra_chunks.push((
+            TAG,
+            {
+                let mut data = Vec::new();
+                for word in [0_u64, 0_u64] {
+                    data.extend(word.to_le_bytes());
+                }
+                let owner: u16 = 3;
+                let contact: u16 = 0;
+                data.extend(owner.to_le_bytes());
+                data.extend(contact.to_le_bytes());
+                data.push(0);
+                data.extend(0_u32.to_le_bytes());
+                for p in [5.0_f32, 0.0, 0.0] {
+                    data.extend(p.to_le_bytes());
+                }
+                data
+            },
+        ));
+        mgr.entities.insert(
+            0,
+            LiveAlifeEntity {
+                id: 0,
+                parent_id: INVALID_OBJECT_ID,
+                story_id: 0,
+                name: "actor".into(),
+                section: "actor".into(),
+                role: EntityRole::LocalHostActor,
+                kind: ScopAlifeKind::Actor,
+                position: [0.0; 3],
+                angle: [0.0; 3],
+                velocity: [0.0; 3],
+                health: 1.0,
+                online: true,
+                game_vertex_id: 0,
+                level_vertex_id: 0,
+                anim_state: 0,
+                weapon_state: 0,
+                visual_name: None,
+                dirty_net_sync: false,
+                source_scop: None,
+            },
+        );
+        mgr.host_actor_id = Some(0);
+        mgr.entities.insert(
+            3,
+            LiveAlifeEntity {
+                id: 3,
+                parent_id: INVALID_OBJECT_ID,
+                story_id: 3,
+                name: "npc".into(),
+                section: "stalker".into(),
+                role: EntityRole::Stalker,
+                kind: ScopAlifeKind::Stalker,
+                position: [0.0; 3],
+                angle: [0.0; 3],
+                velocity: [0.0; 3],
+                health: 1.0,
+                online: true,
+                game_vertex_id: 0,
+                level_vertex_id: 0,
+                anim_state: 0,
+                weapon_state: 0,
+                visual_name: None,
+                dirty_net_sync: false,
+                source_scop: None,
+            },
+        );
+        mgr.set_spatial_level("l01_escape", true);
+        mgr.set_spatial_level("l02_garbage", true);
+        assert!(!mgr.combat.pending_contact(3));
+        mgr.restore_combat_memory();
+        assert!(
+            mgr.combat.pending_contact(3),
+            "P1-4: deferred MEM1 must reload after level travel reset"
+        );
     }
 }
