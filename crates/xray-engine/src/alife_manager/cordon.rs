@@ -314,10 +314,7 @@ impl AlifeManager {
                 let used = &self.graph_and_quests.registries.specific_characters;
                 // xrCore/_random.h CRandom::randI, separate from the Lua board RNG.
                 let seed = &mut self.character_seed;
-                let mut draw = |max: u32| {
-                    *seed = seed.wrapping_mul(214013).wrapping_add(2531011);
-                    ((*seed >> 16) & 0x7fff) % max
-                };
+                let mut draw = |max: u32| super::rand_i(seed) % max;
                 let variant = catalog.select(profile, used, &mut draw)?;
                 trader.character_name = variant.resolve_name(settings, &mut draw)?;
                 trader.specific_character.clone_from(&variant.id);

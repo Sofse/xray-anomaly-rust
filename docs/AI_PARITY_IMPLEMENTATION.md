@@ -1,6 +1,6 @@
 # Parité IA avec Anomaly 1.5.2
 
-**Mémoire visuelle et navigation Lua sur ai-development.** La navigation prolonge le travail de perception publié dans `74b2d54b`. La parité globale reste ouverte.
+**Mémoire visuelle, navigation Lua et combat des mutants sur ai-development.** La navigation prolonge le travail de perception publié dans `74b2d54b`. La parité globale reste ouverte.
 
 Une cible occultée ou sortie du champ perd sa progression de détection. Si elle reste dans le champ et que le rayon passe, mais qu’elle dépasse la portée angulaire, la progression décroît selon `decrease_value`. La dernière position et sa date restent celles de l’observation. Le profil du stalker conserve l’indicateur de visibilité pendant 0 ms au repos et 200 ms en danger. Un contact ainsi maintenu ne suffit plus pour lire l’arme de la cible ni pour produire un nouveau rapport visuel. Un événement sonore plus récent peut encore mettre à jour le contact.
 
@@ -15,7 +15,7 @@ Une cible occultée ou sortie du champ perd sa progression de détection. Si ell
 | Combat | Arme, chargeur, projectiles, animations | Arme adverse connue à vue directe, restrictions individuelles pour les déplacements | plan_npc_action, couvert et détour | PM, recharge, impact, changement de relation par Lua | Restrictions seules | Cadence, dispersion et adversaires multiples à comparer |
 | Navigation | Graphe et routes de groupe | Sommets Lua, accessibilité et ordre individuel | Hôte Lua, A* et contrôleur en ligne | Cordon, détour, impasse, ordre invalidé | Échantillonnage de cellule et lecture des exports | Bordure approximative, tous les callbacks autonomes à vérifier |
 | Coopération | Rapports et retrait des membres | Rapports limités aux observations directes et sélection du commandant par ID minimal | squad_contacts et squad_task | Inscription inversée, mort, succession et dernier retrait | Lecture de commander_id | Conflits de postes après réaffectation à vérifier |
-| Mutants | Profils sanglier, chien, tushkano, chat et flesh | Vision commune et restrictions de poursuite | Contrôleurs utilisant Vision | Poursuite, animation, blessure et impact du sanglier. Attaque du chien et reprise du trajet de meute. Profils de mouvement des cinq familles | Paramètres visuels communs seuls | Attaques du tushkano, du chat et du flesh non validées ici. Pseudochiens, loups, contrôleurs, bloodsuckers, snorks, burers, poltergeists, chimères et pseudogéants hors du filtre de ce contrôleur |
+| Mutants | Profils sanglier, chien, tushkano, chat et flesh | Mémoire de 20 s, priorité territoriale, danger, seuils sensoriels et variantes de frappe | Perception, sélection et cycle de mêlée | Cinq familles en poursuite et mêlée, quatre avec reprise de groupe | Sélection, angles et tirages sur extraits compilés | Panique, sauts, attaques en course et autres familles à compléter |
 | Tâches individuelles | Patrouille, garde et marche locale | Ordre temporaire sans effacement du poste | Routes existantes | Arrêt de patrouille au Cordon et maintien du poste après succession | Lecture de set_dest_level_vertex_id | Affectation du poste contrôlée dans le test. Retour autonome à chaque type de poste à vérifier |
 | Continuité ALife | Identités et calendrier des groupes | Annulation des ordres locaux lors du retrait du client | Bascule de groupe et décès | Groupe autonome du Cordon et retrait du calendrier | Lecture de la gestion des groupes | Bascule en plein combat non validée |
 | Sauvegardes et transitions | Registres SCOP et restauration des groupes | Extension optionnelle NAV1 | Export et chargement ALife | Goodwill, reprise avec nouvelle VM, transition Cordon vers Décharge et anciennes références | Pas de lecture croisée native | Mémoire tactique volatile et extension spécifique à Rust |
@@ -86,3 +86,48 @@ La marche en groupe réutilise la liste des zones du niveau pendant une mise à 
 | 32 | 2 156,3 | 2 546,9 | 2 421,9 |
 
 Même scénario de 90 mises à jour en debug. Le coût observé à 32 PNJ reste supérieur de 12,3 % à la mesure historique. Un passage par configuration ne permet pas d’isoler la part des restrictions dans cette hausse. Des séries en Release sont nécessaires pour conclure sur le budget CPU.
+
+## Mutants
+
+Le sanglier, le chien, le chat, le tushkano et le flesh partagent le contrôleur existant. Les mouvements, les vitesses, les distances d’attaque, les phases et les dégâts proviennent des profils installés. La validation porte sur la poursuite et la mêlée debout. **Aucune famille n’est considérée comme terminée.**
+
+### Mémoire et choix de cible
+
+- `CBaseMonster` initialise `EnemyMemory` avec 20 000 ms. La fenêtre reste inclusive à son dernier instant. Les stalkers conservent leur propre durée de 10 s.
+- La position enregistrée à la réception d’un coup peut signaler un ennemi pendant moins d’une seconde et à moins de `feel_enemy_who_just_hit_max_distance` (20 m par défaut). Pour acquérir un nouveau contact sonore, la distance horizontale doit rester sous `feel_enemy_who_made_sound_max_distance` (49 m par défaut) et le dénivelé sous 10 m. Un son plus récent peut actualiser le contact connu.
+- Comme dans `monster_enemy_memory.cpp`, les ennemis dont la dernière position connue est strictement dans le rayon maximal du territoire sont prioritaires. À priorité égale, le score vaut `(1 + relation³) / (1 + distance)`. Les valeurs LTX −1 et −2 correspondent aux indices 2 et 3 de `ALife::ERelationType` selon `CEntityAlive::tfGetRelationType`. La comparaison utilise les observations mémorisées, sans consulter la position courante des cibles cachées.
+
+### Comparaisons isolées C++ et Rust
+
+| Code natif compilé | Entrées identiques | Résultat |
+|---|---|---|
+| `CMonsterEnemyMemory::find_best_enemy` et formule de danger | Deux ennemis de 1 à 20 m par pas de 1 m, quatre couples de relations hostiles, 13 rayons de 0 à 12 m, même ordre de parcours | 20 800 choix identiques |
+| `ai_monster_utils.h` et normalisation de `xrCore/vector.h` | 65 orientations et 65 directions de −3,2 à 3,2 radians, cinq demi-angles de 0,5 à π/2 − 0,001 | 21 125 décisions identiques après correction de l’arrondi à la limite du cône |
+| `xrCore/_random.h` | Graine 1 et bornes exclusives 2, 3 et 4 en alternance | 4 096 tirages identiques |
+
+Ces bancs temporaires isolent la sélection, la comparaison d’angles et le générateur. L’ordre des objets à score égal peut différer. Le flux aléatoire des animations reste séparé des tirages de personnages et des scripts. Il est initialisé depuis la graine des personnages et ne reproduit pas la séquence globale d’une partie C++.
+
+### Rencontres au Cordon
+
+Le test charge les groupes Lua originaux sur un tronçon dégagé du graphe choisi pour l’essai. Il vérifie la détection et la poursuite du joueur, l’absence de mouvement concurrent de l’escouade et la perte de santé. À chaque frappe, le test relit la ligne LTX de la motion OMF jouée et contrôle la portée, la puissance et le premier pas de simulation atteignant la phase d’impact. Il met ensuite la santé de la cible à zéro pour vérifier la disparition du contact et la reprise du déplacement vers le même Smart Terrain.
+
+Depuis `crates/`, avec `XRAY_ANOMALY_ROOT` défini, lancer les scénarios ciblés.
+
+```powershell
+cargo test -p xray-engine --lib -- npc_combat stock_pack_encounters stock_dog_encounter --include-ignored --nocapture --test-threads=1
+```
+
+**13 tests réussis, aucun échec** sur l’export de l’index. Quatre autres tests ciblés de sauvegarde au Cordon et de trajets locaux ont vérifié la mise en commun du générateur aléatoire. La compilation de la bibliothèque dans le dépôt de travail passe aussi avec `cargo check -p xray-engine --lib`.
+
+| Profil ayant frappé | Mouvement observé | Temps depuis le début de la rencontre | Portée mesurée | Puissance LTX |
+|---|---|---:|---:|---:|
+| dog_normal_brown | stand_attack_3 | 1,550 s | 1,652 m | 0,35 |
+| cat_normal_c | stand_attack_0 | 1,283 s | 1,119 m | 0,52 |
+| tushkano_normal_b | stand_attack_1 | 1,433 s | 0,839 m | 0,10 |
+| flesh_02a_normal | stand_attack_0 | 1,200 s | 1,468 m | 0,40 |
+
+Ces mesures décrivent une exécution à 60 Hz. La variante tirée peut changer. Le banc CPU des 90 mises à jour de combat sans armes a relevé 656,3, 1 156,3 et 2 531,3 ms pour 8, 16 et 32 contrôleurs. Ce scénario ne mesure pas le coût d’une meute.
+
+### Écarts connus
+
+La priorité territoriale couvre le sommet du Smart Terrain. Les territoires à plusieurs points de patrouille restent à raccorder. La mémoire sonore n’intègre pas encore toutes les conditions de danger et de visibilité du joueur de `CMonsterEnemyMemory::update`. La direction de frappe utilise un axe horizontal et le moteur conserve son rayon de contrôle des obstacles. La panique selon `VictoryProbability.efd`, le comportement de recherche à 12 s, les sauts, la charge, les attaques composées et les sons spécifiques restent à vérifier ou à porter. Pseudochiens, loups, contrôleurs, bloodsuckers, snorks, burers, poltergeists, chimères et pseudogéants restent hors du filtre de ce contrôleur.

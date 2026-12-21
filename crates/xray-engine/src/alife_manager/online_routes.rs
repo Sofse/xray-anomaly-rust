@@ -62,8 +62,7 @@ fn next_point(path: &PatrolPath, current: usize, seed: &mut u32) -> Option<usize
         return None;
     }
     // xrCore CRandom, independent of character and script rolls.
-    *seed = seed.wrapping_mul(214013).wrapping_add(2531011);
-    let mut draw = f64::from((*seed >> 16) & 0x7fff) / 32768. * total;
+    let mut draw = f64::from(super::rand_i(seed)) / 32768. * total;
     for (index, weight) in edges() {
         if draw < weight {
             return Some(index);
@@ -107,8 +106,7 @@ fn path(
 
 impl MonsterHome {
     fn draw(&mut self) -> f32 {
-        self.seed = self.seed.wrapping_mul(214013).wrapping_add(2531011);
-        ((self.seed >> 16) & 0x7fff) as f32 / 32768.
+        super::rand_i(&mut self.seed) as f32 / 32768.
     }
 
     // CStateGroupRestIdle::setup_substates rolls once per destination.

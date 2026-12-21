@@ -180,8 +180,19 @@ impl RelationRegistry {
             .is_some_and(|value| value != NO_GOODWILL && value < self.neutral_threshold)
     }
 
+    /// CEntityAlive::tfGetRelationType maps the LTX row to ALife::ERelationType.
+    pub fn species_relation_type(&self, from: &str, to: &str) -> Option<u8> {
+        match self.species.get(from, to)? {
+            1 => Some(0),
+            0 => Some(1),
+            -1 => Some(2),
+            -2 => Some(3),
+            _ => None,
+        }
+    }
+
     pub fn species_hostile(&self, from: &str, to: &str) -> bool {
-        matches!(self.species.get(from, to), Some(-2 | -1))
+        matches!(self.species_relation_type(from, to), Some(2 | 3))
     }
 
     fn set_by_name(&mut self, from: &str, to: &str, value: i32) {

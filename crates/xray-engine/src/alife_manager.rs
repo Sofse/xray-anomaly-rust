@@ -23,6 +23,12 @@ use xray_formats::vfs_bridge::{AssetLoadError, load_scoc_from_vfs, load_scop_sav
 use xray_net::EntityDelta;
 use xray_vfs::VirtualFileSystem;
 
+/// xrCore CRandom::randI(). Each caller owns its stream.
+fn rand_i(seed: &mut u32) -> u32 {
+    *seed = seed.wrapping_mul(214013).wrapping_add(2531011);
+    (*seed >> 16) & 0x7fff
+}
+
 mod items;
 pub(crate) use items::{hand_grenade,throwable};
 mod npc_combat;

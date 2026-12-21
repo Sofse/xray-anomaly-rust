@@ -1,5 +1,7 @@
 # X-Ray Monolith — Moteur Rust pour Anomaly
 
+[Combat des mutants](docs/AI_PARITY_IMPLEMENTATION.md#mutants) · Les mutants privilégient les menaces connues dans leur territoire. Les tests du Cordon vérifient la poursuite, le moment de la frappe, les dégâts et la reprise de l’objectif des groupes de chiens, chats, tushkanos et fleshs.
+
 [Navigation Lua](docs/AI_PARITY_IMPLEMENTATION.md#navigation-lua) · L’hôte résout les sommets et les restrictions propres à chaque PNJ. Les stalkers suivent les ordres Lua sur le graphe orienté, donnent la priorité au combat et reconstruisent le trajet après chargement.
 
 [Bilan de l’IA](docs/AI_PARITY_IMPLEMENTATION.md) · Les PNJ distinguent la perte de vue du dépassement de la portée de détection. La dernière position vue reste fixe pendant le délai configuré. Le test du Cordon exerce cette boucle de combat avec les ressources originales.

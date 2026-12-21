@@ -1880,6 +1880,19 @@ mod tests {
     #[test]
     #[ignore = "requires stock Anomaly 1.5.2 archives"]
     fn stock_dog_encounter_resumes_lua_order() {
+        pack_encounter("dog");
+    }
+
+    #[test]
+    #[ignore = "requires stock Anomaly 1.5.2 archives"]
+    fn stock_pack_encounters() {
+        for species in ["cat", "tushkano", "flesh"] {
+            pack_encounter(species);
+        }
+    }
+
+    fn pack_encounter(species: &str) {
+        eprintln!("Testing simulation_{species}");
         use crate::alife_manager::{CombatFrame, CombatOrder, NpcCombatAction};
         let (_overlay, vfs) =
             stock_overlay::StockOverlay::mount(std::env::var_os("XRAY_ANOMALY_ROOT").unwrap())
@@ -1897,13 +1910,15 @@ mod tests {
                 origin.id
             )
             .as_bytes(),
-            "@dog_origin",
+            "@pack_origin",
         )
         .unwrap();
         let mut sim = rt.alife.take().unwrap();
         rt.establish_session_actor(&mut sim, false, None);
         rt.alife = Some(sim);
-        let (group, members) = rt.spawn_cordon_squad("simulation_dog", origin).unwrap();
+        let (group, members) = rt
+            .spawn_cordon_squad(&format!("simulation_{species}"), origin)
+            .unwrap();
         let leader = members[0];
         let target = rt.plan_cordon_squad(group, 3.).unwrap();
         let sim = rt.alife.as_mut().unwrap();
@@ -1951,11 +1966,14 @@ mod tests {
         let gv = game.resolve_game_vertex_from_level(level, node).unwrap().0;
         sim.move_actor_graph_vertex(gv, node);
         for &id in &members {
-            let dog = sim.entities.get_mut(&id).unwrap();
-            dog.position = from;
-            dog.angle[1] = (to[0] - from[0]).atan2(to[2] - from[2]);
-            dog.level_vertex_id = node;
-            dog.game_vertex_id = gv;
+            let creature = sim.entities.get_mut(&id).unwrap();
+            let settings = rt.inventory.item_settings.as_ref().unwrap();
+            assert_eq!(settings.read_str(&creature.section, "species"), Some(species));
+            eprintln!("member {id} {}", creature.section);
+            creature.position = from;
+            creature.angle[1] = (to[0] - from[0]).atan2(to[2] - from[2]);
+            creature.level_vertex_id = node;
+            creature.game_vertex_id = gv;
         }
         let player = sim.entities.get_mut(&actor).unwrap();
         assert!(player.online, "session spawn must make the player targetable");
@@ -2011,7 +2029,21 @@ mod tests {
                     assert_eq!(victim, actor);
                     assert!(members.contains(&source));
                     assert!(chased.contains(&source) && winding_up.contains(&source));
-                    eprintln!("dog {source} hit {victim} at {now}s with power {power}");
+                    // Verify the live motion against the original LTX event.
+                    let (name, start, duration) = sim.monster_strike(source).unwrap();
+                    let settings = rt.inventory.item_settings.as_ref().unwrap();
+                    let section = &sim.entities[&source].section;
+                    let params = settings.read_str(section, "attack_params").unwrap();
+                    let line = settings.read_str(params, name).unwrap();
+                    let values: Vec<f32> = line.split(',')
+                        .map(|s| s.trim().parse().unwrap()).collect();
+                    assert_eq!(power, values[1]);
+                    let delay = now - start - duration * values[0];
+                    assert!((0. ..=dt + 1e-5).contains(&delay), "{name} delay {delay}");
+                    let pos = sim.entities[&source].position;
+                    let range = (0..3).map(|i| (pos[i] - to[i]).powi(2)).sum::<f32>().sqrt();
+                    assert!(range <= values[10]);
+                    eprintln!("{section} {name} hit {victim} at {now}s with power {power}, range {range}");
                     sim.apply_npc_melee_hit(source, victim, power, now);
                     hit = true;
                 }

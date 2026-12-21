@@ -1,5 +1,9 @@
 # Reprise du portage Lua pour Anomaly 1.5.2 solo
 
+## Mémoire des mutants en ligne
+
+La sélection de cible utilise la dernière position connue, la relation entre espèces et le rayon du territoire autour du Smart Terrain. Les tests confrontent les impacts aux événements des animations originales. [Couverture et écarts par famille](AI_PARITY_IMPLEMENTATION.md#mutants).
+
 ## Navigation Lua et sauvegarde des destinations
 
 Les requêtes de `utils_obj.script` consultent le graphe actif. Un ordre individuel suspend le déplacement ordinaire du stalker sans effacer sa tâche. Le bloc optionnel `NAV1` conserve le sommet, le GUID de niveau et la vitesse avec l’identifiant du PNJ. [Validation et limites](AI_PARITY_IMPLEMENTATION.md#navigation-lua).

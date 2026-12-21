@@ -1,5 +1,11 @@
 # Portage Rust d’Anomaly 1.5.2 — où investir le prochain sprint
 
+## Suite des rencontres avec les mutants
+
+[Comparaisons des mutants](AI_PARITY_IMPLEMENTATION.md#mutants). Relier `dwfChooseAction` et les tables de probabilité de victoire à la panique et au repli. Comparer les attaques en course du sanglier et les sauts du chien et du chat. Valider les territoires définis par plusieurs points, la recherche prolongée, les sons et les changements de cible en jeu.
+
+Dans les archives installées, `VictoryProbability.efd` (66) prend `FinCreatureEffectiveness` (65) et `AccWeaponEffectiveness` (64). La première dépend de `IntCreatureEffectiveness` (63), puis de `CreatureEffectiveness` (62). La seconde dépend de `WeaponEffectiveness` (61), déjà lu par les tactiques. Réutiliser le lecteur de motifs et vérifier la discrétisation des variables contre `ef_storage.cpp` avant d’appliquer les seuils de panique.
+
 ## Suite de la navigation Lua
 
 [Parité IA](AI_PARITY_IMPLEMENTATION.md#navigation-lua). Le test du Cordon exerce le trajet individuel, la reprise après sauvegarde et le changement de niveau. Comparer les bordures des restrictions complexes avec le moteur natif. Vérifier les appels depuis les schémas Lua autonomes et le retour au poste après le remplacement du commandant. Poursuivre les mesures de vision de nuit et en souterrain.

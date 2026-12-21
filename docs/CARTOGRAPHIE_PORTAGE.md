@@ -1,5 +1,9 @@
 # Cartographie de travail du portage — 18 décembre 2026
 
+## Du contact à la frappe du mutant
+
+`xray-script/src/relations.rs` traduit les valeurs de `monster_relations`. Dans `alife_manager/npc_combat.rs`, les observations alimentent `monster.rs`, qui classe les ennemis mémorisés et déclenche la frappe selon le mouvement OMF et les données LTX. Le scénario `pack_encounter` de `game_loop/squads/planning.rs` contrôle les dégâts et la reprise des ordres. [Résultats](AI_PARITY_IMPLEMENTATION.md#mutants).
+
 ## Du script au déplacement
 
 `xray-script/native/level_objects.inc` transmet les requêtes à `xray-script/src/navigation.rs`. Pendant un appel monde, `game_loop/squads.rs` donne accès à ALife et à `level.ai`. Dans `alife_manager/`, `lua_navigation.rs` valide les ordres et les sérialise, `spatial.rs` résout les restrictions et `online_routes.rs` suit le chemin. Les tactiques et les routes partagent le filtre de cellules de la recherche A*. [Détails](AI_PARITY_IMPLEMENTATION.md#navigation-lua).

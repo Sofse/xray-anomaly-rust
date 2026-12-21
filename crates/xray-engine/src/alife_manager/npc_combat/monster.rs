@@ -21,6 +21,8 @@ pub(super) struct MonsterProfile {
     injured_speed: f32,
     injured_threshold: f32,
     body: [f32; 3],
+    hit_range: f32,
+    sound_range: f32,
 }
 
 #[derive(Debug)]
@@ -98,7 +100,6 @@ struct AttackClip {
 pub(super) struct MonsterState {
     cycle: Option<AttackCycle>,
     animation: Arc<MonsterAnimation>,
-    next_clip: usize,
     distance: f32,
     previous_hit: Option<bool>,
     pub(super) gait: MonsterGait,
@@ -122,7 +123,45 @@ impl AttackCycle {
     }
 }
 
+// CBaseMonster initializes EnemyMemory with 20000 ms for these families.
+pub(super) const MEMORY: f32 = 20.;
+
+// CMonsterEnemyMemory::find_best_enemy first compares contacts at home,
+// then danger. Use only the position recorded by perception.
+pub(super) fn select_enemy(
+    brain: &Brain,
+    from: [f32; 3],
+    now: f32,
+    home: Option<([f32; 3], f32)>,
+    relation: impl Fn(u16) -> Option<u8>,
+) -> Option<NpcContact> {
+    let mut best = None;
+    let mut priority = (false, 0.);
+    for contact in brain.contacts(now, MEMORY) {
+        let Some(kind @ (2 | 3)) = relation(contact.id) else { continue };
+        let at_home = home.is_none_or(|(center, radius)| {
+            length(delta(center, contact.position)) < radius
+        });
+        let distance = length(delta(from, contact.position));
+        let danger = f32::from(1 + kind * kind * kind) / (1. + distance);
+        if (at_home, danger) > priority {
+            best = Some(contact);
+            priority = (at_home, danger);
+        }
+    }
+    best
+}
+
 impl MonsterProfile {
+    pub(super) fn feels_hit(&self, from: [f32; 3], hit: &NpcContact, now: f32) -> bool {
+        now - hit.observed_at < 1. && length(delta(from, hit.position)) < self.hit_range
+    }
+
+    pub(super) fn feels_sound(&self, from: [f32; 3], sound: [f32; 3]) -> bool {
+        let [x, y, z] = delta(from, sound);
+        y.abs() < 10. && x.hypot(z) < self.sound_range
+    }
+
     pub(super) fn load(
         vfs: &VirtualFileSystem,
         doc: &OwnedLtxDocument,
@@ -231,6 +270,8 @@ impl MonsterProfile {
             injured_speed: speed("Velocity_RunFwdDamaged")?,
             injured_threshold: read("DamagedThreshold")?,
             body,
+            hit_range: doc.read_f32(section, "feel_enemy_who_just_hit_max_distance", 20.),
+            sound_range: doc.read_f32(section, "feel_enemy_who_made_sound_max_distance", 49.),
         };
         (profile.min_distance > 0.
             && profile.max_distance >= profile.min_distance
@@ -301,7 +342,8 @@ impl AttackClip {
         {
             return None;
         }
-        let angle = |v: f32| v.clamp(-1.5698, 1.5698);
+        let limit = std::f32::consts::FRAC_PI_2 - 0.001;
+        let angle = |v: f32| v.clamp(-limit, limit);
         Some(Self {
             duration,
             impact_at: duration * phase,
@@ -316,14 +358,40 @@ impl AttackClip {
     fn reaches(self, origin: [f32; 3], yaw: f32, position: [f32; 3]) -> bool {
         let d = delta(origin, position);
         let horizontal = d[0].hypot(d[2]);
-        let offset = yaw - d[0].atan2(d[2]);
-        let yaw_offset = (offset + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
-            - std::f32::consts::PI;
-        let pitch_offset = d[1].atan2(horizontal);
+        // Fvector::getHP uses the opposite sign from Rust's world yaw.
         length(d) <= self.reach
-            && (self.yaw[0]..=self.yaw[1]).contains(&yaw_offset)
-            && (self.pitch[0]..=self.pitch[1]).contains(&pitch_offset)
+            && in_hit_arc(-d[0].atan2(d[2]), -yaw, self.yaw)
+            && in_hit_arc(d[1].atan2(horizontal), 0., self.pitch)
     }
+}
+
+// ai_monster_utils.h is_angle_between tests both distances strictly.
+// Normalise the endpoints as in CControlAnimationBase::check_hit.
+fn in_hit_arc(angle: f32, facing: f32, limits: [f32; 2]) -> bool {
+    use std::f32::consts::{PI, TAU};
+    let normalize_always = |a: f32| {
+        let frac = (a / TAU).fract();
+        if frac < 0. { (frac + 1.) * TAU } else { frac * TAU }
+    };
+    let normalize = |a: f32| {
+        if (0. ..=TAU).contains(&a) { a } else { normalize_always(a) }
+    };
+    let signed = |a: f32| {
+        if (-PI..=PI).contains(&a) {
+            return a;
+        }
+        // angle_normalize_signed recomputes the fraction even inside [PI, TAU].
+        let a = normalize_always(a);
+        if a > PI { a - TAU } else { a }
+    };
+    let difference = |a: f32, b: f32| {
+        let d = (a - b).abs();
+        if d > PI { TAU - d } else { d }
+    };
+    let [from, to] = limits.map(|v| signed(normalize(facing + v)));
+    let angle = signed(angle);
+    let width = difference(from, to);
+    difference(angle, from) < width && difference(angle, to) < width
 }
 
 impl MonsterState {
@@ -331,7 +399,6 @@ impl MonsterState {
         Self {
             cycle: None,
             animation: Arc::clone(&profile.animation),
-            next_clip: 0,
             distance: profile.min_distance,
             previous_hit: None,
             gait: MonsterGait::Idle,
@@ -447,6 +514,15 @@ impl MonsterState {
 }
 
 impl AlifeManager {
+    #[cfg(test)]
+    pub(crate) fn monster_strike(&self, id: u16) -> Option<(&str, f32, f32)> {
+        let state = self.combat.brains.get(&id)?.monster.as_ref()?;
+        let cycle = state.cycle?;
+        let motion = cycle.clip.motion?;
+        let clip = &state.animation.libraries[motion.library].clips[motion.clip];
+        Some((&clip.name, cycle.started_at, cycle.clip.duration))
+    }
+
     pub(super) fn plan_monster_action(
         &mut self,
         id: u16,
@@ -510,6 +586,7 @@ impl AlifeManager {
         profile: &MonsterProfile,
         frame: &CombatFrame<'_, '_>,
         orders: &mut Vec<CombatOrder>,
+        seed: &mut u32,
     ) {
         let Some(target) = brain.target else { return };
         let Some(monster) = brain.monster.as_mut() else {
@@ -521,8 +598,9 @@ impl AlifeManager {
         if monster.cycle.is_none_or(|cycle| {
             cycle.delivered && frame.now - cycle.started_at >= cycle.clip.duration
         }) {
-            let clip = profile.attacks[monster.next_clip];
-            monster.next_clip = (monster.next_clip + 1) % profile.attacks.len();
+            // Draw once at cycle start, never while sampling an ongoing motion.
+            let index = crate::alife_manager::rand_i(seed) as usize % profile.attacks.len();
+            let clip = profile.attacks[index];
             monster.cycle = Some(AttackCycle {
                 clip,
                 started_at: frame.now,
@@ -578,6 +656,13 @@ mod tests {
             let profile = MonsterProfile::load(&vfs, &settings, section, visual)
                 .unwrap_or_else(|| panic!("{section}"));
             let mut state = MonsterState::new(&profile, 0.);
+            let hit = NpcContact { id: 1, position: [0.; 3], observed_at: 1., visible: false };
+            assert!(profile.feels_hit([0.; 3], &hit, 1.99));
+            assert!(!profile.feels_hit([0.; 3], &hit, 2.));
+            assert!(!profile.feels_hit([profile.hit_range, 0., 0.], &hit, 1.));
+            assert!(profile.feels_sound([0.; 3], [0., 9.99, 0.]));
+            assert!(!profile.feels_sound([0.; 3], [0., 10., 0.]));
+            assert!(!profile.feels_sound([0.; 3], [profile.sound_range, 0., 0.]));
             for (moving, health) in [(false, 1.), (true, 1.), (true, 0.1), (false, 0.1)] {
                 state.update_gait(&profile, moving, None, health, 0.);
                 eprintln!("{section} {:?} {:?}", state.gait, state.gait_clip_name());
@@ -630,6 +715,20 @@ mod tests {
                 }));
             }
         }
+    }
+
+    #[test]
+    fn native_hit_arc_excludes_endpoints_and_crosses_the_heading_seam() {
+        let arc = [0.25, 0.75];
+        assert!(!in_hit_arc(0.25, 0., arc));
+        assert!(!in_hit_arc(0.75, 0., arc));
+        assert!(in_hit_arc(0.5, 0., arc));
+        // Rounding at the lower edge when the other endpoint exceeds PI.
+        assert!(in_hit_arc(1.4, 2.6, [-1.2, 1.2]));
+        assert!(in_hit_arc(0.5, 0., [0.75, 0.25]));
+        assert!(!in_hit_arc(0., 0., [0., 0.]));
+        assert!(in_hit_arc(-3.1, 3.1, [-0.2, 0.2]));
+        assert!(!in_hit_arc(0., 3.1, [-0.2, 0.2]));
     }
 
     #[test]

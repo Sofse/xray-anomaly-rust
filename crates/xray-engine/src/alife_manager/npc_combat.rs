@@ -80,6 +80,7 @@ pub(super) struct CombatState {
     brains: BTreeMap<u16, Brain>,
     relation_revision: u64,
     weapon_effectiveness: Option<Option<std::sync::Arc<weapon_effectiveness::WeaponEffectiveness>>>,
+    animation_seed: Option<u32>,
     monster_profiles: BTreeMap<(String, String), Option<monster::MonsterProfile>>,
     sounds: BTreeMap<(u16, SoundKind), AudibleEvent>,
     hits: BTreeMap<u16, NpcContact>,
@@ -120,6 +121,11 @@ impl CombatState {
 }
 
 impl Brain {
+    fn contacts(&self, now: f32, lifetime: f32) -> impl Iterator<Item = NpcContact> + '_ {
+        self.tracks.values().filter_map(|track| track.observation)
+            .filter(move |c| now - c.observed_at <= lifetime)
+    }
+
     fn direct_sighting(&self) -> Option<NpcContact> {
         self.target
             .filter(|c| c.visible && Some(c.observed_at) == self.last_think)
@@ -455,10 +461,7 @@ impl Track {
 
 fn select_target(brain: &Brain, from: [f32; 3], now: f32) -> Option<NpcContact> {
     brain
-        .tracks
-        .values()
-        .filter_map(|track| track.observation)
-        .filter(|c| now - c.observed_at <= MEMORY_SECONDS)
+        .contacts(now, MEMORY_SECONDS)
         .min_by(|a, b| {
             let score = |c: &NpcContact| {
                 let d = length(delta(from, c.position));
@@ -807,13 +810,18 @@ impl AlifeManager {
                 let hit = state
                     .hits
                     .get(&id)
-                    .filter(|hit| candidates.contains_key(&hit.id));
+                    .filter(|hit| candidates.contains_key(&hit.id))
+                    .filter(|hit| profile.is_none_or(|p| {
+                        p.feels_hit(own.position, hit, frame.now)
+                            && own.hostile_to(&candidates[&hit.id], frame.relations)
+                    }));
                 self.update_npc_contacts(
                     brain,
                     own,
                     &candidates,
                     &state.sounds,
                     hit,
+                    profile,
                     frame,
                     vision,
                     dt,
@@ -829,7 +837,18 @@ impl AlifeManager {
                 if let Some(hit) = hit {
                     brain.receive(*hit);
                 }
-                brain.target = select_target(brain, own.position, frame.now);
+                brain.target = if profile.is_some() {
+                    let home = self.local_jobs.get(&id).and_then(|job| {
+                        let radius = job.home?.radii[2];
+                        let center = frame.graph?.vertex_position(self.entity(job.smart)?.level_vertex_id)?;
+                        Some((center, radius))
+                    });
+                    monster::select_enemy(brain, own.position, frame.now, home, |other| {
+                        frame.relations.species_relation_type(own.species, candidates.get(&other)?.species)
+                    })
+                } else {
+                    select_target(brain, own.position, frame.now)
+                };
                 let under_fire = hit.is_some_and(|hit| frame.now - hit.observed_at < 1.);
                 if let Some(profile) = profile {
                     self.plan_monster_action(id, brain, profile, frame, workspace);
@@ -848,7 +867,8 @@ impl AlifeManager {
             }
             self.move_combatant(id, brain, profile, frame);
             if let Some(profile) = profile {
-                self.step_monster_attack(id, brain, profile, frame, orders);
+                let seed = state.animation_seed.get_or_insert(self.character_seed);
+                self.step_monster_attack(id, brain, profile, frame, orders, seed);
                 let pursuit = brain.controller.is_some() && brain.waypoint < brain.path.len();
                 let active_path = pursuit || self.online_routes.walking(id);
                 let health = self.entities[&id].health;
@@ -973,6 +993,7 @@ impl AlifeManager {
         candidates: &BTreeMap<u16, Candidate>,
         sounds: &BTreeMap<(u16, SoundKind), AudibleEvent>,
         hit: Option<&NpcContact>,
+        profile: Option<&monster::MonsterProfile>,
         frame: &CombatFrame<'_, '_>,
         vision: Vision,
         dt: f32,
@@ -1037,6 +1058,8 @@ impl AlifeManager {
             track.observe(other.id, other.position, frame.now, vision, sight);
             if let Some(s) = sound
                 && track.observation.is_none_or(|c| c.observed_at < s.time)
+                && (track.observation.is_some_and(|c| frame.now - c.observed_at <= monster::MEMORY)
+                    || profile.is_none_or(|p| p.feels_sound(own.position, s.position)))
             {
                 track.observation = Some(NpcContact {
                     id: other.id,
@@ -1046,13 +1069,14 @@ impl AlifeManager {
                 });
             }
         }
+        let lifetime = if profile.is_some() { monster::MEMORY } else { MEMORY_SECONDS };
         brain.tracks.retain(|id, track| {
             candidates.get(id).is_some_and(|target| {
                 (own.hostile_to(target, frame.relations) || hit.is_some_and(|h| h.id == *id))
                     && (track.evidence > 0.
                         || track
                             .observation
-                            .is_some_and(|c| frame.now - c.observed_at <= MEMORY_SECONDS))
+                            .is_some_and(|c| frame.now - c.observed_at <= lifetime))
             })
         });
     }

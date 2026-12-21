@@ -90,6 +90,27 @@ fn vision_accumulates_and_loss_preserves_the_observed_position() {
 }
 
 #[test]
+fn mutant_memory_prioritizes_home_then_relation_and_expires_at_twenty_seconds() {
+    let mut brain = Brain::default();
+    brain.receive(contact(2, 4., 1., true));
+    brain.receive(contact(3, 8., 1., false));
+    brain.receive(contact(4, 0., 1., false));
+    let choose = |now, home, kind| {
+        monster::select_enemy(&brain, [0.; 3], now, home, |id| {
+            Some(match id { 2 => 2, 3 => kind, _ => 1 })
+        }).map(|c| c.id)
+    };
+    // A worst enemy at 8 m outweighs an ordinary enemy at 4 m.
+    assert_eq!(choose(2., None, 3), Some(3));
+    assert_eq!(choose(2., None, 2), Some(2));
+    // The boundary is outside the home. With both outside, compare danger again.
+    assert_eq!(choose(2., Some(([0.; 3], 8.)), 3), Some(2));
+    assert_eq!(choose(2., Some(([0.; 3], 4.)), 3), Some(3));
+    assert_eq!(choose(21., None, 3), Some(3));
+    assert_eq!(choose(21.001, None, 3), None);
+}
+
+#[test]
 fn target_selection_prefers_visibility_then_distance_and_expires() {
     let mut brain = Brain::default();
     brain.receive(contact(2, 1., 1., false));
