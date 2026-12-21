@@ -1,7 +1,7 @@
 use super::*;
 mod jump;
-use jump::{Jump, JumpProfile};
 use crate::alife_manager::HomeWalk;
+use jump::{Jump, JumpProfile};
 use std::sync::Arc;
 use xray_formats::vfs_bridge::load_ogf_from_vfs;
 use xray_formats::{
@@ -140,14 +140,16 @@ pub(super) fn select_enemy(
     now: f32,
     home: Option<([f32; 3], f32)>,
     relation: impl Fn(u16) -> Option<u8>,
+    alive: impl Fn(u16) -> bool,
 ) -> Option<NpcContact> {
     let mut best = None;
     let mut priority = (false, 0.);
-    for contact in brain.contacts(now, MEMORY) {
-        let Some(kind @ (2 | 3)) = relation(contact.id) else { continue };
-        let at_home = home.is_none_or(|(center, radius)| {
-            length(delta(center, contact.position)) < radius
-        });
+    for contact in brain.contacts(now, MEMORY).filter(|contact| alive(contact.id)) {
+        let Some(kind @ (2 | 3)) = relation(contact.id) else {
+            continue;
+        };
+        let at_home =
+            home.is_none_or(|(center, radius)| length(delta(center, contact.position)) < radius);
         let distance = length(delta(from, contact.position));
         let danger = f32::from(1 + kind * kind * kind) / (1. + distance);
         if (at_home, danger) > priority {
@@ -212,8 +214,13 @@ impl MonsterProfile {
                     clip: usize::from(def.motion),
                     speed,
                 };
-                used |= jumps.collect(species, &def.name, motion, clip.duration_seconds() / speed,
-                    doc.read_str(params, &def.name));
+                used |= jumps.collect(
+                    species,
+                    &def.name,
+                    motion,
+                    clip.duration_seconds() / speed,
+                    doc.read_str(params, &def.name),
+                );
                 if let Some((gait, variant)) = MonsterGait::variant(species, &def.name) {
                     if locomotion
                         .get(&gait)
@@ -382,10 +389,18 @@ fn in_hit_arc(angle: f32, facing: f32, limits: [f32; 2]) -> bool {
     use std::f32::consts::{PI, TAU};
     let normalize_always = |a: f32| {
         let frac = (a / TAU).fract();
-        if frac < 0. { (frac + 1.) * TAU } else { frac * TAU }
+        if frac < 0. {
+            (frac + 1.) * TAU
+        } else {
+            frac * TAU
+        }
     };
     let normalize = |a: f32| {
-        if (0. ..=TAU).contains(&a) { a } else { normalize_always(a) }
+        if (0. ..=TAU).contains(&a) {
+            a
+        } else {
+            normalize_always(a)
+        }
     };
     let signed = |a: f32| {
         if (-PI..=PI).contains(&a) {
@@ -677,7 +692,12 @@ mod tests {
             let profile = MonsterProfile::load(&vfs, &settings, section, visual)
                 .unwrap_or_else(|| panic!("{section}"));
             let mut state = MonsterState::new(&profile, 0.);
-            let hit = NpcContact { id: 1, position: [0.; 3], observed_at: 1., visible: false };
+            let hit = NpcContact {
+                id: 1,
+                position: [0.; 3],
+                observed_at: 1.,
+                visible: false,
+            };
             assert!(profile.feels_hit([0.; 3], &hit, 1.99));
             assert!(!profile.feels_hit([0.; 3], &hit, 2.));
             assert!(!profile.feels_hit([profile.hit_range, 0., 0.], &hit, 1.));

@@ -425,8 +425,9 @@ impl AlifeManager {
         let boar = brain
             .boar
             .get_or_insert_with(|| BoarState::new(profile, frame.now));
+        let target_position = self.live_contact_position(&target);
         let entity = self.entities.get_mut(&id).unwrap();
-        let direction = delta(entity.position, target.position);
+        let direction = delta(entity.position, target_position);
         let distance = length(direction);
         let look = direction[0].atan2(direction[2]);
         if direction[0].hypot(direction[2]) > f32::EPSILON && entity.angle[1] != look {
@@ -453,7 +454,7 @@ impl AlifeManager {
         };
         if let Some(graph) = frame.graph
             && let Some(here) = graph.find_vertex_by_position(entity.position)
-            && let Some(goal) = graph.find_vertex_by_position(target.position)
+            && let Some(goal) = graph.find_vertex_by_position(target_position)
         {
             self.set_combat_path(id, brain, graph, here, goal, workspace);
         } else {
@@ -471,6 +472,7 @@ impl AlifeManager {
         orders: &mut Vec<CombatOrder>,
     ) {
         let Some(target) = brain.target else { return };
+        let target_position = self.live_contact_position(&target);
         let Some(boar) = brain.boar.as_mut() else {
             return;
         };
@@ -494,7 +496,7 @@ impl AlifeManager {
             let hit = self.entities.get(&target.id).is_some_and(|victim| {
                 victim.online
                     && victim.health > 0.
-                    && clip.reaches(source.position, source.angle[1], victim.position)
+                    && clip.reaches(source.position, source.angle[1], target_position)
                     && clear_ray(
                         frame.bvh,
                         torso(source.position, profile.body[1]),
@@ -537,11 +539,7 @@ impl BoarState {
 }
 
 fn test_attack_clip() -> AttackClip {
-    AttackClip::read(
-        "0.5, 0.4, 0, 0, 0, 0, -1, 1, -1, 1, 2.",
-        1.,
-    )
-    .unwrap()
+    AttackClip::read("0.5, 0.4, 0, 0, 0, 0, -1, 1, -1, 1, 2.", 1.).unwrap()
 }
 
 #[cfg(test)]

@@ -169,6 +169,35 @@ impl Brain {
         }
     }
 
+    fn sync_live_target(&mut self, manager: &AlifeManager) {
+        let Some(target) = &mut self.target else {
+            return;
+        };
+        if !target.visible {
+            return;
+        }
+        if !matches!(
+            self.action,
+            NpcCombatAction::Advance | NpcCombatAction::Melee
+        ) {
+            return;
+        }
+        let Some(entity) = manager.entities.get(&target.id) else {
+            return;
+        };
+        let position = manager
+            .host_actor_id
+            .is_some_and(|actor| actor == target.id)
+            .then_some(manager.actor_stats.position)
+            .unwrap_or(entity.position);
+        target.position = position;
+        if let Some(track) = self.tracks.get_mut(&target.id)
+            && let Some(observation) = &mut track.observation
+        {
+            observation.position = position;
+        }
+    }
+
     fn clear_order(&mut self) {
         self.target = None;
         self.enemy_weapon = None;
@@ -543,6 +572,16 @@ pub(crate) struct CombatFrame<'a, 'world> {
 }
 
 impl AlifeManager {
+    pub(super) fn live_contact_position(&self, contact: &NpcContact) -> [f32; 3] {
+        if self.host_actor_id == Some(contact.id) {
+            return self.actor_stats.position;
+        }
+        self.entities
+            .get(&contact.id)
+            .map(|entity| entity.position)
+            .unwrap_or(contact.position)
+    }
+
     pub fn npc_combat_state(&self, npc: u16) -> Option<(NpcCombatAction, Option<NpcContact>)> {
         let brain = self.combat.brains.get(&npc)?;
         Some((brain.action, brain.target))
@@ -988,6 +1027,14 @@ impl AlifeManager {
                 if let Some(hit) = hit {
                     brain.receive(*hit);
                 }
+                let target_alive = |target: &NpcContact| {
+                    self.entities.get(&target.id).is_some_and(|e| {
+                        e.online
+                            && e.health > 0.
+                            && (e.role == EntityRole::LocalHostActor
+                                || self.entity_on_active_level(e))
+                    })
+                };
                 brain.target = if mutant {
                     let home = self.local_jobs.get(&id).and_then(|job| {
                         let center = frame
@@ -996,22 +1043,30 @@ impl AlifeManager {
                         Some((center, job.home?.radii))
                     });
                     let territory = home.map(|(center, radii)| (center, radii[2]));
-                    monster::select_enemy(brain, own.position, frame.now, territory, |other| {
-                        frame
-                            .relations
-                            .species_relation_type(own.species, candidates.get(&other)?.species)
-                    })
+                    monster::select_enemy(
+                        brain,
+                        own.position,
+                        frame.now,
+                        territory,
+                        |other| {
+                            frame
+                                .relations
+                                .species_relation_type(own.species, candidates.get(&other)?.species)
+                        },
+                        |other| candidates.contains_key(&other),
+                    )
                     .filter(|target| {
-                        own.species != "dog"
-                            || panic::dog_defends(
-                                &mut state.dog_alerts,
-                                own.squad.unwrap_or(id),
-                                own.position,
-                                target.position,
-                                home,
-                                hit.is_some(),
-                                frame.now,
-                            )
+                        target_alive(target)
+                            && (own.species != "dog"
+                                || panic::dog_defends(
+                                    &mut state.dog_alerts,
+                                    own.squad.unwrap_or(id),
+                                    own.position,
+                                    target.position,
+                                    home,
+                                    hit.is_some(),
+                                    frame.now,
+                                ))
                     })
                 } else {
                     select_stalker_target(
@@ -1020,6 +1075,7 @@ impl AlifeManager {
                         own.position,
                         frame.now,
                     )
+                    .filter(|target| target_alive(target))
                 };
                 let under_fire = hit.is_some_and(|hit| frame.now - hit.observed_at < 1.);
                 if let Some(boar_profile) = boar_profile {
@@ -1034,8 +1090,6 @@ impl AlifeManager {
                         )
                     {
                         self.panic_run(id, brain, target, frame, workspace);
-                    } else {
-                        self.plan_boar_action(id, brain, boar_profile, frame, workspace);
                     }
                 } else if let Some(profile) = profile {
                     // Perception continues while the jump owns movement.
@@ -1115,6 +1169,22 @@ impl AlifeManager {
                 // Yield to the planner before starting a new melee cycle.
                 brain.last_think = None;
                 brain.action = NpcCombatAction::Idle;
+            }
+            brain.sync_live_target(self);
+            if brain.target.is_some_and(|target| {
+                !self.entities.get(&target.id).is_some_and(|e| {
+                    e.online
+                        && e.health > 0.
+                        && (e.role == EntityRole::LocalHostActor
+                            || self.entity_on_active_level(e))
+                })
+            }) {
+                brain.clear_order();
+            }
+            if let Some(boar_profile) = boar_profile
+                && brain.action != NpcCombatAction::Retreat
+            {
+                self.plan_boar_action(id, brain, boar_profile, frame, workspace);
             }
             self.move_combatant(id, brain, profile, boar_profile, frame);
             if let Some(boar_profile) = boar_profile {

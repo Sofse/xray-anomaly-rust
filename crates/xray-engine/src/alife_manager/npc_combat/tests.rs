@@ -130,7 +130,7 @@ fn mutant_memory_prioritizes_home_then_relation_and_expires_at_twenty_seconds() 
                 3 => kind,
                 _ => 1,
             })
-        })
+        }, |_| true)
         .map(|c| c.id)
     };
     // A worst enemy at 8 m outweighs an ordinary enemy at 4 m.
@@ -1475,11 +1475,13 @@ fn run_stock_cordon_combat_pipeline(root: &std::path::Path, opts: CordonPipeline
     // controlled spawn positions so it does not depend on ALife population.
     rt.hud_weapon.reset_locomotion();
     rt.inventory.actor_stats.health = 1.;
+    rt.inventory.actor_stats.bleeding = 0.;
     let look = delta(pair.1, pair.0);
     rt.camera.yaw = look[0].atan2(look[2]);
     rt.camera.pitch = -0.18;
     let manager = rt.alife.as_mut().unwrap();
-    manager.entities.get_mut(&npc).unwrap().online = false;
+    manager.entities.get_mut(&npc).unwrap().health = 0.;
+    manager.notify_combat_death(npc);
     manager.entities.get_mut(&actor).unwrap().health = 1.;
     let visual = settings.read_str("boar_normal", "visual").unwrap();
     let mut boar = stock_stalker(manager.host_actor().unwrap(), pair.0, pair.1, 5);
@@ -1507,6 +1509,10 @@ fn run_stock_cordon_combat_pipeline(root: &std::path::Path, opts: CordonPipeline
         crate::level_transition::canonical_level_name(&mode.level_dir),
     );
     let before = manager.entities[&boar].position;
+    manager.actor_stats.position = rt.physics.feet_position;
+    if let Some(actor_id) = manager.host_actor_id {
+        manager.entities.get_mut(&actor_id).unwrap().position = rt.physics.feet_position;
+    }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     let mut pursued = false;
     let mut wound_up = false;
@@ -1545,18 +1551,15 @@ fn run_stock_cordon_combat_pipeline(root: &std::path::Path, opts: CordonPipeline
             .combat
             .brains
             .get(&boar)
-            .and_then(|brain| brain.monster.as_ref())
+            .and_then(|brain| brain.boar.as_ref())
         {
             match state.gait {
-                monster::MonsterGait::Idle | monster::MonsterGait::InjuredIdle => {
+                boar::BoarGait::Idle => {
                     idle_motion |= state
                         .gait_clip_name()
                         .is_some_and(|clip| clip.starts_with("stand_idle_"));
                 }
-                monster::MonsterGait::Walk
-                | monster::MonsterGait::Smelling
-                | monster::MonsterGait::InjuredWalk => panic!("unexpected home walk during combat"),
-                monster::MonsterGait::Run => {
+                boar::BoarGait::Run => {
                     submitted_run |= submitted;
                     if !run_motion && (!dx12 || submitted_run) {
                         assert!(
@@ -1577,7 +1580,7 @@ fn run_stock_cordon_combat_pipeline(root: &std::path::Path, opts: CordonPipeline
                         injure_boar = true;
                     }
                 }
-                monster::MonsterGait::InjuredRun => {
+                boar::BoarGait::InjuredRun => {
                     injured_motion |= state
                         .gait_clip_name()
                         .is_some_and(|clip| clip.starts_with("stand_run_dmg_"));
