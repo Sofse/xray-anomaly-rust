@@ -23,4 +23,6 @@ Sandbox `ac27fc6` modules (`mutant_abilities`, `tactical_stalker`, velocity merg
 
 ## Tests (Phase 2 session)
 
-`cargo check --workspace`; targeted `xray-engine` suites listed in `docs/reports/TEST_CAMPAIGN_RESULTS.md`. `XRAY_ANOMALY_ROOT` **not** set — no stock live claim.
+`cargo check --workspace`; targeted `xray-engine` suites listed in `docs/reports/TEST_CAMPAIGN_RESULTS.md`.
+
+**Chantier A addendum (2026-12-21):** `stock_cordon_combat_pipeline` passes against `C:\Users\bob\Desktop\anomaly` (auto `resolve_anomaly_root()`). C++ `fire_make_sense` constants match `ai_stalker_fire.cpp` — see `parity/chantier-a-stalker/DIVERGENCES-chantier-a-stalker.md`. Full `stock_npc_combat_*` live boar/DX12 tail still **not** green headless.

@@ -1,5 +1,15 @@
 # Hostile QA findings — Agent 15
 
+## Chantier C ALife switch addendum (2026-12-21, publish `0ab87085`)
+
+| Item | Status | Evidence |
+| --- | --- | --- |
+| P0-3 standalone CALife switches | **Cleared** | `online_offline.rs`, `step_calife_online_offline` |
+| Client factory on online switch | **Partial** | `apply_dynamic_online_registries` → `retired_clients` / `needs_client_factory_respawn`; full CSE class factory still **NON** |
+| SCH1 + runtime `m_bOnline` on load | **Cleared** | `reconcile_runtime_online_with_schedule` after `restore_scheduled_objects` |
+| Offline MEM1 + registries | **Tested** | `archive_combat_before_offline`; `alife_online_offline_scop_round_trip_then_online_again` |
+| `alife_online_offline_persistence` | **6/6 pass** | publish worktree `cargo test --test alife_online_offline_persistence` |
+
 ## P1 closure addendum (2026-12-21 integrator, publish `ai-development`)
 
 | P1 | Status | Evidence |

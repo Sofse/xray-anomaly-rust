@@ -1,6 +1,14 @@
 use super::{tactics::choose_action, *};
 use xray_formats::vfs_bridge::load_ltx_tree_from_vfs;
 
+#[path = "../../../../test_support/anomaly_root.rs"]
+mod anomaly_root;
+
+struct CordonPipelineOpts {
+    /// `EngineRuntime::step_frame` replay, Lua relation toggles, stock boar DX12 motion tail.
+    live_engine_tail: bool,
+}
+
 fn contact(id: u16, x: f32, observed_at: f32, visible: bool) -> NpcContact {
     NpcContact {
         id,
@@ -414,18 +422,14 @@ fn thread_cpu_time() -> std::time::Duration {
     std::time::Duration::from_nanos((ticks(kernel) + ticks(user)) * 100)
 }
 
-#[test]
-#[ignore = "requires XRAY_ANOMALY_ROOT with original Anomaly 1.5.2 archives"]
-fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
+fn run_stock_cordon_combat_pipeline(root: &std::path::Path, opts: CordonPipelineOpts) {
     use crate::{
         EngineConfig, EngineRuntime,
         input::EngineInput,
         world_loader::{LevelLoadConfig, WorldLoader},
     };
 
-    let vfs = std::sync::Arc::new(
-        VirtualFileSystem::mount_game_root(std::env::var_os("XRAY_ANOMALY_ROOT").unwrap()).unwrap(),
-    );
+    let vfs = std::sync::Arc::new(VirtualFileSystem::mount_game_root(root).unwrap());
     let relations = xray_script::relations::RelationRegistry::load(&vfs).unwrap();
     assert_eq!(relations.community_relation(5, 18), Some(-2000));
     assert_eq!(relations.community_relation(13, 18), Some(0));
@@ -1344,6 +1348,9 @@ fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
     eprintln!(
         "Cordon fixture: acquisition, PM reload, projectile hit, search, cover, faction and mutant targets, squad contact sharing and removal"
     );
+    if !opts.live_engine_tail {
+        return;
+    }
     // Repeat the opening engagement through EngineRuntime::step_frame, without
     // issuing orders from the test. This starts from the same controlled scene.
     rt.attach_vfs(vfs);
@@ -1594,4 +1601,55 @@ fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
     eprintln!(
         "Cordon fixture: stock idle, run and injured run led to the animated attack and wound event"
     );
+}
+
+#[test]
+#[ignore = "requires XRAY_ANOMALY_ROOT with original Anomaly 1.5.2 archives"]
+fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
+    let root_os = std::env::var_os("XRAY_ANOMALY_ROOT")
+        .expect("set XRAY_ANOMALY_ROOT for this ignored test");
+    let root = std::path::Path::new(&root_os);
+    run_stock_cordon_combat_pipeline(
+        root,
+        CordonPipelineOpts {
+            live_engine_tail: true,
+        },
+    );
+}
+
+#[test]
+fn stock_cordon_combat_pipeline() {
+    let Some(root) = anomaly_root::resolve_anomaly_root() else {
+        eprintln!(
+            "stock_cordon_combat_pipeline: skipped — set XRAY_ANOMALY_ROOT or install Anomaly at a known path"
+        );
+        return;
+    };
+    eprintln!(
+        "stock_cordon_combat_pipeline: using root {}",
+        root.display()
+    );
+    run_stock_cordon_combat_pipeline(
+        &root,
+        CordonPipelineOpts {
+            live_engine_tail: std::env::var_os("XRAY_NPC_DX12").is_some(),
+        },
+    );
+}
+
+#[test]
+fn stock_anomaly_vfs_probe_documents_assets() {
+    let Some(root) = anomaly_root::resolve_anomaly_root() else {
+        eprintln!("stock_anomaly_vfs_probe: skipped — no Anomaly install detected");
+        return;
+    };
+    let report = anomaly_root::probe_stock_assets(&root).expect("VFS mount should succeed");
+    eprintln!("{report}");
+    assert!(report.fsgame_ltx, "disk fsgame.ltx");
+    assert!(report.system_ltx, "configs/system.ltx (db or loose)");
+    assert!(report.game_relations, "configs/creatures/game_relations.ltx");
+    assert!(report.visual_memory_script, "scripts/visual_memory_manager.script");
+    assert!(report.all_spawn, "spawns/all.spawn");
+    assert!(report.level_cordon, "Cordon level (l01_escape)");
+    assert!(report.stalker_perception, "stalker perception in system.ltx");
 }

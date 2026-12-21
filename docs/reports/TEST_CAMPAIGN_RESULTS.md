@@ -1,7 +1,7 @@
 # Test campaign results — Agent 14
 
-**As of:** 2026-12-21, P1 closure on `ai-development` after `c83c3ac6` + integrator commit.
-**This session (integrator):** `cargo check --workspace`; `escape_pauses` (1); `calife_switch` (2); `tactical_stalker` (2); `mutant_brain` (5 lib + 1 entry); `alife_online_offline_persistence` (3); `engine_lifecycle` (18 pass, 1 ignore); `parity_step_integration` (1); `scop_scheduled_objects` (1); `parity_combat_offline_stashes_mem1` + `mem1_survives_level_change` (lib); `stalker_fire_make_sense` (1) — **all pass**. No full `cargo test --workspace`; `XRAY_ANOMALY_ROOT` **not set**.
+**As of:** 2026-12-21, Chantier A stock combat on `ai-development` @ `0ab87085` (unpushed).
+**This session (Chantier A):** `stock_anomaly_vfs_probe_documents_assets` (1 pass); `stock_cordon_combat_pipeline` (1 pass, ~31s, core tail); `stalker_fire_make_sense` (1 pass); `parity_combat_offline_stashes_mem1` (1 pass); `stock_npc_combat_*` with `--include-ignored` — **core passes**, **boar `EngineRuntime` live tail fails** headless without pursuit/melee motion (`pursued && wound_up` @ ~46s). Root: `C:\Users\bob\Desktop\anomaly` (auto-detect + env). No `XRAY_NPC_DX12` / no interactive play.
 
 **Overall campaign status:** **PARTIELLE** — integration gate green for listed suites; full workspace / stock VFS **NON**.
 
@@ -20,6 +20,8 @@
 | `anomaly_bootstrap_probe` | 9c4c1017 message | save listing + Lua | **PARTIELLE** |
 | `parity_step_integration` | publish Phase 2 | 1 pass | **PARTIELLE** (switch + unprofiled mutant smoke; no combat intent drain) |
 | Interactive Cordon combat | — | not claimed | **NON** |
+| `stock_cordon_combat_pipeline` (lib) | 2026-12-21 Chantier A | 1 pass @ Desktop Anomaly | **TERMINÉE ET TESTÉE** (hostile→fire→MEM1→Lua route; not live DX12) |
+| `stock_npc_combat_*` live boar tail | 2026-12-21 | fail headless without motion | **PARTIELLE** (needs `XRAY_NPC_DX12` or render) |
 | Interactive Options | — | blocked `InitKeyBinding` | **BLOQUÉE** |
 | Workspace `--offline --locked` | `SINGLE_PLAYER_PARITY.md` recipe | not recorded for this SHA | **NON** |
 

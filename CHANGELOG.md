@@ -2,6 +2,12 @@
 
 ## Unreleased — Rust Anomaly engine development
 
+### Added / Fixed (Chantier A+B, 2026-12-21)
+
+- Stock Cordon combat pipeline test (`stock_cordon_combat_pipeline`) with `resolve_anomaly_root()` / `XRAY_ANOMALY_ROOT` (hostile→fire→MEM1→Lua route).
+- ALife online/offline registries aligned with C++ switch manager: `apply_dynamic_*_registries`, SCH1 `reconcile_runtime_online_with_schedule`.
+- Six `alife_online_offline_persistence` scenarios including SCOP round-trip.
+
 ### Added / Fixed (P1 closure integrator, 2026-12-21)
 
 - SCOP chunk `SCH1` for `scheduled_objects` export/import (`tests/scop_scheduled_objects.rs`).

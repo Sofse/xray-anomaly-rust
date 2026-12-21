@@ -112,7 +112,13 @@ impl AlifeManager {
     }
 
     fn switch_standalone_online(&mut self, id: u16) {
-        let gvid = self.entities.get(&id).map(|e| e.game_vertex_id);
+        let Some((role, gvid)) = self
+            .entities
+            .get(&id)
+            .map(|e| (e.role.clone(), e.game_vertex_id))
+        else {
+            return;
+        };
         let Some(ent) = self.entities.get_mut(&id) else {
             return;
         };
@@ -121,12 +127,9 @@ impl AlifeManager {
         }
         ent.online = true;
         ent.dirty_net_sync = true;
-        self.scheduled_objects.remove(&id);
-        self.retired_clients.remove(&id);
-        if let Some(gvid) = gvid
-            && let Some((level_id, _)) = self.resolve_level_for_game_vertex(gvid)
-        {
-            self.graph_objects.entry(level_id).or_default().insert(id);
+        self.apply_dynamic_online_registries(id, gvid);
+        if matches!(role, EntityRole::Stalker) {
+            self.update_item_levels();
         }
     }
 
@@ -140,13 +143,42 @@ impl AlifeManager {
         ent.online = false;
         ent.velocity = [0.0; 3];
         ent.dirty_net_sync = true;
+        self.apply_dynamic_offline_registries(id);
+    }
+
+    /// After `CALifeSwitchManager::add_online` / client factory spawn (`Process_spawn`).
+    ///
+    /// Keeps the CSE in `entities` with stable id; marks `retired_clients` until
+    /// [`super::level_objects::EngineRuntime::refresh_level_clients`] publishes a fresh client.
+    pub(in crate::alife_manager) fn apply_dynamic_online_registries(
+        &mut self,
+        id: u16,
+        game_vertex_id: u16,
+    ) {
+        self.scheduled_objects.remove(&id);
+        self.retired_clients.insert(id);
+        if let Some((level_id, _)) = self.resolve_level_for_game_vertex(game_vertex_id) {
+            self.graph_objects.entry(level_id).or_default().insert(id);
+        }
+    }
+
+    /// Registry side of `CALifeSwitchManager::remove_online` for dynamics still in ALife.
+    pub(in crate::alife_manager) fn apply_dynamic_offline_registries(&mut self, id: u16) {
         self.retired_clients.insert(id);
         self.online_routes.retire(id);
         self.archive_combat_before_offline(id);
-        self.scheduled_objects.insert(id);
         for set in self.graph_objects.values_mut() {
             set.remove(&id);
         }
+        // Squad members stay on the group schedule; only the controller enters ALife.
+        if !self.is_squad_member(id) {
+            self.scheduled_objects.insert(id);
+        }
+    }
+
+    /// Whether a level client factory respawn is pending after an online switch.
+    pub fn needs_client_factory_respawn(&self, id: u16) -> bool {
+        self.retired_clients.contains(&id)
     }
 }
 
@@ -245,6 +277,10 @@ mod tests {
         assert!(!mgr.entity(5).unwrap().online);
         mgr.update_standalone_online_offline_switches();
         assert!(mgr.entity(5).unwrap().online);
+        assert!(
+            mgr.needs_client_factory_respawn(5),
+            "online switch must queue client factory respawn"
+        );
         mgr.entities.get_mut(&5).unwrap().position = [200.0, 0.0, 0.0];
         mgr.update_standalone_online_offline_switches();
         assert!(!mgr.entity(5).unwrap().online);

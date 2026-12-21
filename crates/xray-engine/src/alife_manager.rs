@@ -1150,6 +1150,7 @@ impl AlifeManager {
         if let Some(previous) = self.entities.get(&entity.id) {
             self.retired_clients.insert(entity.id);
             self.online_routes.retire(entity.id);
+            self.combat.drop_pending_contacts_to(entity.id);
             let same_identity = previous.story_id == entity.story_id
                 && previous.section == entity.section
                 && previous.role == entity.role;
@@ -1814,6 +1815,20 @@ impl AlifeManager {
                     })
                     .map(|e| e.id),
             );
+        }
+        self.reconcile_runtime_online_with_schedule();
+    }
+
+    /// `ScopAlifeEntity::is_online` reflects `SWITCH_ONLINE` permission, not `m_bOnline`.
+    fn reconcile_runtime_online_with_schedule(&mut self) {
+        let host = self.host_actor_id.unwrap_or(INVALID_OBJECT_ID);
+        for id in self.scheduled_objects.clone() {
+            if id == host {
+                continue;
+            }
+            if let Some(ent) = self.entities.get_mut(&id) {
+                ent.online = false;
+            }
         }
     }
 

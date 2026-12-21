@@ -81,6 +81,13 @@ impl Memory {
 }
 
 impl CombatState {
+    /// Drop deferred MEM1 rows that reference a replaced server entity.
+    pub(in crate::alife_manager) fn drop_pending_contacts_to(&mut self, target: u16) {
+        self.memory
+            .pending
+            .retain(|r| r.contact.id != target);
+    }
+
     pub(in crate::alife_manager) fn pending_contact(&self, id: u16) -> bool {
         self.memory
             .pending
@@ -192,6 +199,11 @@ fn valid_record(r: Record, now: f32, entities: &BTreeMap<u16, LiveAlifeEntity>) 
 
 impl AlifeManager {
     pub(in crate::alife_manager) fn archive_combat_before_offline(&mut self, id: u16) {
+        // Online-offline squad members follow the group schedule; combat defers on the controller.
+        if self.is_squad_member(id) {
+            self.combat.remove(id);
+            return;
+        }
         let now = self.combat.memory.now;
         let entities = &self.entities;
         self.combat.archive_before_offline(id, now, entities);

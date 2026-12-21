@@ -450,9 +450,10 @@ impl AlifeManager {
             for mid in members.clone() {
                 let was_member_online = self.entities[&mid].online;
                 if was_member_online && !online {
-                    self.retired_clients.insert(mid);
-                    self.online_routes.retire(mid);
-                    self.archive_combat_before_offline(mid);
+                    self.apply_dynamic_offline_registries(mid);
+                } else if !was_member_online && online {
+                    let gvid = self.entities[&mid].game_vertex_id;
+                    self.apply_dynamic_online_registries(mid, gvid);
                 }
             }
             for mid in members {
@@ -783,9 +784,10 @@ impl AlifeManager {
     ) {
         self.squad_sim.stalker_assignments.clear();
         for entity in self.entities.values() {
-            let ScopAlifePayload::OnlineOfflineGroup(group) =
-                &entity.source_scop.as_ref().unwrap().payload
-            else {
+            let Some(source) = entity.source_scop.as_ref() else {
+                continue;
+            };
+            let ScopAlifePayload::OnlineOfflineGroup(group) = &source.payload else {
                 continue;
             };
             let stalkers: Vec<u16> = group
