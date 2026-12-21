@@ -579,6 +579,20 @@ impl AlifeManager {
             brain.cover_search = None;
             return;
         }
+        let yaw = (monster.is_some() && brain.action == NpcCombatAction::Retreat)
+            .then(|| step[0].atan2(step[2]));
+        self.commit_combat_motion(id, frame, node, controller, yaw);
+    }
+
+    pub(super) fn commit_combat_motion(
+        &mut self,
+        id: u16,
+        frame: &CombatFrame<'_, '_>,
+        node: u32,
+        controller: &StalkerController,
+        yaw: Option<f32>,
+    ) {
+        let pos = controller.feet_position;
         let game_vertex = frame
             .cross
             .and_then(|cross| cross.game_vertex_for_level_vertex(node))
@@ -586,8 +600,8 @@ impl AlifeManager {
             .or_else(|| self.resolve_local_game_vertex(node));
         let entity = self.entities.get_mut(&id).unwrap();
         entity.position = pos;
-        if monster.is_some() && brain.action == NpcCombatAction::Retreat {
-            entity.angle[1] = step[0].atan2(step[2]);
+        if let Some(yaw) = yaw {
+            entity.angle[1] = yaw;
         }
         entity.velocity = controller.velocity;
         entity.level_vertex_id = node;

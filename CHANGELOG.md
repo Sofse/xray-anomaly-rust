@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Connected dog, cat and pseudodog jump attacks to visual contact, graph restrictions, collision movement and the existing melee damage pipeline. Attackers finish landing even if the target dies in flight.
+
 - Connected the original victory tables to stalker and mutant retreat decisions. Dogs share a timed home alert, and wounded fleshes can interrupt flight to fight back.
 
 - Mutants now prioritize remembered enemies inside their home radius, apply species hostility and use the native 20-second memory window. Melee uses the original angle checks and draws animation variants with the X-Ray random generator.

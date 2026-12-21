@@ -1,5 +1,7 @@
 # X-Ray Monolith — Moteur Rust pour Anomaly
 
+[Attaques sautées](docs/AI_PARITY_IMPLEMENTATION.md#attaques-sautées) · Les chiens, chats et pseudochiens utilisent le graphe du niveau pour leur élan et le contrôleur physique pour le vol et la réception. Les tests du Cordon utilisent les animations et les dégâts d’origine. La vérification en partie reste à faire.
+
 [Décisions de combat](docs/AI_PARITY_IMPLEMENTATION.md#panique-et-repli) · Les stalkers et les mutants utilisent les six tables originales pour évaluer leurs chances face aux menaces visibles. Au Cordon, un flesh fuit, contre-attaque après une blessure et reprend son objectif de groupe.
 
 [Combat des mutants](docs/AI_PARITY_IMPLEMENTATION.md#mutants) · Les mutants privilégient les menaces connues dans leur territoire. Les tests du Cordon vérifient la poursuite, le moment de la frappe, les dégâts et la reprise de l’objectif des groupes de chiens, chats, tushkanos et fleshs.

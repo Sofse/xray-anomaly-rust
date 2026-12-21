@@ -1,5 +1,9 @@
 # Reprise du portage Lua pour Anomaly 1.5.2 solo
 
+## Attaques sautées des mutants en ligne
+
+[Le suivi des sauts](AI_PARITY_IMPLEMENTATION.md#attaques-sautées) couvre le chien, le chat et le pseudochien. L’IA vérifie le contact visuel, la portée, la hauteur, le cap et le délai avant de prendre la main sur le déplacement. Une fois le mutant en vol, la disparition de la cible laisse la gravité agir jusqu’au sol. Les capacités psychiques et les sauts de rotation restent à porter.
+
 ## Panique et repli en ligne
 
 Les six tables EFD alimentent la décision de repli des stalkers et des cinq familles de mutants déjà raccordées. Le test du Cordon distingue le signalement indirect, la fuite du flesh et sa contre-attaque après une blessure. [Résultats et limites](AI_PARITY_IMPLEMENTATION.md#panique-et-repli).

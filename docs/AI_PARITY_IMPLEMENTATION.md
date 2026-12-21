@@ -15,7 +15,7 @@ Une cible occultée ou sortie du champ perd sa progression de détection. Si ell
 | Combat | Arme, chargeur, projectiles, animations | Arme adverse connue à vue directe, restrictions individuelles pour les déplacements | plan_npc_action, couvert et détour | PM, recharge, impact, changement de relation par Lua | Restrictions seules | Cadence, dispersion et adversaires multiples à comparer |
 | Navigation | Graphe et routes de groupe | Sommets Lua, accessibilité et ordre individuel | Hôte Lua, A* et contrôleur en ligne | Cordon, détour, impasse, ordre invalidé | Échantillonnage de cellule et lecture des exports | Bordure approximative, tous les callbacks autonomes à vérifier |
 | Coopération | Rapports et retrait des membres | Rapports directs, commandant par ID minimal et évaluation du groupe | squad_contacts et squad_task | Inscription inversée, mort, succession et dernier retrait | Lecture de commander_id et calcul collectif compilé | Conflits de postes après réaffectation à vérifier |
-| Mutants | Profils sanglier, chien, tushkano, chat et flesh | Mémoire de 20 s, priorité territoriale, danger, frappe et fuite | Perception, sélection et cycle de mêlée | Cinq familles en mêlée, reprise de groupe, alerte des chiens et fuite du flesh | Sélection, angles et tirages sur extraits compilés | Destinations de fuite, sauts, attaques en course et autres familles à compléter |
+| Mutants | Profils sanglier, chien, tushkano, chat et flesh | Mémoire de 20 s, priorité territoriale, danger, frappe, fuite et saut | Perception, mêlée, profil du pseudochien et contrôleur physique | Mêlée, alerte des chiens, fuite du flesh et sauts de trois espèces | Sélection, angles, tirages et vitesse de départ sur extraits compilés | Fuite, visée en vol, attaques en course et autres familles à compléter |
 | Tâches individuelles | Patrouille, garde et marche locale | Ordre temporaire sans effacement du poste | Routes existantes | Arrêt de patrouille au Cordon et maintien du poste après succession | Lecture de set_dest_level_vertex_id | Affectation du poste contrôlée dans le test. Retour autonome à chaque type de poste à vérifier |
 | Continuité ALife | Identités et calendrier des groupes | Annulation des ordres locaux lors du retrait du client | Bascule de groupe et décès | Groupe autonome du Cordon et retrait du calendrier | Lecture de la gestion des groupes | Bascule en plein combat non validée |
 | Sauvegardes et transitions | Registres SCOP et restauration des groupes | Extension optionnelle NAV1 | Export et chargement ALife | Goodwill, reprise avec nouvelle VM, transition Cordon vers Décharge et anciennes références | Pas de lecture croisée native | Mémoire tactique volatile et extension spécifique à Rust |
@@ -130,7 +130,7 @@ Ces mesures décrivent une exécution à 60 Hz. La variante tirée peut changer.
 
 ### Écarts connus
 
-La priorité territoriale couvre le sommet du Smart Terrain. Les territoires à plusieurs points de patrouille restent à raccorder. La mémoire sonore n’intègre pas encore toutes les conditions de danger et de visibilité du joueur de `CMonsterEnemyMemory::update`. La direction de frappe utilise un axe horizontal et le moteur conserve son rayon de contrôle des obstacles. Le comportement de recherche à 12 s, les sauts, la charge, les attaques composées et les sons spécifiques restent à vérifier ou à porter. Pseudochiens, loups, contrôleurs, bloodsuckers, snorks, burers, poltergeists, chimères et pseudogéants restent hors du filtre de ce contrôleur.
+La priorité territoriale couvre le sommet du Smart Terrain. Les territoires à plusieurs points de patrouille restent à raccorder. La mémoire sonore n’intègre pas encore toutes les conditions de danger et de visibilité du joueur de `CMonsterEnemyMemory::update`. La direction de frappe utilise un axe horizontal et le moteur conserve son rayon de contrôle des obstacles. Le comportement de recherche à 12 s, les autres sauts, la charge, les attaques composées et les sons spécifiques restent à vérifier ou à porter. Loups, contrôleurs, bloodsuckers, snorks, burers, poltergeists, chimères et pseudogéants restent hors du filtre de ce contrôleur.
 
 ## Panique et repli
 
@@ -170,3 +170,23 @@ cargo test -p xray-engine --lib -- npc_combat stock_character_catalog stock_pack
 Les **18 tests ciblés** ont réussi sur un export isolé des sources préparées. Après regroupement de la collecte des combattants et activation des tables dans le banc CPU, les deux scénarios de combat au Cordon et de contre-attaque du flesh ont été revérifiés. Le chef est passé de 5,60 à 5,98 m du joueur avant la blessure, puis a frappé à 1,15 m avec une puissance de 0,4.
 
 Le banc de 90 mises à jour en debug avec 8, 16 et 32 stalkers sans armes a mesuré respectivement 500,0, 984,4 et 1 953,1 ms de CPU du fil. Les tables étaient préchargées et le test vérifie la présence de décisions EFD. Un passage unique ne suffit pas pour conclure à un gain de performances. Le budget en Release et le coût de fuite des meutes restent à mesurer.
+
+## Attaques sautées
+
+**Implémenté et intégré.** Le chien utilise `jump_ataka_01/02/03`, le chat et le pseudochien `run_jamp_0/1/2`. Le profil requiert les trois animations et les paramètres de saut. Le dernier contact visuel direct fixe la destination. Un rapport de groupe seul ne suffit pas. Le chien laisse le saut au chef, sauf si l’ennemi est en hauteur. Dans ce cas, le moteur soustrait les deux tiers entiers du délai en millisecondes.
+
+Le graphe et les restrictions déterminent si la course d’élan est possible. Comme dans `load_jump_data`, le drapeau `eGlideOnPrepareFailed` autorise le départ direct si cette ligne est impraticable. Le contrôleur de personnage applique la vitesse initiale, la gravité et les collisions CFORM. L’IA continue à observer ses contacts pendant le vol. La réception utilise la distance de trace et la ligne de sortie du profil.
+
+Le contrôle `hit_test` est actif dès l’élan. La frappe peut donc précéder le décollage. Elle utilise le rayon ou le secteur de 30° de chaque côté et ne produit qu’un seul ordre de dégâts pour la séquence. Chez le chat, `run_jamp_1` est présent dans les animations mais absent de `cat_attack_params`. Après son assertion, `AA_GetParams` renvoie en version sans assertions la première entrée valide de la liste triée. Avec les fichiers installés, il s’agit de `jump_attack_2` (0,85).
+
+**Comparé avec le C++.** Un exécutable MSVC temporaire a repris `ThrowMinVelTime` et `TransferenceToThrowVel` de `xrPhysics/MathUtils.h`. Pour 28 700 vecteurs sur une grille de 0,25 m, avec une gravité commune de 9,81 et un facteur de 2, le temps et les trois composantes de vitesse coïncident bit à bit en f32 avec `launch_velocity`. Ce test isole le départ. La sélection, le repli du chat et la réception ont été comparés par lecture du code.
+
+**Testé sur les archives installées.** Les 20 tests ciblés ont réussi dans un export isolé de l’index. Au Cordon, seul le chef des trois chiens a sauté (puissance 0,4). Les deux autres ont mordu au sol. Sur une distance initiale de 7,7 m, un chat a frappé en vol et le second pendant son élan. Le pseudochien a infligé 0,88 puis a atterri après la mort de la cible provoquée par le test. Les scénarios vérifient la reprise de l’ordre Lua. Les positions initiales sont contrôlées sur le graphe réel. Le banc de référence en debug a mesuré 515,6, 984,4 et 1 968,8 ms de CPU pour 90 mises à jour de 8, 16 et 32 stalkers sans armes. Il ne mesure pas les sauts.
+
+Depuis `crates/`, avec `XRAY_ANOMALY_ROOT` vers l’installation 1.5.2.
+
+```powershell
+cargo test -p xray-engine --lib -- npc_combat stock_flesh_retreat stock_pack_encounters stock_dog_encounter stock_pseudodog_encounter --include-ignored --nocapture --test-threads=1
+```
+
+**Limites et validation en jeu.** Aucune partie interactive pour cette tranche. La position observée aux pieds remplace l’os racine animé. La correction de visée en vol, les collisions dynamiques et les impulsions sur la victime restent incomplètes. Le premier membre en ligne représente le chef et la vitesse verticale positive sert d’indice du saut du joueur. Les transferts de commandement, les variantes psychiques, le pilotage par script, la reprise en vol après chargement et le coût CPU propre à chaque espèce restent à vérifier.

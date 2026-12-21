@@ -2,7 +2,7 @@
 
 ## Suite des rencontres avec les mutants
 
-[Comparaisons des mutants](AI_PARITY_IMPLEMENTATION.md#mutants). Comparer les trajectoires de fuite et les changements de groupe pendant une alerte avec le moteur natif. Comparer les attaques en course du sanglier et les sauts du chien et du chat. Valider les territoires définis par plusieurs points, la recherche prolongée, les sons et les changements de cible en jeu.
+[Comparaisons des mutants](AI_PARITY_IMPLEMENTATION.md#mutants). Comparer les trajectoires de fuite et les changements de groupe pendant une alerte avec le moteur natif. Comparer les attaques en course du sanglier. Pour les [sauts du chien, du chat et du pseudochien](AI_PARITY_IMPLEMENTATION.md#attaques-sautées), enregistrer en partie les positions de l’os racine, la correction du cap sur cible mobile et les collisions entre personnages. Vérifier la reprise après une sauvegarde en vol. Valider les territoires définis par plusieurs points, la recherche prolongée, les sons et les changements de cible en jeu.
 
 Dans les archives installées, `VictoryProbability.efd` (66) prend `FinCreatureEffectiveness` (65) et `AccWeaponEffectiveness` (64). La première dépend de `IntCreatureEffectiveness` (63), puis de `CreatureEffectiveness` (62). La seconde dépend de `WeaponEffectiveness` (61), déjà lu par les tactiques. Le [banc de décision](AI_PARITY_IMPLEMENTATION.md#panique-et-repli) couvre cette chaîne. Vérifier en partie les dérogations Lua aux profils et les rangs de combat enregistrés par le gestionnaire de groupe.
 

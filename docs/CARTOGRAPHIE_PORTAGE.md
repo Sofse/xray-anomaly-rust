@@ -1,5 +1,9 @@
 # Cartographie de travail du portage — 18 décembre 2026
 
+## Déplacement pendant le saut
+
+Dans `alife_manager/npc_combat/`, `monster.rs` associe les animations aux paramètres LTX et échantillonne la pose. `monster/jump.rs` transpose le contrôle de saut de `control_jump.cpp` et les conditions du chien de `dog.cpp`. `tactics.rs` actualise les sommets ALife du combattant et de son inventaire après chaque pas physique. Les [scénarios du Cordon](AI_PARITY_IMPLEMENTATION.md#attaques-sautées) passent par les groupes créés par Lua.
+
 ## De la perception au repli
 
 Dans `alife_manager/npc_combat/`, `weapon_effectiveness.rs` décode les tables 61 à 66 et calcule les probabilités. `panic.rs` regroupe les combattants proches, applique le seuil et choisit la direction de fuite des mutants. `tactics.rs` conserve le choix des couverts pour les stalkers et exécute les deux types de trajet. [Comparaison C++](AI_PARITY_IMPLEMENTATION.md#panique-et-repli).

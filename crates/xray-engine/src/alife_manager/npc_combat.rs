@@ -170,6 +170,7 @@ struct Candidate<'a> {
     id: u16,
     role: EntityRole,
     squad: Option<u16>,
+    leader: bool,
     engaged: bool,
     standing: Option<CharacterStanding>,
     goodwill: Option<xray_formats::savegames::RelationData>,
@@ -220,6 +221,7 @@ impl<'a> Candidate<'a> {
             id: entity.id,
             role: entity.role.clone(),
             squad: None,
+            leader: true,
             engaged: false,
             standing,
             goodwill: goodwill.cloned(),
@@ -687,7 +689,7 @@ impl AlifeManager {
                     && is_present(e)
                     && matches!(
                         frame.settings.read_str(&e.section, "species"),
-                        Some("boar" | "dog" | "tushkano" | "cat" | "flesh")
+                        Some("boar" | "dog" | "tushkano" | "cat" | "flesh" | "pseudodog")
                     )
             }) {
                 let Some(visual) = entity
@@ -874,13 +876,16 @@ impl AlifeManager {
                 };
                 let under_fire = hit.is_some_and(|hit| frame.now - hit.observed_at < 1.);
                 if let Some(profile) = profile {
-                    if let Some(target) = brain.target
-                        && self.monster_panics(own, brain, frame, profile.panic_threshold,
-                            state.hits.contains_key(&id), effectiveness.zip(victory))
-                    {
-                        self.panic_run(id, brain, target, frame, workspace);
-                    } else {
-                        self.plan_monster_action(id, brain, profile, frame, workspace);
+                    // Perception continues while the jump owns movement.
+                    if !brain.monster.as_ref().is_some_and(monster::MonsterState::jumping) {
+                        if let Some(target) = brain.target
+                            && self.monster_panics(own, brain, frame, profile.panic_threshold,
+                                state.hits.contains_key(&id), effectiveness.zip(victory))
+                        {
+                            self.panic_run(id, brain, target, frame, workspace);
+                        } else {
+                            self.plan_monster_action(id, brain, profile, frame, workspace, own.leader);
+                        }
                     }
                 } else {
                     let panic = brain.target.is_some() && self.stalker_panics(
@@ -899,6 +904,16 @@ impl AlifeManager {
                         orders,
                     );
                 }
+            }
+            if let Some(profile) = profile
+                && brain.monster.as_ref().is_some_and(monster::MonsterState::jumping)
+            {
+                if self.step_jump(id, brain, profile, frame, orders) {
+                    continue;
+                }
+                // Yield to the planner before starting a new melee cycle.
+                brain.last_think = None;
+                brain.action = NpcCombatAction::Idle;
             }
             self.move_combatant(id, brain, profile, frame);
             if let Some(profile) = profile {
@@ -1001,11 +1016,13 @@ impl AlifeManager {
                 .iter()
                 .copied()
                 .filter(|id| ids.contains(id));
+            let leader = members.clone().next();
             for reporter in members.clone() {
                 // Capture membership alongside reports so each panic check
                 // can look up its pack without rescanning all ALife objects.
                 if let Some(candidate) = candidates.get_mut(&reporter) {
                     candidate.squad = Some(source.spawn.id);
+                    candidate.leader = leader == Some(reporter);
                 }
                 let Some(contact) = state
                     .brains

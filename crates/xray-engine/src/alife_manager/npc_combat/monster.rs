@@ -1,4 +1,6 @@
 use super::*;
+mod jump;
+use jump::{Jump, JumpProfile};
 use crate::alife_manager::HomeWalk;
 use std::sync::Arc;
 use xray_formats::vfs_bridge::load_ogf_from_vfs;
@@ -12,6 +14,7 @@ use xray_vfs::normalize_virtual_path;
 #[derive(Clone, Debug)]
 pub(super) struct MonsterProfile {
     attacks: Vec<AttackClip>,
+    jump: Option<JumpProfile>,
     animation: Arc<MonsterAnimation>,
     min_distance: f32,
     max_distance: f32,
@@ -100,6 +103,8 @@ struct AttackClip {
 #[derive(Clone, Debug)]
 pub(super) struct MonsterState {
     cycle: Option<AttackCycle>,
+    jump: Option<Jump>,
+    launched: Option<f32>,
     animation: Arc<MonsterAnimation>,
     distance: f32,
     previous_hit: Option<bool>,
@@ -185,6 +190,7 @@ impl MonsterProfile {
         let species = doc.read_str(section, "species")?;
         let params = doc.read_str(section, "attack_params")?;
         let bind_pose = skeleton.compute_bind_pose_matrices()?;
+        let mut jumps = jump::Motions::default();
         let mut variants = BTreeMap::new();
         let mut libraries = Vec::new();
         let mut locomotion = BTreeMap::<MonsterGait, (u32, MonsterMotion)>::new();
@@ -206,6 +212,8 @@ impl MonsterProfile {
                     clip: usize::from(def.motion),
                     speed,
                 };
+                used |= jumps.collect(species, &def.name, motion, clip.duration_seconds() / speed,
+                    doc.read_str(params, &def.name));
                 if let Some((gait, variant)) = MonsterGait::variant(species, &def.name) {
                     if locomotion
                         .get(&gait)
@@ -253,6 +261,7 @@ impl MonsterProfile {
         };
         let body = config_vector(doc.read_str(section, "ph_box1_size")?)?;
         let profile = Self {
+            jump: jumps.finish(doc, section, species),
             attacks: variants.into_values().collect(),
             animation: Arc::new(MonsterAnimation {
                 model,
@@ -400,6 +409,8 @@ impl MonsterState {
     pub(super) fn new(profile: &MonsterProfile, now: f32) -> Self {
         Self {
             cycle: None,
+            jump: None,
+            launched: None,
             animation: Arc::clone(&profile.animation),
             distance: profile.min_distance,
             previous_hit: None,
@@ -468,7 +479,9 @@ impl MonsterState {
     }
 
     pub(super) fn posed_surfaces(&self, now: f32) -> Option<Vec<SkinnedMeshPart>> {
-        let (motion, elapsed, looped) = if let Some(cycle) = self.cycle {
+        let (motion, elapsed, looped) = if let Some(jump) = self.jump {
+            jump.pose(now)
+        } else if let Some(cycle) = self.cycle {
             (
                 cycle.clip.motion?,
                 (now - cycle.started_at).clamp(0., cycle.clip.duration),
@@ -532,6 +545,7 @@ impl AlifeManager {
         profile: &MonsterProfile,
         frame: &CombatFrame<'_, '_>,
         workspace: &mut AiSearchWorkspace,
+        leader: bool,
     ) {
         let Some(target) = brain.target else {
             brain.clear_order();
@@ -541,9 +555,13 @@ impl AlifeManager {
             }
             return;
         };
-        let monster = brain
+        brain
             .monster
             .get_or_insert_with(|| MonsterState::new(profile, frame.now));
+        if self.begin_jump(id, brain, profile, frame, leader) {
+            return;
+        }
+        let monster = brain.monster.as_mut().unwrap();
         let entity = self.entities.get_mut(&id).unwrap();
         let direction = delta(entity.position, target.position);
         let distance = length(direction);
@@ -653,6 +671,7 @@ mod tests {
             "tushkano_normal",
             "cat_normal_a",
             "flesh_01a_normal",
+            "pseudodog_normal",
         ] {
             let visual = settings.read_str(section, "visual").unwrap();
             let profile = MonsterProfile::load(&vfs, &settings, section, visual)

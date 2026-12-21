@@ -1885,6 +1885,12 @@ mod tests {
 
     #[test]
     #[ignore = "requires stock Anomaly 1.5.2 archives"]
+    fn stock_pseudodog_encounter() {
+        pack_encounter("pseudodog");
+    }
+
+    #[test]
+    #[ignore = "requires stock Anomaly 1.5.2 archives"]
     fn stock_pack_encounters() {
         for species in ["cat", "tushkano"] {
             pack_encounter(species);
@@ -1943,10 +1949,11 @@ mod tests {
             .find_map(|(i, v)| {
                 let from = graph.vertex_position(i as u32)?;
                 let step = graph.vertex_position(v.link(0)?)?;
+                let cells = if species == "cat" { 11. } else { 8. };
                 let end = [
-                    from[0] + (step[0] - from[0]) * 8.,
+                    from[0] + (step[0] - from[0]) * cells,
                     from[1],
-                    from[2] + (step[2] - from[2]) * 8.,
+                    from[2] + (step[2] - from[2]) * cells,
                 ];
                 let to = graph.vertex_position(graph.find_vertex_by_position(end)?)?;
                 let d = [to[0] - from[0], 0., to[2] - from[2]];
@@ -1974,7 +1981,10 @@ mod tests {
         for &id in &members {
             let creature = sim.entities.get_mut(&id).unwrap();
             let settings = rt.inventory.item_settings.as_ref().unwrap();
-            assert_eq!(settings.read_str(&creature.section, "species"), Some(species));
+            assert_eq!(
+                settings.read_str(&creature.section, "species"),
+                Some(species)
+            );
             eprintln!("member {id} {}", creature.section);
             creature.position = from;
             creature.angle[1] = (to[0] - from[0]).atan2(to[2] - from[2]);
@@ -1982,7 +1992,10 @@ mod tests {
             creature.game_vertex_id = gv;
         }
         let player = sim.entities.get_mut(&actor).unwrap();
-        assert!(player.online, "session spawn must make the player targetable");
+        assert!(
+            player.online,
+            "session spawn must make the player targetable"
+        );
         player.position = to;
         player.health = 1.;
         sim.step(0.01);
@@ -1992,6 +2005,10 @@ mod tests {
         let mut hit = false;
         let mut retreated = false;
         let mut saw_retreat = false;
+        let mut stages = BTreeSet::new();
+        let mut jumped = BTreeSet::new();
+        let mut airborne = BTreeSet::new();
+        let jumping = matches!(species, "dog" | "cat" | "pseudodog");
         for tick in 1..=600 {
             let dt = 1. / 60.;
             let now = tick as f32 * dt;
@@ -2010,6 +2027,21 @@ mod tests {
             sim.step_npc_combat(&frame, &mut workspace, &mut orders);
             let mut active = Vec::new();
             for &member in &members {
+                if let Some((name, _)) = sim.monster_jump(member) {
+                    if species == "dog" {
+                        assert_eq!(member, leader);
+                    }
+                    let entity = &sim.entities[&member];
+                    if stages.insert((member, name.to_owned())) {
+                        eprintln!(
+                            "{member} stage {name} {now} {:?} {:?}",
+                            entity.position, entity.velocity
+                        );
+                    }
+                    if matches!(name, "run_jamp_1" | "jump_ataka_02") && entity.velocity[1] > 0. {
+                        airborne.insert(member);
+                    }
+                }
                 let (action, contact) = sim.npc_combat_state(member).unwrap();
                 if let Some(target) = contact {
                     assert_eq!(target.id, actor);
@@ -2020,11 +2052,19 @@ mod tests {
                             // A pack report may precede the leader's own observation.
                             continue;
                         }
-                        assert_eq!(action, NpcCombatAction::Retreat, "before the first wound {target:?}");
+                        assert_eq!(
+                            action,
+                            NpcCombatAction::Retreat,
+                            "before the first wound {target:?}"
+                        );
                         saw_retreat |= target.visible;
                         let range = |p: [f32; 3]| (p[0] - to[0]).hypot(p[2] - to[2]);
                         if range(pos) > range(from) + 0.3 {
-                            eprintln!("Flesh retreated from {} to {} m before the wound", range(from), range(pos));
+                            eprintln!(
+                                "Flesh retreated from {} to {} m before the wound",
+                                range(from),
+                                range(pos)
+                            );
                             sim.apply_combat_damage(member, 0.1, Some((actor, to)), now);
                             retreated = true;
                         }
@@ -2050,6 +2090,41 @@ mod tests {
                 {
                     assert_eq!(victim, actor);
                     assert!(members.contains(&source));
+                    if let Some((name, delivered)) = sim.monster_jump(source) {
+                        assert!(delivered && jumped.insert(source));
+                        let settings = rt.inventory.item_settings.as_ref().unwrap();
+                        let section = &sim.entities[&source].section;
+                        let params = settings.read_str(section, "attack_params").unwrap();
+                        let key = match species {
+                            "dog" => "jump_ataka_02",
+                            "cat" => "jump_attack_2",
+                            "pseudodog" => "run_jamp_1",
+                            _ => unreachable!(),
+                        };
+                        eprintln!(
+                            "{section} {name} jump hit {victim} at {now}s with power {power}, params {params}"
+                        );
+                        let pos = sim.entities[&source].position;
+                        let range = (pos[0] - to[0]).hypot(pos[2] - to[2]);
+                        assert!(
+                            range
+                                <= settings.read_f32(section, "jump_hit_trace_range", 0.)
+                                    + crate::hud_weapon::ALIFE_TORSO_RADIUS
+                        );
+                        let line = settings.read_str(params, key).unwrap();
+                        assert_eq!(
+                            power,
+                            line.split(',')
+                                .nth(1)
+                                .unwrap()
+                                .trim()
+                                .parse::<f32>()
+                                .unwrap()
+                        );
+                        sim.apply_npc_melee_hit(source, victim, power, now);
+                        hit = true;
+                        continue;
+                    }
                     assert!(chased.contains(&source) && winding_up.contains(&source));
                     // Verify the live motion against the original LTX event.
                     let (name, start, duration) = sim.monster_strike(source).unwrap();
@@ -2057,21 +2132,53 @@ mod tests {
                     let section = &sim.entities[&source].section;
                     let params = settings.read_str(section, "attack_params").unwrap();
                     let line = settings.read_str(params, name).unwrap();
-                    let values: Vec<f32> = line.split(',')
-                        .map(|s| s.trim().parse().unwrap()).collect();
+                    let values: Vec<f32> =
+                        line.split(',').map(|s| s.trim().parse().unwrap()).collect();
                     assert_eq!(power, values[1]);
                     let delay = now - start - duration * values[0];
                     assert!((0. ..=dt + 1e-5).contains(&delay), "{name} delay {delay}");
                     let pos = sim.entities[&source].position;
                     let range = (0..3).map(|i| (pos[i] - to[i]).powi(2)).sum::<f32>().sqrt();
                     assert!(range <= values[10]);
-                    eprintln!("{section} {name} hit {victim} at {now}s with power {power}, range {range}");
+                    eprintln!(
+                        "{section} {name} hit {victim} at {now}s with power {power}, range {range}"
+                    );
                     sim.apply_npc_melee_hit(source, victim, power, now);
                     hit = true;
                 }
             }
-            if hit {
+            if species == "pseudodog" && airborne.contains(&leader) && hit {
+                sim.entities.get_mut(&actor).unwrap().health = 0.;
+            }
+            if hit
+                && (!jumping
+                    || (jumped.contains(&leader)
+                        && members.iter().all(|&id| sim.monster_jump(id).is_none())))
+            {
                 break;
+            }
+        }
+        if jumping {
+            assert!(
+                jumped.contains(&leader) && !airborne.is_disjoint(&jumped),
+                "{stages:?} {jumped:?} {from:?} {to:?}"
+            );
+            assert!(members.iter().all(|&id| sim.monster_jump(id).is_none()));
+            for id in airborne {
+                let entity = &sim.entities[&id];
+                let ground = graph.vertex_position(entity.level_vertex_id).unwrap();
+                assert!((entity.position[1] - ground[1]).abs() < 0.7);
+                assert!(
+                    stages.contains(&(
+                        id,
+                        if species == "dog" {
+                            "jump_ataka_03"
+                        } else {
+                            "run_jamp_2"
+                        }
+                        .to_owned()
+                    ))
+                );
             }
         }
         assert!(

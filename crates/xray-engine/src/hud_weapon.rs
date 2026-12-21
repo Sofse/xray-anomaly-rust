@@ -3410,6 +3410,8 @@ fn build_quad_wallmark_fallback(
     })
 }
 
+pub(crate) const ALIFE_TORSO_RADIUS: f32 = 0.65;
+
 pub(crate) fn raycast_alife_entities(
     alife: &AlifeManager,
     origin: [f32; 3],
@@ -3439,11 +3441,11 @@ pub(crate) fn raycast_alife_entities(
             center[2] - origin[2],
         ];
         let proj = oc[0] * dir[0] + oc[1] * dir[1] + oc[2] * dir[2];
-        if proj < 0.0 || proj > max_dist + 0.65 {
+        if proj < 0.0 || proj > max_dist + ALIFE_TORSO_RADIUS {
             continue;
         }
         let d2 = (oc[0] * oc[0] + oc[1] * oc[1] + oc[2] * oc[2]) - proj * proj;
-        let r = 0.65f32;
+        let r = ALIFE_TORSO_RADIUS;
         if d2 <= r * r {
             let t = (proj - (r * r - d2).sqrt()).max(0.0);
             if t <= max_dist && best.is_none_or(|b| t < b.1) {

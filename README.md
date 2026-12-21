@@ -1,5 +1,7 @@
 # X-Ray Monolith — Rust engine for Anomaly
 
+[Jump attacks](docs/AI_PARITY_IMPLEMENTATION.md#attaques-sautées) · Dogs, cats and pseudodogs use the level graph for the run-up and the character controller for flight and landing. The Cordon tests exercise the original motion clips and damage tables. Interactive gameplay checks are pending.
+
 [Combat decisions](docs/AI_PARITY_IMPLEMENTATION.md#panique-et-repli) · Stalkers and mutants use the six stock evaluation tables to weigh nearby support against visible threats. In the Cordon test, a flesh retreats, counterattacks after a wound and resumes its squad order.
 
 [Mutant combat](docs/AI_PARITY_IMPLEMENTATION.md#mutants) · Mutants prioritize known threats within their home territory. Cordon tests check pursuit, attack timing, damage and return to the squad objective for dog, cat, tushkano and flesh packs.
