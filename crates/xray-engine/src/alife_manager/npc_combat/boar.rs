@@ -20,6 +20,9 @@ pub(super) struct BoarProfile {
     injured_speed: f32,
     injured_threshold: f32,
     body: [f32; 3],
+    pub(super) panic_threshold: f32,
+    hit_range: f32,
+    sound_range: f32,
 }
 
 #[derive(Debug)]
@@ -97,6 +100,15 @@ impl AttackCycle {
 }
 
 impl BoarProfile {
+    pub(super) fn feels_hit(&self, from: [f32; 3], hit: &NpcContact, now: f32) -> bool {
+        now - hit.observed_at < 1. && length(delta(from, hit.position)) < self.hit_range
+    }
+
+    pub(super) fn feels_sound(&self, from: [f32; 3], sound: [f32; 3]) -> bool {
+        let [x, y, z] = delta(from, sound);
+        y.abs() < 10. && x.hypot(z) < self.sound_range
+    }
+
     pub(super) fn load(
         vfs: &VirtualFileSystem,
         doc: &OwnedLtxDocument,
@@ -204,6 +216,9 @@ impl BoarProfile {
             injured_speed: speed("Velocity_RunFwdDamaged")?,
             injured_threshold: read("DamagedThreshold")?,
             body,
+            panic_threshold: read("panic_threshold")?,
+            hit_range: doc.read_f32(section, "feel_enemy_who_just_hit_max_distance", 20.),
+            sound_range: doc.read_f32(section, "feel_enemy_who_made_sound_max_distance", 49.),
         };
         (profile.min_distance > 0.
             && profile.max_distance >= profile.min_distance
@@ -440,7 +455,7 @@ impl AlifeManager {
             && let Some(here) = graph.find_vertex_by_position(entity.position)
             && let Some(goal) = graph.find_vertex_by_position(target.position)
         {
-            self.set_combat_path(brain, graph, here, goal, workspace);
+            self.set_combat_path(id, brain, graph, here, goal, workspace);
         } else {
             brain.path.clear();
             brain.goal = None;
@@ -495,6 +510,94 @@ impl AlifeManager {
             }
             boar.record_attempt(hit, profile);
         }
+    }
+}
+
+#[cfg(test)]
+impl BoarState {
+    pub(super) fn attack_active(&self) -> bool {
+        self.cycle.is_some()
+    }
+
+    pub(super) fn attack_index(&self) -> usize {
+        self.next_clip
+    }
+
+    pub(super) fn bump_attack_index(&mut self, attack_count: usize) {
+        self.next_clip = (self.next_clip + 1) % attack_count.max(1);
+    }
+
+    pub(super) fn arm_test_cycle(&mut self) {
+        self.cycle = Some(AttackCycle {
+            clip: test_attack_clip(),
+            started_at: 0.,
+            delivered: false,
+        });
+    }
+}
+
+fn test_attack_clip() -> AttackClip {
+    AttackClip::read(
+        "0.5, 0.4, 0, 0, 0, 0, -1, 1, -1, 1, 2.",
+        1.,
+    )
+    .unwrap()
+}
+
+#[cfg(test)]
+pub(super) fn test_boar_profile(attack_count: usize) -> BoarProfile {
+    use std::sync::Arc;
+    use xray_formats::ogf::{OgfBBox, OgfBSphere, OgfHeader, OgfModel, OgfVisualType};
+
+    BoarProfile {
+        attacks: (0..attack_count).map(|_| test_attack_clip()).collect(),
+        animation: Arc::new(BoarAnimation {
+            model: OgfModel {
+                header: OgfHeader {
+                    format_version: 4,
+                    visual_type: OgfVisualType::Normal,
+                    shader_id: 0,
+                    bbox: OgfBBox {
+                        min: [0.; 3],
+                        max: [0.; 3],
+                    },
+                    bsphere: OgfBSphere {
+                        center: [0.; 3],
+                        radius: 0.,
+                    },
+                },
+                texture: None,
+                vertices: None,
+                indices: Vec::new(),
+                swi: None,
+                swi_container: None,
+                gcontainer: None,
+                vcontainer: None,
+                icontainer: None,
+                fastpath_gcontainer: None,
+                fastpath_swi: None,
+                lod_def: None,
+                tree_def: None,
+                skeleton: None,
+                desc: None,
+                child_links: Vec::new(),
+                children: Vec::new(),
+            },
+            bind_pose: Vec::new(),
+            libraries: Vec::new(),
+            locomotion: BTreeMap::new(),
+        }),
+        min_distance: 2.,
+        max_distance: 6.,
+        min_adapted_distance: 1.,
+        distance_step: 0.5,
+        run_speed: 3.,
+        injured_speed: 2.,
+        injured_threshold: 0.2,
+        body: [0.5, 0.9, 0.5],
+        panic_threshold: 0.1,
+        hit_range: 10.,
+        sound_range: 20.,
     }
 }
 

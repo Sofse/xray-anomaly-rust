@@ -507,6 +507,7 @@ impl AlifeManager {
         id: u16,
         brain: &mut Brain,
         monster: Option<&monster::MonsterProfile>,
+        boar: Option<&boar::BoarProfile>,
         frame: &CombatFrame<'_, '_>,
     ) {
         let Some(graph) = frame.graph else { return };
@@ -542,16 +543,19 @@ impl AlifeManager {
             (false, true) => "danger_stand_walk_forward",
             (false, false) => "danger_stand_run_forward",
         };
-        let speed = monster.map_or_else(
-            || frame.settings.read_f32(speeds, key, 0.),
-            |profile| profile.speed(entity.health),
-        );
+        let speed = boar
+            .map(|profile| profile.speed(entity.health))
+            .or_else(|| monster.map(|profile| profile.speed(entity.health)))
+            .unwrap_or_else(|| frame.settings.read_f32(speeds, key, 0.));
         let dt = frame.dt.clamp(0.001, 0.05);
         let controller = brain.controller.get_or_insert_with(|| {
-            monster.map_or_else(
-                || StalkerController::new(entity.position),
-                |profile| profile.controller(entity.position),
-            )
+            if let Some(profile) = boar {
+                profile.controller(entity.position)
+            } else if let Some(profile) = monster {
+                profile.controller(entity.position)
+            } else {
+                StalkerController::new(entity.position)
+            }
         });
         controller.feet_position = entity.position;
         controller.step(
@@ -579,7 +583,8 @@ impl AlifeManager {
             brain.cover_search = None;
             return;
         }
-        let yaw = (monster.is_some() && brain.action == NpcCombatAction::Retreat)
+        let yaw = ((monster.is_some() || boar.is_some())
+            && brain.action == NpcCombatAction::Retreat)
             .then(|| step[0].atan2(step[2]));
         self.commit_combat_motion(id, frame, node, controller, yaw);
     }

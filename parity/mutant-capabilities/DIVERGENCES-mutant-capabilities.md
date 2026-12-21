@@ -2,7 +2,9 @@
 
 ## In GitHub `ai-development` (canonical)
 
-- Species hostility, memory, melee angles, jump attacks (dog/cat/pseudodog), boar charge hooks in `npc_combat`.
+- Species hostility, memory, melee angles, jump attacks (dog/cat/pseudodog) in `npc_combat/monster.rs`.
+- **Boar specialized path (chantier B):** `npc_combat.rs` declares `mod boar`; `Brain` holds `boar::BoarState` beside `monster::MonsterState`. Species `boar` loads `BoarProfile`, uses `plan_boar_action` / `step_boar_attack` (sequential `stand_attack_*` clips). Movement stays on `move_combatant` — no sandbox `mutant_abilities` velocity merge.
+- **P0-4 unprofiled mutants:** combat species without a resolvable `visual` or failed VFS profile load enter `unprofiled_mutants` (still get `Brain`, enemy selection, graph advance/search) instead of being silently omitted from combat ids.
 - Camp / home-radius motion via squads and Lua-driven destinations.
 
 ## Sandbox `ac27fc6` (not merged)
