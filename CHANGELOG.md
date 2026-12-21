@@ -2,6 +2,11 @@
 
 ## Unreleased — Rust Anomaly engine development
 
+### Added (ALife client factory, 2026-12-21)
+
+- `client_factory.rs` + `respawn_alife_factory_clients`: Lua ObjectFactory recreate on online switch for stalkers and cordon mutants (`CSE_CLIENT_FACTORY.md`).
+- Partial `synchronize_dynamic_location` with `level.ai`; game loop refresh when `retired_clients` pending.
+
 ### Added / Fixed (Chantier A+B, 2026-12-21)
 
 - Stock Cordon combat pipeline test (`stock_cordon_combat_pipeline`) with `resolve_anomaly_root()` / `XRAY_ANOMALY_ROOT` (hostile→fire→MEM1→Lua route).

@@ -16,6 +16,7 @@
 
 ## Remaining gaps vs Monolith
 
-- **PARTIELLE:** Client `add_online` — Rust marks `retired_clients` + `level_client.replaced` for `sync_level_objects`; not a full per-class `Process_spawn` / `entity_Destroy` for every `CSE_ALife*` type.
-- **NON:** `online_offline_group` batch switching frame-identical to `alife_online_offline_group.cpp`.
-- **NON:** `synchronize_location` / graph `change` on cross-vertex offline moves (native `CALifeSwitchManager::synchronize_location`).
+- **INTÉGRÉ (subset):** Client `add_online` for stalkers + cordon mutant CLSIDs — `respawn_alife_factory_clients` recreates Lua server/client via ObjectFactory when `retired_clients` is set ([`CSE_CLIENT_FACTORY.md`](CSE_CLIENT_FACTORY.md)). Actor/items unchanged.
+- **PARTIELLE:** Types without script factory mapping keep `replaced` stubs; traders/helicopters/cars/smart terrains.
+- **PARTIELLE:** `online_offline_group` — member switches + commander pose; not frame-identical batch switch.
+- **PARTIELLE:** `synchronize_dynamic_location` for online entities with `level.ai`; offline graph `change` still **NON**.

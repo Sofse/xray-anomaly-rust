@@ -5,7 +5,7 @@
 | Item | Status | Evidence |
 | --- | --- | --- |
 | P0-3 standalone CALife switches | **Cleared** | `online_offline.rs`, `step_calife_online_offline` |
-| Client factory on online switch | **Partial** | `apply_dynamic_online_registries` → `retired_clients` / `needs_client_factory_respawn`; full CSE class factory still **NON** |
+| Client factory on online switch | **Integrated (subset)** | `respawn_alife_factory_clients` for `AI_STL_S` + cordon `SM_*`; table [`parity/alife-saves-continuity/CSE_CLIENT_FACTORY.md`](../parity/alife-saves-continuity/CSE_CLIENT_FACTORY.md); helicopters/cars/smart terrains **NON** |
 | SCH1 + runtime `m_bOnline` on load | **Cleared** | `reconcile_runtime_online_with_schedule` after `restore_scheduled_objects` |
 | Offline MEM1 + registries | **Tested** | `archive_combat_before_offline`; `alife_online_offline_scop_round_trip_then_online_again` |
 | `alife_online_offline_persistence` | **6/6 pass** | publish worktree `cargo test --test alife_online_offline_persistence` |

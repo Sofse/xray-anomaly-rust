@@ -37,6 +37,7 @@ pub(crate) use npc_combat::{CombatFrame, CombatOrder, StalkerWeaponMotion};
 pub use npc_combat::{NpcCombatAction, NpcContact};
 mod camp;
 pub(crate) mod characters;
+mod client_factory;
 pub mod cordon;
 mod level_objects;
 mod lua_navigation;

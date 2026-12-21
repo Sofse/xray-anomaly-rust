@@ -2519,6 +2519,17 @@ impl EngineRuntime {
                 mgr.step_calife_online_offline(f_dt);
                 if let Some(ai) = level_ai {
                     mgr.step_online_squads(f_dt, ai);
+                    if mgr.host_actor_id.is_some() {
+                        for id in mgr
+                            .entities
+                            .values()
+                            .filter(|e| e.online && matches!(e.role, crate::alife_manager::EntityRole::Stalker | crate::alife_manager::EntityRole::Mutant))
+                            .map(|e| e.id)
+                            .collect::<Vec<_>>()
+                        {
+                            mgr.synchronize_dynamic_location(id, ai);
+                        }
+                    }
                 }
                 mgr.step_mutant_abilities(f_dt);
                 if let Some(session) = net.as_mut() {
@@ -2529,6 +2540,9 @@ impl EngineRuntime {
             }
         });
         let mut combat_orders = Vec::new();
+        let refresh_factory_clients = self.alife.as_ref().is_some_and(|manager| {
+            manager.pending_client_factory_ids().next().is_some()
+        });
         if let Some(vfs) = self.vfs.clone() {
             self.scripts.ensure_relations(&vfs);
             if let Some(manager) = self.alife.as_mut() {
@@ -2573,6 +2587,9 @@ impl EngineRuntime {
                 &mut combat_orders,
             );
             }
+        }
+        if refresh_factory_clients {
+            self.refresh_level_clients();
         }
         self.update_actor_camera(dt);
         self.hud.health = self.inventory.actor_stats.health.clamp(0.0, 1.0);

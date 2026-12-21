@@ -180,6 +180,10 @@ impl AlifeManager {
     pub fn needs_client_factory_respawn(&self, id: u16) -> bool {
         self.retired_clients.contains(&id)
     }
+
+    pub(in crate::alife_manager) fn finish_client_factory_respawn(&mut self, id: u16) {
+        self.retired_clients.remove(&id);
+    }
 }
 
 #[cfg(test)]

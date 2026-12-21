@@ -131,6 +131,42 @@ impl AlifeManager {
         valid_geometry(&entity, state).then_some(entity)
     }
 
+    /// Subset of `CSE_ALifeDynamicObject::synchronize_location` when `level.ai` is mounted.
+    ///
+    /// Offline cross-level `graph().change` is not implemented; online entities only refresh
+    /// `level_vertex_id` / `game_vertex_id` from position.
+    pub fn synchronize_dynamic_location(
+        &mut self,
+        id: u16,
+        level_graph: &xray_formats::ai_graph::LevelGraph,
+    ) -> bool {
+        if !self.has_level_ai {
+            return false;
+        }
+        let Some(position) = self.entities.get(&id).filter(|e| e.online).map(|e| e.position)
+        else {
+            return self.entities.get(&id).is_some_and(|e| !e.online);
+        };
+        let Some(node) = level_graph.nearest_vertex(position) else {
+            return false;
+        };
+        let gvid = self.resolve_local_game_vertex(node);
+        let Some(ent) = self.entities.get_mut(&id) else {
+            return false;
+        };
+        if ent.level_vertex_id != node {
+            ent.level_vertex_id = node;
+            ent.dirty_net_sync = true;
+        }
+        if let Some(gvid) = gvid
+            && ent.game_vertex_id != gvid
+        {
+            ent.game_vertex_id = gvid;
+            ent.dirty_net_sync = true;
+        }
+        true
+    }
+
     pub(super) fn resolve_local_game_vertex(&self, node: u32) -> Option<u16> {
         let active = self.active_level.as_ref()?;
         let graph = self.game_graph()?;
