@@ -138,6 +138,16 @@ fn target_selection_prefers_visibility_then_distance_and_expires() {
 }
 
 #[test]
+fn stalker_fire_make_sense_matches_stock_interval_and_automatic_gate() {
+    use super::tactics::stalker_fire_make_sense;
+    assert!(stalker_fire_make_sense(true, 0., 1., 10., 10., 0., 5));
+    assert!(stalker_fire_make_sense(false, 0., 5., 10., 10., 0., 6));
+    assert!(!stalker_fire_make_sense(false, 0., 15., 10., 10., 0., 6));
+    assert!(!stalker_fire_make_sense(false, 0., 1., 10., 10., 0., 5));
+    assert!(!stalker_fire_make_sense(false, 0., 11., 10., 10., 0., 6));
+}
+
+#[test]
 fn combat_decisions_cover_retreat_search_advance_fire_and_reload() {
     use NpcCombatAction::*;
     assert_eq!(choose_action(true, false, false, 10., 50., true), Fire);

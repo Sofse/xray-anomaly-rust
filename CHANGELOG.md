@@ -2,6 +2,15 @@
 
 ## Unreleased — Rust Anomaly engine development
 
+### Added (finalisation 1.5.2 — Phase 2, 2026-12-21)
+
+- Stalker suppression fire subset: `fire_make_sense` / fire-at-last-known (`tactics.rs`, `ai_stalker_fire.cpp` defaults), GOAP peek analogue (`LookOut` → cover at last-seen vertex), `parity_step_integration` publish test (P1-7).
+- Mutant: bloodsucker unprofiled path documented; no cloak `weapon_state` stub on publish tree.
+
+### Fixed
+
+- MEM1 `attach_memory`: validate `game.graph` GUID before taking pending rows (P1-1); keep deferred rows when graph absent (P1-2).
+
 ### Added
 
 - NPC combat memory persistence (`npc_combat/memory.rs`) with SCOP-tagged records and mutant hit lifetime aligned to stock constants (**integrated**, unit/integration tests; not live Anomaly replay).

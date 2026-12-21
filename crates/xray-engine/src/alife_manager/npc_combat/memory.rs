@@ -93,17 +93,19 @@ impl CombatState {
             // Combat may run before game.graph is restored; keep deferred MEM1 rows.
             return;
         };
-        let saved = std::mem::take(&mut self.memory.pending);
         self.memory.now = frame.now;
         let current = graph.header.guid;
         match self.memory.guid {
             Some(existing) if existing != current => {
-                // MEM1 chunk targets another game.graph — drop stale observations.
+                // MEM1 chunk targets another game.graph — drop stale observations only.
+                self.memory.pending.clear();
+                self.memory.guid = Some(current);
                 return;
             }
             None => self.memory.guid = Some(current),
             Some(_) => {}
         }
+        let saved = std::mem::take(&mut self.memory.pending);
         for Record {
             owner,
             hit,

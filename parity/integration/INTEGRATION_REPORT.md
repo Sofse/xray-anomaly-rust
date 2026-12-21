@@ -1,32 +1,25 @@
-# Parity recovery integration — 2026-12-21
+# Parity integration — 2026-12-21
 
-## Worktree
+## Publication baseline
 
-| Path | Branch | Base |
-| --- | --- | --- |
-| `C:\Users\bob\Desktop\xray-parity-recovery-integration` | `parity/recovery-integration` | `origin/ai-development` (`3a675acd`) |
-
-Primary clone `xray-anomaly-rust-publish` (local WIP on `ai-development`) was **not** modified.
-
-## Migrated from sandbox `ac27fc6`
-
-| Item | Action |
+| Item | Value |
 | --- | --- |
-| `tactical_stalker.rs`, `mutant_abilities.rs`, `online_offline.rs`, `game_relations.rs` | **Skipped** — would regress `npc_combat` / squads |
-| `parity/*/DIVERGENCES-*.md`, `DEPENDENCY_GRAPH.md` | **Added** (updated for GitHub layout) |
-| `set_entity_level_origin` | **Added** to `alife_manager/spatial.rs` |
-| `SquadSimulation` switch-distance unit test | **Added** (CALife formula guard) |
+| Checkpoint ancestor | `9c4c1017` (required) |
+| Prior publish | `a92c0768` — chantiers A/B/C merge + P0 |
+| Phase 2 | Stalker `fire_make_sense`, MEM1 P1-1 fix, `parity_step_integration` test |
 
-## Tests executed (recovery worktree)
+## Worktrees (unchanged)
 
-```text
-cargo check --workspace
-cargo test -p xray-engine calife_switch_formula_matches_stock
-cargo test -p xray-engine
-```
+| Path | Branch | HEAD (pre–Phase 2 commit) |
+| --- | --- | --- |
+| `xray-anomaly-rust-publish` | `ai-development` | `a92c0768` |
+| `xray-parity-stalker` | `parity/chantier-a-stalker` | `05ee521c` |
+| `xray-parity-mutant` | `parity/chantier-b-mutants` | `f8da0c33` |
+| `xray-parity-alife\xray-parity-alife-c` | `parity/chantier-c-alife` | `677f5d64` |
+| `xray-parity-integration` | `parity/integration-merge` | `a92c0768` |
 
-`XRAY_ANOMALY_ROOT` was **not** set — no stock Anomaly runtime validation claimed.
+Sandbox `ac27fc6` modules (`mutant_abilities`, `tactical_stalker`, velocity merge) remain **not** merged.
 
-## Publication
+## Tests (Phase 2 session)
 
-Push `parity/recovery-integration` → `origin/ai-development` only (no `main`, no force).
+`cargo check --workspace`; targeted `xray-engine` suites listed in `docs/reports/TEST_CAMPAIGN_RESULTS.md`. `XRAY_ANOMALY_ROOT` **not** set — no stock live claim.

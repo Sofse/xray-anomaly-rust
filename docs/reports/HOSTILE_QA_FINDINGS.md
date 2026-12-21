@@ -1,5 +1,18 @@
 # Hostile QA findings — Agent 15
 
+## Phase 2 addendum (2026-12-21 23:10)
+
+| P1 | Status after Phase 2 |
+| --- | --- |
+| P1-1 MEM1 GUID | **Mitigated** — GUID checked before `take`; explicit stale clear on mismatch |
+| P1-2 no graph | **Cleared** (prior) — early return keeps pending |
+| P1-7 integration test | **Mitigated** — `tests/parity_step_integration.rs` on publish |
+| P1-3…P1-6, P1-8…P1-10 | **Open** — documented debt |
+
+New unit: `stalker_fire_make_sense_*` vs `ai_stalker_fire.cpp` interval/automatic gate.
+
+---
+
 ## Post-integration addendum (2026-12-21 22:55)
 
 **Integration HEAD:** `parity/integration-merge` after merges A (`05ee521c`), B (`f8da0c33`), C (`677f5d64`), wiring commit.

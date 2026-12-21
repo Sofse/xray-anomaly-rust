@@ -7,6 +7,12 @@
 - **API**: `squad_commander_id`, `stalker_enemy_assignment`.
 - **Tests**: `tactical_stalker_*` in `squads.rs`, `tests/tactical_stalker_scenarios.rs`; existing Cordon MEM1 integration unchanged.
 
+## Phase 2 (2026-12-21)
+
+- **`fire_make_sense` / KillIfNotVisible** — implemented subset in `tactics.rs` (**integrated**, unit test; not live validated).
+- **`LookOut` / `Hold`** — peek via cover at last-seen vertex; suppress-and-fire while interval active (**integrated**, not full GOAP planner).
+- Relations — existing `game_relations` + `characters_hostile` path unchanged (**integrated** in `npc_combat.rs`).
+
 ## Not ported (P0 remainder / P1)
 
 - `CMonsterSquad` command channel (`MG_*` / `SC_*`), exclusive cover/corpse locks (`CAgentLocationManager`).

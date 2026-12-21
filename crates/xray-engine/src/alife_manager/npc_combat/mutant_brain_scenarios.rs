@@ -1,8 +1,6 @@
 use super::*;
 
-const COMBAT_SPECIES: &[&str] = &[
-    "boar", "dog", "tushkano", "cat", "flesh", "pseudodog",
-];
+const COMBAT_SPECIES: &[&str] = &["boar", "dog", "tushkano", "cat", "flesh", "pseudodog"];
 
 fn combat_mutant_species(species: Option<&str>) -> bool {
     species.is_some_and(|s| COMBAT_SPECIES.contains(&s))
@@ -25,11 +23,7 @@ fn mutant_brain_clear_order_stops_boar_attack() {
         boar: Some(boar::BoarState::new(&profile, 0.)),
         ..Brain::default()
     };
-    brain
-        .boar
-        .as_mut()
-        .unwrap()
-        .arm_test_cycle();
+    brain.boar.as_mut().unwrap().arm_test_cycle();
     assert!(brain.boar.as_ref().unwrap().attack_active());
     brain.clear_order();
     assert_eq!(brain.action, NpcCombatAction::Idle);
@@ -46,6 +40,11 @@ fn mutant_brain_boar_attack_index_cycles_in_order() {
         state.bump_attack_index(ATKS);
     }
     assert_eq!(state.attack_index(), 0);
+}
+
+#[test]
+fn mutant_brain_bloodsucker_not_in_profiled_combat_list() {
+    assert!(!combat_mutant_species(Some("bloodsucker")));
 }
 
 #[test]

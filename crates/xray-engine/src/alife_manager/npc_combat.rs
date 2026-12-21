@@ -13,9 +13,7 @@ use xray_script::relations::CharacterStanding;
 const THINK_PERIOD: f32 = 0.2;
 const MEMORY_SECONDS: f32 = 10.0;
 
-const COMBAT_MUTANT_SPECIES: &[&str] = &[
-    "boar", "dog", "tushkano", "cat", "flesh", "pseudodog",
-];
+const COMBAT_MUTANT_SPECIES: &[&str] = &["boar", "dog", "tushkano", "cat", "flesh", "pseudodog"];
 
 fn combat_mutant_species(species: Option<&str>) -> bool {
     species.is_some_and(|s| COMBAT_MUTANT_SPECIES.contains(&s))
@@ -747,16 +745,18 @@ impl AlifeManager {
                         }
                     }
                     Some("dog" | "tushkano" | "cat" | "flesh" | "pseudodog") => {
-                        let profile = state.monster_profiles.entry(key.clone()).or_insert_with(
-                            || {
-                                monster::MonsterProfile::load(
-                                    vfs,
-                                    frame.settings,
-                                    &entity.section,
-                                    visual,
-                                )
-                            },
-                        );
+                        let profile =
+                            state
+                                .monster_profiles
+                                .entry(key.clone())
+                                .or_insert_with(|| {
+                                    monster::MonsterProfile::load(
+                                        vfs,
+                                        frame.settings,
+                                        &entity.section,
+                                        visual,
+                                    )
+                                });
                         if profile.is_some() {
                             monsters.insert(entity.id, key);
                         } else {
@@ -931,9 +931,7 @@ impl AlifeManager {
                     .filter(|hit| {
                         let feels = boar_profile
                             .map(|p| p.feels_hit(own.position, hit, frame.now))
-                            .or_else(|| {
-                                profile.map(|p| p.feels_hit(own.position, hit, frame.now))
-                            })
+                            .or_else(|| profile.map(|p| p.feels_hit(own.position, hit, frame.now)))
                             .unwrap_or(true);
                         feels && own.hostile_to(&candidates[&hit.id], frame.relations)
                     });
@@ -1109,7 +1107,12 @@ impl AlifeManager {
                 && let Some(contact) = brain.target
             {
                 let origin = torso(self.entities[&id].position, 1.65);
-                if let Some(direction) = self.npc_shot_direction(origin, contact, id, frame.bvh) {
+                let direction = if contact.visible {
+                    self.npc_shot_direction(origin, contact, id, frame.bvh)
+                } else {
+                    self.npc_suppression_shot_direction(origin, contact, id, frame.bvh)
+                };
+                if let Some(direction) = direction {
                     orders.push(CombatOrder::Fire(id, origin, direction));
                 }
             }
@@ -1217,6 +1220,7 @@ impl AlifeManager {
         frame: &CombatFrame<'_, '_>,
         workspace: &mut AiSearchWorkspace,
     ) {
+        // Bloodsucker / snork / etc.: generic pursuit only — no cloak PPE or psychic stubs.
         let Some(target) = brain.target else {
             brain.clear_order();
             return;
@@ -1326,8 +1330,7 @@ impl AlifeManager {
                 });
             }
         }
-        let lifetime =
-            memory::lifetime(profile.is_some() || boar_profile.is_some(), false);
+        let lifetime = memory::lifetime(profile.is_some() || boar_profile.is_some(), false);
         brain.tracks.retain(|id, track| {
             candidates.get(id).is_some_and(|target| {
                 (own.hostile_to(target, frame.relations) || hit.is_some_and(|h| h.id == *id))
@@ -1343,10 +1346,10 @@ impl AlifeManager {
 mod boar;
 mod memory;
 mod monster;
-mod panic;
-mod tactics;
 #[cfg(test)]
 mod mutant_brain_scenarios;
+mod panic;
+mod tactics;
 #[cfg(test)]
 mod tests;
 mod weapon_effectiveness;

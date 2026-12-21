@@ -4,6 +4,45 @@ use std::f32::consts::FRAC_PI_2;
 // Default g_ai_reload_threshold used by CAI_Stalker::ready_to_detour.
 const DETOUR_AMMO_FRACTION: f32 = 0.5;
 
+// `ai_stalker_fire.cpp` console defaults (KillIfNotVisible / fire_make_sense gate).
+const FIRE_MAKE_SENSE_INTERVAL_MS: u32 = 10_000;
+const FIRE_RANGE_EXTENSION: f32 = 2.5;
+const FIRE_MAX_HEIGHT_DIFF: f32 = 2.0;
+const FIRE_MIN_DIST: f32 = 2.5;
+const AUTOMATIC_EF_WEAPON_TYPES: &[i32] = &[6, 7, 8, 10];
+
+/// Stock `CAI_Stalker::fire_make_sense` subset for unseen targets (suppress at last known).
+pub(super) fn stalker_fire_make_sense(
+    visible: bool,
+    observed_at: f32,
+    now: f32,
+    pick_distance: f32,
+    distance_to_enemy: f32,
+    height_diff: f32,
+    ef_weapon_type: i32,
+) -> bool {
+    if visible {
+        return true;
+    }
+    if distance_to_enemy > pick_distance + FIRE_RANGE_EXTENSION {
+        return false;
+    }
+    if height_diff > FIRE_MAX_HEIGHT_DIFF {
+        return false;
+    }
+    if pick_distance < FIRE_MIN_DIST {
+        return false;
+    }
+    if observed_at.is_nan() || now < observed_at {
+        return false;
+    }
+    let elapsed_ms = ((now - observed_at) * 1000.).round() as u32;
+    if elapsed_ms > FIRE_MAKE_SENSE_INTERVAL_MS {
+        return false;
+    }
+    AUTOMATIC_EF_WEAPON_TYPES.contains(&ef_weapon_type)
+}
+
 pub(super) fn choose_action(
     visible: bool,
     retreat: bool,
@@ -74,15 +113,69 @@ impl AlifeManager {
             !gun.jammed
                 && f32::from(gun.ammo_elapsed) > f32::from(gun.ammo_magsize) * DETOUR_AMMO_FRACTION
         });
-        let shot_clear = self
+        let pick_distance = if target.visible {
+            distance
+        } else {
+            range.min(distance.max(FIRE_MIN_DIST))
+        };
+        let height_diff = (own.position[1] - target.position[1]).abs();
+        let weapon_type = gun.map(|g| frame.settings.read_i32(&g.section, "ef_weapon_type", 0));
+        let make_sense = stalker_fire_make_sense(
+            target.visible,
+            target.observed_at,
+            frame.now,
+            pick_distance,
+            distance,
+            height_diff,
+            weapon_type.unwrap_or(0),
+        );
+        let mut shot_clear = self
             .npc_shot_direction(own.eye(), target, id, frame.bvh)
             .is_some();
+        if !target.visible && make_sense {
+            shot_clear = self
+                .npc_suppression_shot_direction(own.eye(), target, id, frame.bvh)
+                .is_some();
+        }
         let mut action =
             choose_action(target.visible, retreat, reload, distance, range, shot_clear);
+        if !target.visible
+            && make_sense
+            && shot_clear
+            && !retreat
+            && !reload
+            && distance <= range
+            && action == NpcCombatAction::Search
+        {
+            action = NpcCombatAction::Fire;
+        }
         if under_fire
             && matches!(action, NpcCombatAction::Fire | NpcCombatAction::Search)
             && let Some(graph) = frame.graph
             && let Some(here) = graph.find_vertex_by_position(own.position)
+            && let Some(goal) = self.cached_cover_goal(
+                brain,
+                graph,
+                here,
+                own,
+                target,
+                NpcCombatAction::Cover,
+                frame,
+                workspace,
+            )
+        {
+            action = NpcCombatAction::Cover;
+            self.set_combat_path(id, brain, graph, here, goal, workspace);
+            brain.action = action;
+            brain.reload = None;
+            return;
+        }
+        if action == NpcCombatAction::Search
+            && !make_sense
+            && let Some(graph) = frame.graph
+            && let Some(here) = graph.find_vertex_by_position(own.position)
+            && let Some(last_seen) = graph.find_vertex_by_position(target.position)
+            && here == last_seen
             && let Some(goal) = self.cached_cover_goal(
                 brain,
                 graph,
@@ -315,6 +408,22 @@ impl AlifeManager {
         }
         let (id, _, _) = best?;
         self.select_npc_weapon(npc, id).then_some(id)
+    }
+
+    pub(super) fn npc_suppression_shot_direction(
+        &self,
+        from: [f32; 3],
+        target: NpcContact,
+        _npc: u16,
+        _bvh: &CformBvh<'_>,
+    ) -> Option<[f32; 3]> {
+        if target.visible {
+            return None;
+        }
+        let center = torso(target.position, 1.);
+        let direction = delta(from, center);
+        let distance = length(direction);
+        (distance > 0.04).then_some(direction)
     }
 
     pub(super) fn npc_shot_direction(

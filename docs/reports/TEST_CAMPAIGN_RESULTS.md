@@ -1,7 +1,7 @@
 # Test campaign results — Agent 14
 
-**As of:** 2026-12-21, `parity/integration-merge` after chantiers A/B/C.
-**This session (integrator):** `cargo check --workspace`; `escape_pauses` (1); `calife_switch` (2); `tactical_stalker` (2); `mutant_brain` (4); `alife_online_offline_persistence` (3); `engine_lifecycle` (18) — **all pass**. No `cargo test --workspace`; `XRAY_ANOMALY_ROOT` not set.
+**As of:** 2026-12-21, Phase 2 on `ai-development` after `a92c0768`.
+**This session (integrator):** `cargo check --workspace`; `escape_pauses` (1); `calife_switch` (2); `tactical_stalker` (2); `mutant_brain` (5 lib); `alife_online_offline_persistence` (3); `engine_lifecycle` (18 pass, 1 ignore); `parity_step_integration` (1); `stalker_fire_make_sense` (1) — **all pass**. No `cargo test --workspace`; `XRAY_ANOMALY_ROOT` not set.
 
 **Overall campaign status:** **PARTIELLE** — integration gate green for listed suites; full workspace / stock VFS **NON**.
 
@@ -18,7 +18,7 @@
 | `stock_world_items_restart` | PORTING_STATUS | two-process F5, 478 objects | **TERMINÉE ET TESTÉE** (items) |
 | 532-weapon matrix | `RAPPORT_SYSTEME_ARMES_COMPLET.md` | 532/532 on older campaign | **IMPLÉMENTÉE MAIS NON VALIDÉE** on `9c4c1017` (not relaunched) |
 | `anomaly_bootstrap_probe` | 9c4c1017 message | save listing + Lua | **PARTIELLE** |
-| `parity_step_integration` | sandbox `ac27fc6` | not in GitHub | **NON** |
+| `parity_step_integration` | publish Phase 2 | 1 pass | **PARTIELLE** (switch + unprofiled mutant smoke; no combat intent drain) |
 | Interactive Cordon combat | — | not claimed | **NON** |
 | Interactive Options | — | blocked `InitKeyBinding` | **BLOQUÉE** |
 | Workspace `--offline --locked` | `SINGLE_PLAYER_PARITY.md` recipe | not recorded for this SHA | **NON** |
