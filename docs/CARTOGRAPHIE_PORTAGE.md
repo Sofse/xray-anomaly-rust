@@ -1,5 +1,9 @@
 # Cartographie de travail du portage — 18 décembre 2026
 
+## Du script au déplacement
+
+`xray-script/native/level_objects.inc` transmet les requêtes à `xray-script/src/navigation.rs`. Pendant un appel monde, `game_loop/squads.rs` donne accès à ALife et à `level.ai`. Dans `alife_manager/`, `lua_navigation.rs` valide les ordres et les sérialise, `spatial.rs` résout les restrictions et `online_routes.rs` suit le chemin. Les tactiques et les routes partagent le filtre de cellules de la recherche A*. [Détails](AI_PARITY_IMPLEMENTATION.md#navigation-lua).
+
 ## Perception en ligne
 
 Dans `crates/xray-engine/src/alife_manager/npc_combat.rs`, `Vision::exposure` et le rayon CFORM alimentent `Track::observe`. Le sélecteur conserve la dernière observation. `Brain::direct_sighting` conditionne les rapports et la lecture de l’arme dans `tactics.rs`. [Matrice IA](AI_PARITY_IMPLEMENTATION.md).

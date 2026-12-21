@@ -1933,6 +1933,10 @@ struct CseDynamicWrapper : Base, luabind::wrap_base {
 
 int register_entities(lua_State *L) {
     using namespace luabind;
+    module(L, "level")[
+        def("vertex_id", &level_node_id, raw<1>()),
+        def("vertex_position", &level_node_position, raw<1>())
+    ];
     module(L)[
         class_<ScriptSheduled>("ISheduled"),
         class_<ScriptCollidable>("ICollidable"),
@@ -1963,6 +1967,10 @@ int register_entities(lua_State *L) {
             .def("id", &ScriptGameObjectBase::id)
             .def("_retire_client", &ScriptGameObjectBase::retire)
             .def("game_vertex_id", &ScriptGameObjectBase::game_vertex, luabind::raw<1>())
+            .def("accessible", &accessible_node, luabind::raw<1>())
+            .def("accessible", &accessible_point, luabind::raw<1>())
+            .def("accessible_nearest", &accessible_nearest, luabind::raw<1>() + luabind::out_value<4>())
+            .def("set_dest_level_vertex_id", &set_level_destination, luabind::raw<1>())
             .def("level_vertex_id", &ScriptGameObjectBase::level_vertex, luabind::raw<1>())
             .def_readonly("parent_id", &ScriptGameObjectBase::m_parent_id)
             .def("position", &ScriptGameObjectBase::position, luabind::raw<1>())

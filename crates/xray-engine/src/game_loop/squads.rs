@@ -11,7 +11,8 @@ use std::{
     sync::Arc,
 };
 use xray_core::ltx_loader::OwnedLtxDocument;
-use xray_script::{ScriptSquadLocation, SquadHost};
+use xray_formats::ai_graph::LevelGraph;
+use xray_script::{LevelTarget, ScriptSquadLocation, SquadHost};
 
 #[derive(Debug, PartialEq)]
 pub(super) struct ScriptSquadSnapshot {
@@ -56,12 +57,40 @@ struct RuntimeSquadHost {
     script_squads: BTreeMap<u16, ScriptSquadSnapshot>,
     settings: Arc<OwnedLtxDocument>,
     level: String,
-    level_vertex_count: usize,
+    graph: LevelGraph,
     now_ms: u32,
     pending: BTreeSet<u16>,
 }
 
 impl SquadHost for RuntimeSquadHost {
+    fn vertex_id(&self, point: [f32; 3]) -> Option<u32> {
+        if !point.into_iter().all(f32::is_finite) {
+            return None;
+        }
+        self.graph.find_vertex_by_position(point)
+    }
+
+    fn vertex_position(&self, node: u32) -> Option<[f32; 3]> {
+        self.graph.vertex_position(node)
+    }
+
+    fn accessible(&self, id: u16, target: LevelTarget) -> bool {
+        self.manager.script_accessible(id, &self.graph, target)
+    }
+
+    fn accessible_nearest(&self, id: u16, point: [f32; 3]) -> Option<(u32, [f32; 3])> {
+        self.manager.script_accessible_nearest(id, &self.graph, point)
+    }
+
+    fn set_level_destination(&mut self, id: u16, node: u32) {
+        let Some(npc) = self.manager.entity(id) else { return };
+        let Some(speeds) = self.settings.read_str(&npc.section, "movement_speeds") else {
+            return;
+        };
+        let speed = self.settings.read_f32(speeds, "free_stand_walk_forward", 0.);
+        self.manager.set_script_destination(id, &self.graph, node, speed);
+    }
+
     fn create_squad(
         &mut self,
         section: &str,
@@ -73,7 +102,7 @@ impl SquadHost for RuntimeSquadHost {
             return Err(format!("no scripted squad factory for {section}"));
         }
         if !position.into_iter().all(f32::is_finite)
-            || level_vertex as usize >= self.level_vertex_count
+            || level_vertex as usize >= self.graph.vertices.len()
             || !self
                 .manager
                 .resolve_level_for_game_vertex(game_vertex)
@@ -147,10 +176,10 @@ impl EngineRuntime {
         {
             return operation(&mut self.scripts);
         }
-        let Some(world) = &self.world else {
+        let Some(world) = &mut self.world else {
             return operation(&mut self.scripts);
         };
-        let (Some(graph), Some(settings)) = (
+        let (Some(_), Some(settings)) = (
             world.level_ai.as_ref(),
             self.inventory.item_settings.clone(),
         ) else {
@@ -164,7 +193,9 @@ impl EngineRuntime {
             script_squads: std::mem::take(&mut self.script_squads),
             settings,
             level: canonical_level_name(&world.level_dir),
-            level_vertex_count: graph.vertices.len(),
+            // Move the graph into the synchronous callback alongside ALife.
+            // No level data is cloned or borrowed across Lua calls.
+            graph: world.level_ai.take().expect("checked above"),
             now_ms: (self.elapsed_sec * 1000.) as u32,
             pending: BTreeSet::new(),
         }));
@@ -176,6 +207,7 @@ impl EngineRuntime {
         while let Some(&id) = bridge.pending.first() {
             bridge.finish_squad(id, false);
         }
+        world.level_ai = Some(bridge.graph);
         self.alife = Some(bridge.manager);
         self.script_squads = bridge.script_squads;
         self.refresh_script_squads();

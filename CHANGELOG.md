@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Bound Lua level vertex queries, `accessible`, `accessible_nearest` and `set_dest_level_vertex_id` to the active graph. Stalker orders now survive save/load on the same level. Combat, patrol and squad paths account for personal restrictions.
+
 - NPC sight now respects the configured visibility delay and clears detection progress on lost sight. Squad reports and enemy weapon updates require a direct observation. See the [AI parity report](docs/AI_PARITY_IMPLEMENTATION.md).
 
 - Corrected the east-west heading of stalkers and mutants in the renderer. Synced the live actor’s online flag after client spawn so hostile NPCs can detect the player.

@@ -28,6 +28,7 @@ impl RestrictionKind {
 }
 
 /// A point-query view into an online level entity. The entity owns the shapes.
+#[derive(Clone, Copy)]
 pub struct SpatialZone<'a> {
     pub id: u16,
     pub kind: RestrictionKind,
@@ -38,14 +39,17 @@ pub struct SpatialZone<'a> {
 
 impl SpatialZone<'_> {
     pub fn contains_point(&self, point: [f32; 3]) -> bool {
-        if !point.iter().all(|coordinate| coordinate.is_finite()) {
+        let [x, y, z] = point;
+        if !x.is_finite() || !y.is_finite() || !z.is_finite() {
             return false;
         }
-        let offset: [f32; 3] = std::array::from_fn(|i| point[i] - self.origin[i]);
-        // Invert the rigid entity transform by transposing its orthonormal basis.
-        let local = self
-            .basis
-            .map(|axis| axis.iter().zip(offset).map(|(a, b)| a * b).sum());
+        // Inverse rigid transform. Keep the same accumulation order for
+        // points exactly at a shape boundary.
+        let dx = x - self.origin[0];
+        let dy = y - self.origin[1];
+        let dz = z - self.origin[2];
+        let project = |[a, b, c]: [f32; 3]| a * dx + b * dy + c * dz;
+        let local = [project(self.basis[0]), project(self.basis[1]), project(self.basis[2])];
         self.shapes
             .iter()
             .any(|shape| point_in_server_shape(local, [0.0; 3], shape))
@@ -96,6 +100,10 @@ impl AlifeManager {
         if self.active_level.as_ref() != Some(&level) {
             self.retired_clients.extend(self.entities.values().filter(|e| e.online).map(|e| e.id));
             self.reset_npc_combat();
+            // First attachment must keep destinations decoded from SCOP.
+            if self.active_level.is_some() {
+                self.online_routes = Default::default();
+            }
         }
         self.active_level = Some(level);
         self.has_level_ai = has_level_ai;
@@ -143,10 +151,14 @@ impl AlifeManager {
 
     pub fn spatial_zones(&self) -> impl Iterator<Item = SpatialZone<'_>> {
         self.entities.values().filter_map(|entity| {
-            if !entity.online || !self.entity_on_active_level(entity) {
+            if !entity.online {
                 return None;
             }
+            // Avoid resolving the graph level for every actor and item.
             let state = restrictor(entity.source_scop.as_ref()?)?;
+            if !self.entity_on_active_level(entity) {
+                return None;
+            }
             let kind = RestrictionKind::decode(state.restrictor_type)?;
             if !valid_geometry(entity, state) {
                 return None;
@@ -161,11 +173,88 @@ impl AlifeManager {
         })
     }
 
+    pub(super) fn movement_zones(&self, npc: &LiveAlifeEntity) -> Vec<SpatialZone<'_>> {
+        self.resolve_zones(npc, self.spatial_zones())
+    }
+
+    /// Resolve the CSE lists against live level zones, including runtime IDs.
+    /// Normalize them to the same union/exclusion rules used by route checks.
+    pub(super) fn resolve_zones<'a>(
+        &self,
+        npc: &LiveAlifeEntity,
+        zones: impl Iterator<Item = SpatialZone<'a>>,
+    ) -> Vec<SpatialZone<'a>> {
+        let monster = npc.movement_restrictions();
+        zones.filter_map(|mut zone| {
+            if let Some(m) = monster {
+                let named = |list: &str| {
+                    !list.is_empty() && list.split(',').any(|name| {
+                        let name = name.trim();
+                        !name.is_empty() && name == self.entities[&zone.id].name
+                    })
+                };
+                if m.creature.dynamic_in_restrictions.contains(&zone.id)
+                    || named(&m.in_space_restrictors)
+                {
+                    zone.kind = RestrictionKind::DefaultIn;
+                } else if m.creature.dynamic_out_restrictions.contains(&zone.id)
+                    || named(&m.out_space_restrictors)
+                {
+                    zone.kind = RestrictionKind::DefaultOut;
+                }
+            }
+            matches!(zone.kind, RestrictionKind::DefaultIn | RestrictionKind::DefaultOut)
+                .then_some(zone)
+        }).collect()
+    }
+
     /// Check default restrictions independent of NPC-specific lists.
     pub fn default_navigation_allows(&self, destination: [f32; 3]) -> bool {
         !self.has_level_ai
             || default_destination_allowed(&self.spatial_zones().collect::<Vec<_>>(), destination)
     }
+}
+
+impl LiveAlifeEntity {
+    pub(super) fn movement_restrictions(&self) -> Option<&xray_formats::spawns::AlifeMonsterAbstractState> {
+        let monster = match &self.source_scop.as_ref()?.payload {
+            ScopAlifePayload::Stalker(s) => &s.human.monster,
+            ScopAlifePayload::Mutant(s) => &s.monster,
+            _ => return None,
+        };
+        (!monster.creature.dynamic_in_restrictions.is_empty()
+            || !monster.creature.dynamic_out_restrictions.is_empty()
+            || !monster.in_space_restrictors.is_empty()
+            || !monster.out_space_restrictors.is_empty()).then_some(monster)
+    }
+}
+
+/// CSpaceRestrictionBase::inside evaluates four inset corners on the
+/// tangent plane and the centre. Partial overlap excludes an in-restriction,
+/// while the whole cell must lie within the union of out-restrictions.
+pub(super) fn cell_samples(
+    graph: &xray_formats::ai_graph::LevelGraph,
+    node: u32,
+    center: [f32; 3],
+) -> [[f32; 3]; 5] {
+    let h = graph.header.cell_size * 0.5 - 0.001;
+    let Some(height) = graph.vertex_plane(node) else { return [center; 5] };
+    let corner = |dx, dz| {
+        let x = center[0] + dx;
+        let z = center[2] + dz;
+        [x, height(x, z), z]
+    };
+    [corner(h, h), corner(h, -h), corner(-h, h), corner(-h, -h), center]
+}
+
+pub(super) fn cell_allowed(
+    graph: &xray_formats::ai_graph::LevelGraph,
+    zones: &[SpatialZone<'_>],
+    node: u32,
+    center: [f32; 3],
+) -> bool {
+    zones.is_empty() || cell_samples(graph, node, center)
+        .into_iter().all(|p| default_destination_allowed(zones, p))
 }
 
 /// CSpaceRestriction::accessible keeps a point inside the union of out

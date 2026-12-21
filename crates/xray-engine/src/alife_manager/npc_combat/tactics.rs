@@ -94,7 +94,7 @@ impl AlifeManager {
             )
         {
             action = NpcCombatAction::Cover;
-            self.set_combat_path(brain, graph, here, goal, workspace);
+            self.set_combat_path(id, brain, graph, here, goal, workspace);
             brain.action = action;
             brain.reload = None;
             return;
@@ -117,9 +117,10 @@ impl AlifeManager {
                 && brain.detour_observation != Some(observation)
             {
                 brain.detour_observation = Some(observation);
-                if let Some(goal) = self.detour_goal(graph, here, target.position, range, workspace)
+                if let Some(goal) =
+                    self.detour_goal(id, graph, here, target.position, range, workspace)
                 {
-                    self.set_combat_path(brain, graph, here, goal, workspace);
+                    self.set_combat_path(id, brain, graph, here, goal, workspace);
                     if brain.path.len() > 1 {
                         brain.action = NpcCombatAction::Detour;
                         return;
@@ -170,7 +171,7 @@ impl AlifeManager {
             }
         });
         if let Some((here, goal)) = goal {
-            self.set_combat_path(brain, frame.graph.unwrap(), here, goal, workspace);
+            self.set_combat_path(id, brain, frame.graph.unwrap(), here, goal, workspace);
         } else {
             brain.path.clear();
             brain.goal = None;
@@ -179,6 +180,7 @@ impl AlifeManager {
 
     pub(super) fn set_combat_path(
         &self,
+        id: u16,
         brain: &mut Brain,
         graph: &LevelGraph,
         here: u32,
@@ -194,10 +196,10 @@ impl AlifeManager {
             max_visited_node_count: 8000,
             ..Default::default()
         };
-        let zones: Vec<_> = self.spatial_zones().collect();
+        let zones = self.movement_zones(&self.entities[&id]);
         brain.path = graph
-            .find_path_astar_restricted(here, goal, &params, workspace, |pos| {
-                spatial::default_destination_allowed(&zones, pos)
+            .find_path_astar_restricted_nodes(here, goal, &params, workspace, |node, pos| {
+                spatial::cell_allowed(graph, &zones, node, pos)
             })
             .map_or_else(Vec::new, |result| result.path);
         brain.waypoint = 1;
@@ -373,6 +375,7 @@ impl AlifeManager {
             return search.goal;
         }
         let goal = self.cover_goal(
+            &self.movement_zones(&self.entities[&own.id]),
             graph,
             here,
             own.position,
@@ -396,6 +399,7 @@ impl AlifeManager {
 
     pub(super) fn cover_goal(
         &self,
+        zones: &[SpatialZone<'_>],
         graph: &LevelGraph,
         here: u32,
         own: [f32; 3],
@@ -412,13 +416,12 @@ impl AlifeManager {
         };
         let current = length(delta(threat, own));
         let mut best: Option<(u32, f32)> = None;
-        let zones: Vec<_> = self.spatial_zones().collect();
         for (id, cost) in graph.flood_level(here, &params, None, workspace) {
             let pos = graph.vertex_position(id).unwrap();
             let difference = delta(pos, threat);
             let distance = length(difference);
             if (retreat && distance <= current + graph.header.cell_size)
-                || !spatial::default_destination_allowed(&zones, pos)
+                || !spatial::cell_allowed(graph, zones, id, pos)
             {
                 continue;
             }
@@ -448,6 +451,7 @@ impl AlifeManager {
     /// vertex offers the weakest cover over a half-circle.
     fn detour_goal(
         &self,
+        npc: u16,
         graph: &LevelGraph,
         here: u32,
         threat: [f32; 3],
@@ -464,7 +468,7 @@ impl AlifeManager {
                 score(*a).total_cmp(&score(*b))
             })?;
         let (sine, cosine) = angle.sin_cos();
-        let zones: Vec<_> = self.spatial_zones().collect();
+        let zones = self.movement_zones(&self.entities[&npc]);
         for radius in [10., 30.] {
             let params = AiSearchParams {
                 max_range: radius,
@@ -481,7 +485,7 @@ impl AlifeManager {
                 if id == here
                     || distance <= graph.header.cell_size
                     || distance >= effective_range
-                    || !spatial::default_destination_allowed(&zones, pos)
+                    || !spatial::cell_allowed(graph, &zones, id, pos)
                 {
                     continue;
                 }
@@ -564,7 +568,9 @@ impl AlifeManager {
             brain.cover_search = None;
             return;
         };
-        if !self.default_navigation_allows(pos)
+        let zones = self.movement_zones(entity);
+        if !spatial::default_destination_allowed(&zones, pos)
+            || !spatial::cell_allowed(graph, &zones, next, point)
             || (pos[1] - graph.vertex_position(node).unwrap()[1]).abs() > 0.7
         {
             brain.path.clear();

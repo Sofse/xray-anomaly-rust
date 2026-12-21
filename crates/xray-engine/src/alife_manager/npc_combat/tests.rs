@@ -422,6 +422,7 @@ fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
                 || !clear_ray(&bvh, torso(own, 1.65), torso(target, 1.))
                 || manager
                     .cover_goal(
+                        &manager.spatial_zones().collect::<Vec<_>>(),
                         graph,
                         id as u32,
                         own,
@@ -755,6 +756,30 @@ fn stock_npc_combat_uses_cordon_collision_relations_and_weapon_inventory() {
     assert_eq!(action, NpcCombatAction::Search);
     assert_eq!(last.unwrap().position, known.position);
     assert!(!last.unwrap().visible && orders.is_empty());
+    // A personal order must not compete with Search. In an isolated copy
+    // verify that losing the target returns control to the pending route.
+    let mut interrupted = mgr.clone();
+    let before = interrupted.entities[&npc].position;
+    let here = graph.find_vertex_by_position(before).unwrap();
+    let goal = graph.vertices[here as usize]
+        .links
+        .into_iter()
+        .find(|&node| {
+            interrupted.script_accessible(npc, graph, xray_script::LevelTarget::Vertex(node))
+        })
+        .unwrap();
+    interrupted.set_script_destination(npc, graph, goal, 1.1);
+    interrupted.step_online_squads(0.1, graph);
+    assert_eq!(interrupted.entities[&npc].position, before);
+    interrupted.entities.get_mut(&actor).unwrap().health = 0.;
+    interrupted.step_npc_combat(&frame, &mut cover_workspace, &mut orders);
+    for _ in 0..20 {
+        interrupted.step_online_squads(0.1, graph);
+    }
+    assert_eq!(
+        interrupted.entities[&npc].position,
+        graph.vertex_position(goal).unwrap()
+    );
     mgr.entities.get_mut(&actor).unwrap().health = 0.;
     mgr.step_npc_combat(&frame, &mut cover_workspace, &mut orders);
     assert_eq!(mgr.npc_combat_state(npc).unwrap().0, NpcCombatAction::Idle);

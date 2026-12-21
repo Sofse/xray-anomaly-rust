@@ -317,15 +317,21 @@ impl LevelGraph {
 
     /// Evaluate vertical height `y` on AI node `id`'s tangent plane at world `(x, z)`.
     pub fn vertex_plane_y(&self, id: u32, x: f32, z: f32) -> Option<f32> {
+        Some(self.vertex_plane(id)?(x, z))
+    }
+
+    /// Decode the plane once for repeated samples on the same cell.
+    pub fn vertex_plane(&self, id: u32) -> Option<impl Fn(f32, f32) -> f32 + use<>> {
         let v = self.vertices.get(id as usize)?;
         let p = v.world_position(&self.header);
         let n = pv_decompress_normal(v.plane);
-        if n[1].abs() <= 1e-6 {
-            return Some(p[1]);
-        }
-        // Plane passes through p with normal n: n.(q - p) = 0 => n_y*(y - p_y) = -(n_x*(x - p_x) + n_z*(z - p_z))
-        let dy = -(n[0] * (x - p[0]) + n[2] * (z - p[2])) / n[1];
-        Some(p[1] + dy)
+        Some(move |x: f32, z: f32| {
+            if n[1].abs() <= 1e-6 {
+                return p[1];
+            }
+            let dy = -(n[0] * (x - p[0]) + n[2] * (z - p[2])) / n[1];
+            p[1] + dy
+        })
     }
 
     /// Quantize a world `(x, z)` into an `xz` grid key.
@@ -602,11 +608,26 @@ impl LevelGraph {
         workspace: &mut AiSearchWorkspace,
         mut accessible: impl FnMut([f32; 3]) -> bool,
     ) -> Option<AiSearchOutcome> {
-        if !self.vertex_position(goal).is_some_and(&mut accessible) {
+        self.find_path_astar_restricted_nodes(start, goal, params, workspace, |_, pos| {
+            accessible(pos)
+        })
+    }
+
+    /// Keep the node ID for restrictions that sample the cell's sloped plane.
+    /// The start may be inside a newly restricted zone, but entry is forbidden.
+    pub fn find_path_astar_restricted_nodes(
+        &self,
+        start: u32,
+        goal: u32,
+        params: &AiSearchParams,
+        workspace: &mut AiSearchWorkspace,
+        mut accessible: impl FnMut(u32, [f32; 3]) -> bool,
+    ) -> Option<AiSearchOutcome> {
+        if !accessible(goal, self.vertex_position(goal)?) {
             return None;
         }
-        self.find_path_astar_internal(start, goal, params, None, workspace, |_, pos, cost| {
-            if accessible(pos) { cost } else { f32::INFINITY }
+        self.find_path_astar_internal(start, goal, params, None, workspace, |node, pos, cost| {
+            if accessible(node, pos) { cost } else { f32::INFINITY }
         })
     }
 

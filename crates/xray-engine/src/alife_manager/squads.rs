@@ -434,6 +434,7 @@ impl AlifeManager {
                 inventory_switch |= member.role == EntityRole::Stalker && member.online != online;
                 if member.online && !online {
                     self.retired_clients.insert(mid);
+                    self.online_routes.retire(mid);
                 }
                 member.dirty_net_sync |= member.online != online;
                 member.online = online;
@@ -464,6 +465,7 @@ impl AlifeManager {
     pub(super) fn squad_save_chunks(&self) -> Vec<(u32, Vec<u8>)> {
         let mut chunks = self.extra_chunks.clone();
         self.save_departures(&mut chunks);
+        self.save_destinations(&mut chunks);
         let mut jobs = String::new();
         for (id, job) in &self.local_jobs {
             use std::fmt::Write;
@@ -644,6 +646,7 @@ impl AlifeManager {
             source.sync_state_payload();
             self.index_squad(id);
         }
+        self.restore_destinations();
     }
 }
 
@@ -656,7 +659,9 @@ impl AlifeManager {
     /// vertex. The server packet records this even for packs with no jobs.
     pub(crate) fn squad_task(&self, id: u16) -> Option<(u16, bool)> {
         let members = &Self::squad_state(self.entity(id)?)?.member_ids;
-        let member = self.entity(*members.first()?)?;
+        // Match CSE_ALifeOnlineOfflineGroup::commander_id and the Lua
+        // membership set even when registration order differs from ID order.
+        let member = self.entity(*members.iter().min()?)?;
         let monster = match &member.source_scop.as_ref()?.payload {
             ScopAlifePayload::Stalker(s) => &s.human.monster,
             ScopAlifePayload::Mutant(s) => &s.monster,

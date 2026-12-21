@@ -1,5 +1,9 @@
 # Reprise du portage Lua pour Anomaly 1.5.2 solo
 
+## Navigation Lua et sauvegarde des destinations
+
+Les requêtes de `utils_obj.script` consultent le graphe actif. Un ordre individuel suspend le déplacement ordinaire du stalker sans effacer sa tâche. Le bloc optionnel `NAV1` conserve le sommet, le GUID de niveau et la vitesse avec l’identifiant du PNJ. [Validation et limites](AI_PARITY_IMPLEMENTATION.md#navigation-lua).
+
 ## Mémoire visuelle des PNJ
 
 La perception en ligne applique le délai du profil LTX et distingue le contact récent de la vue directe pour le partage en groupe et l’identification de l’arme adverse. [Mesures, tests et limites](AI_PARITY_IMPLEMENTATION.md).

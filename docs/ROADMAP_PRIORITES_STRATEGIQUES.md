@@ -1,8 +1,8 @@
 # Portage Rust d’Anomaly 1.5.2 — où investir le prochain sprint
 
-## Suite de la tranche perception
+## Suite de la navigation Lua
 
-[État de la parité IA](AI_PARITY_IMPLEMENTATION.md). Comparer la perception de nuit et en souterrain, puis exposer `accessible` et `set_dest_level_vertex_id` sur le graphe actif. Vérifier la reprise d’une patrouille après interruption, bascule hors ligne et rechargement avant d’étendre les tactiques.
+[Parité IA](AI_PARITY_IMPLEMENTATION.md#navigation-lua). Le test du Cordon exerce le trajet individuel, la reprise après sauvegarde et le changement de niveau. Comparer les bordures des restrictions complexes avec le moteur natif. Vérifier les appels depuis les schémas Lua autonomes et le retour au poste après le remplacement du commandant. Poursuivre les mesures de vision de nuit et en souterrain.
 
 ## Mise à jour du 20 décembre 2026
 

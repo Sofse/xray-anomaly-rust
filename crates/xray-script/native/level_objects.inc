@@ -1,4 +1,64 @@
 // Included after ScriptGameObjectBase. No pointers into ALife survive lua_cpcall.
+extern "C" {
+uint32_t xray_rust_vertex_id(void *, float, float, float);
+void xray_rust_vertex_position(void *, uint32_t, float *);
+bool xray_rust_accessible_position(void *, uint16_t, float, float, float);
+bool xray_rust_accessible_vertex(void *, uint16_t, uint32_t);
+uint32_t xray_rust_accessible_nearest(void *, uint16_t, float, float, float, float *);
+void xray_rust_set_level_destination(void *, uint16_t, uint32_t);
+}
+
+static void *navigation_host(lua_State *L) {
+    lua_pushlightuserdata(L, &luabind_host_registry_key);
+    lua_rawget(L, LUA_REGISTRYINDEX);
+    void *host = lua_touserdata(L, -1);
+    lua_pop(L, 1);
+    return host;
+}
+
+static uint32_t level_node_id(lua_State *L, const XrayScriptVector &p) {
+    return xray_rust_vertex_id(navigation_host(L), p.x, p.y, p.z);
+}
+
+static bool valid_node_number(double n) {
+    return n >= 0 && n < UINT32_MAX && static_cast<uint32_t>(n) == n;
+}
+
+static XrayScriptVector level_node_position(lua_State *L, double node) {
+    float point[3] = {};
+    if (valid_node_number(node))
+        xray_rust_vertex_position(navigation_host(L), static_cast<uint32_t>(node), point);
+    XrayScriptVector result;
+    result.set(point[0], point[1], point[2]);
+    return result;
+}
+
+static bool accessible_node(lua_State *L, ScriptGameObjectBase *self, double node) {
+    if (!self->live) luaL_error(L, "accessible on retired level object");
+    return valid_node_number(node) &&
+        xray_rust_accessible_vertex(navigation_host(L), self->m_id, static_cast<uint32_t>(node));
+}
+
+static bool accessible_point(lua_State *L, ScriptGameObjectBase *self, const XrayScriptVector &p) {
+    if (!self->live) luaL_error(L, "accessible on retired level object");
+    return xray_rust_accessible_position(navigation_host(L), self->m_id, p.x, p.y, p.z);
+}
+
+static uint32_t accessible_nearest(lua_State *L, ScriptGameObjectBase *self,
+                                   const XrayScriptVector &p, XrayScriptVector &result) {
+    if (!self->live) luaL_error(L, "accessible_nearest on retired level object");
+    float point[3] = {};
+    auto node = xray_rust_accessible_nearest(navigation_host(L), self->m_id, p.x, p.y, p.z, point);
+    if (node != UINT32_MAX) result.set(point[0], point[1], point[2]);
+    return node;
+}
+
+static void set_level_destination(lua_State *L, ScriptGameObjectBase *self, double node) {
+    if (!self->live) luaL_error(L, "set_dest_level_vertex_id on retired level object");
+    if (valid_node_number(node))
+        xray_rust_set_level_destination(navigation_host(L), self->m_id, static_cast<uint32_t>(node));
+}
+
 struct LevelLocation {
     float position[3];
     uint32_t vertex;

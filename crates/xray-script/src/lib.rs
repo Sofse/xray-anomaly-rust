@@ -198,8 +198,17 @@ struct ScriptFactoryClass {
     creator_refs: [c_int; 2],
 }
 
+mod navigation;
+pub use navigation::LevelTarget;
+
 /// Host-side ALife operations available during a synchronous world script call.
 pub trait SquadHost {
+    fn vertex_id(&self, point: [f32; 3]) -> Option<u32>;
+    fn vertex_position(&self, node: u32) -> Option<[f32; 3]>;
+    fn accessible(&self, id: u16, target: LevelTarget) -> bool;
+    fn accessible_nearest(&self, id: u16, point: [f32; 3]) -> Option<(u32, [f32; 3])>;
+    fn set_level_destination(&mut self, id: u16, node: u32);
+
     fn create_squad(
         &mut self,
         section: &str,

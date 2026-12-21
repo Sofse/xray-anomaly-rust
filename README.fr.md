@@ -1,5 +1,7 @@
 # X-Ray Monolith — Moteur Rust pour Anomaly
 
+[Navigation Lua](docs/AI_PARITY_IMPLEMENTATION.md#navigation-lua) · L’hôte résout les sommets et les restrictions propres à chaque PNJ. Les stalkers suivent les ordres Lua sur le graphe orienté, donnent la priorité au combat et reconstruisent le trajet après chargement.
+
 [Bilan de l’IA](docs/AI_PARITY_IMPLEMENTATION.md) · Les PNJ distinguent la perte de vue du dépassement de la portée de détection. La dernière position vue reste fixe pendant le délai configuré. Le test du Cordon exerce cette boucle de combat avec les ressources originales.
 
 La [carte des API Lua](docs/LUA_API_DEPENDENCIES.md) relie les scripts installés aux exports natifs possibles. Les [bindings générés](docs/CPP_RUST_GENERATORS.md) exposent les calculs vectoriels Rust à LuaJIT. Le [test différentiel](docs/CPP_RUST_DIFFERENTIAL_TESTS.md) compare dix cas avec l’en-tête xrCore original.

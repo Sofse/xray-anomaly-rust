@@ -496,7 +496,7 @@ impl AlifeManager {
             && let Some(here) = graph.find_vertex_by_position(entity.position)
             && let Some(goal) = graph.find_vertex_by_position(target.position)
         {
-            self.set_combat_path(brain, graph, here, goal, workspace);
+            self.set_combat_path(id, brain, graph, here, goal, workspace);
         } else {
             brain.path.clear();
             brain.goal = None;

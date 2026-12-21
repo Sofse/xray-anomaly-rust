@@ -36,6 +36,7 @@ mod online_routes;
 mod camp;
 pub(crate) mod characters;
 pub mod cordon;
+mod lua_navigation;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Animpoint {
     pub cover: u16,
@@ -1104,6 +1105,7 @@ impl AlifeManager {
     pub fn insert_entity(&mut self, entity: LiveAlifeEntity) {
         if let Some(previous) = self.entities.get(&entity.id) {
             self.retired_clients.insert(entity.id);
+            self.online_routes.retire(entity.id);
             self.combat.remove(entity.id);
             if self.story_id_index.get(&previous.story_id) == Some(&entity.id) {
                 self.story_id_index.remove(&previous.story_id);
@@ -1141,6 +1143,7 @@ impl AlifeManager {
     fn remove_registry_entry(&mut self, id: u16) -> Option<LiveAlifeEntity> {
         let entity = self.entities.remove(&id)?;
         self.retired_clients.insert(id);
+        self.online_routes.retire(id);
         self.scheduled_objects.remove(&id);
         for entries in self.graph_objects.values_mut() {
             entries.remove(&id);
@@ -1198,6 +1201,7 @@ impl AlifeManager {
             return;
         }
         entity.velocity = [0.; 3];
+        self.online_routes.retire(id);
         self.combat.remove(id);
         self.npc_weapons.remove(&id);
         self.unregister_squad_member(id);

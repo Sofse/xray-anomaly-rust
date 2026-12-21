@@ -2,18 +2,26 @@
 //! Paths are rebuilt on demand after load, a switch or an external displacement.
 use super::*;
 use std::sync::Arc;
-use xray_formats::ai_graph::{AiSearchParams, AiSearchWorkspace, LevelAccessMask, LevelGraph};
+use xray_formats::ai_graph::{AiSearchParams, AiSearchWorkspace, LevelGraph};
 use xray_formats::spawns::PatrolPath;
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct OnlineRoutes {
     workspace: AiSearchWorkspace,
     paths: BTreeMap<u16, Route>,
+    // Client movement requests are local to the current level and lifetime.
+    pub(super) destinations: BTreeMap<u16, lua_navigation::Destination>,
     patrol_seed: u32,
     expired: BTreeSet<u16>,
 }
 
 impl OnlineRoutes {
+    pub(super) fn retire(&mut self, id: u16) {
+        self.paths.remove(&id);
+        self.destinations.remove(&id);
+        self.expired.remove(&id);
+    }
+
     pub(super) fn walking(&self, id: u16) -> bool {
         self.paths.get(&id).is_some_and(|route| route.moved)
     }
@@ -74,9 +82,8 @@ fn nearby_node(ai: &LevelGraph, position: [f32; 3]) -> Option<u32> {
         })
 }
 
-// Avoid scanning every node in the level for each dynamic restrictor. Mark
-// forbidden cells encountered on the proposed route, then search again.
-// If the retry budget expires the squad waits instead of crossing the zone.
+// Keep the fast, unrestricted search when no zones apply. Otherwise use
+// the same cell predicate as combat and script queries during A* expansion.
 fn path(
     ai: &LevelGraph,
     start: u32,
@@ -88,24 +95,14 @@ fn path(
         max_visited_node_count: ai.header.vertex_count,
         ..Default::default()
     };
-    let mut mask = None;
-    for _ in 0..8 {
-        let route = ai
-            .find_path_astar_with_workspace(start, goal, &params, mask.as_ref(), workspace)?
-            .path;
-        let mut valid = true;
-        for &node in route.iter().skip(1) {
-            if !spatial::default_destination_allowed(zones, ai.vertex_position(node)?) {
-                mask.get_or_insert_with(|| LevelAccessMask::all_accessible(ai.vertices.len()))
-                    .set_accessible(node, false);
-                valid = false;
-            }
-        }
-        if valid {
-            return Some(route.into());
-        }
-    }
-    None
+    let route = if zones.is_empty() {
+        ai.find_path_astar_with_workspace(start, goal, &params, None, workspace)?
+    } else {
+        ai.find_path_astar_restricted_nodes(start, goal, &params, workspace, |node, pos| {
+            spatial::cell_allowed(ai, zones, node, pos)
+        })?
+    };
+    Some(route.path.into())
 }
 
 impl MonsterHome {
@@ -205,7 +202,7 @@ impl MonsterHome {
             if distance(at, centre) <= mid
                 && node != member.level_vertex_id
                 && !reserved.contains(&node)
-                && spatial::default_destination_allowed(zones, at)
+                && spatial::cell_allowed(ai, zones, node, at)
             {
                 return Some(node);
             }
@@ -271,8 +268,16 @@ impl Route {
         // A post can lie off-centre inside the final AI cell.
         while budget > 0. {
             let target = if self.next < end {
-                ai.vertex_position(self.nodes[self.next])?
+                let node = self.nodes[self.next];
+                let center = ai.vertex_position(node)?;
+                if !spatial::cell_allowed(ai, zones, node, center) {
+                    return None;
+                }
+                center
             } else if let Some(point) = endpoint {
+                if !spatial::default_destination_allowed(zones, point) {
+                    return None;
+                }
                 point
             } else {
                 break;
@@ -285,7 +290,7 @@ impl Route {
                     self.position[i] + (target[i] - self.position[i]) * (budget / length)
                 })
             };
-            if !spatial::default_destination_allowed(zones, stop) {
+            if stop != target && !spatial::default_destination_allowed(zones, stop) {
                 return None;
             }
             self.position = stop;
@@ -374,18 +379,80 @@ impl AlifeManager {
         let mut old = std::mem::take(&mut cache.paths);
         let mut moves = Vec::new();
         let mut groups = Vec::new();
-        let mut zones = None;
-        let restrictions = || {
-            self.spatial_zones()
-                .filter(|z| {
-                    matches!(
-                        z.kind,
-                        RestrictionKind::DefaultIn | RestrictionKind::DefaultOut
-                    )
-                })
-                .collect::<Vec<_>>()
+        // Spatial shapes are stable until the buffered moves are committed.
+        // Resolve individual lists against one snapshot per navigation tick.
+        let all_zones = std::cell::OnceCell::new();
+        let defaults = std::cell::OnceCell::new();
+        let restrictions = |member: &LiveAlifeEntity| {
+            let all = all_zones.get_or_init(|| self.spatial_zones().collect::<Vec<_>>());
+            let resolve = || self.resolve_zones(member, all.iter().copied());
+            if member.movement_restrictions().is_some() {
+                std::borrow::Cow::Owned(resolve())
+            } else {
+                std::borrow::Cow::Borrowed(defaults.get_or_init(resolve).as_slice())
+            }
         };
         let mut unavailable = BTreeSet::new();
+        // Combat temporarily owns movement. A Lua order overrides ordinary
+        // travel and patrol for this member only, preserving both assignments.
+        let mut directed = BTreeSet::new();
+        for (id, order) in std::mem::take(&mut cache.destinations) {
+            let goal = order.node;
+            let Some(m) = self.moving_client(id) else {
+                continue;
+            };
+            if order.guid != ai.header.guid || m.role != EntityRole::Stalker {
+                continue;
+            }
+            let Some(endpoint) = ai.vertex_position(goal) else {
+                continue;
+            };
+            let dt = available(id);
+            if dt == 0.
+                || m.velocity != [0.; 3]
+                || self.npc_combat_state(id).is_some_and(|(action, target)| {
+                    action != NpcCombatAction::Idle || target.is_some()
+                })
+            {
+                cache.destinations.insert(id, order);
+                directed.insert(id);
+                continue;
+            }
+            let personal = restrictions(m);
+            if !spatial::cell_allowed(ai, &personal, goal, endpoint) {
+                continue;
+            }
+            let mut route = Route::prepare(
+                old.remove(&id),
+                u16::MAX,
+                goal,
+                ai,
+                m.position,
+                dt,
+                |start| path(ai, start, goal, &mut cache.workspace, &personal),
+            );
+            if route.nodes.is_empty() {
+                continue;
+            }
+            directed.insert(id);
+            let Some((node, done)) = route.walk(ai, &personal, dt * order.speed, 0, None) else {
+                // A new obstruction invalidated this path. Replan next tick.
+                cache.destinations.insert(id, order);
+                continue;
+            };
+            route.moved = route.position != m.position;
+            let game = self
+                .resolve_local_game_vertex(node)
+                .unwrap_or(m.game_vertex_id);
+            if route.moved || node != m.level_vertex_id || game != m.game_vertex_id {
+                moves.push((id, route.position, node, game));
+            }
+            if !done {
+                cache.destinations.insert(id, order);
+            }
+            cache.paths.insert(id, route);
+        }
+        unavailable.extend(directed.iter().copied());
         for (&group, order) in &self.squad_sim.groups {
             if !self.local_jobs.is_empty()
                 && let Some(g) = self.entity(group)
@@ -431,12 +498,11 @@ impl AlifeManager {
             let mut ids = state.member_ids.clone();
             ids.sort_unstable();
             let Some(&leader) = ids.first() else { continue };
-            let zones = zones.get_or_insert_with(restrictions);
             let mut shared = BTreeMap::new();
             let mut arrived = true;
             for (rank, id) in ids.into_iter().enumerate() {
                 let dt = available(id);
-                if dt == 0. {
+                if dt == 0. || directed.contains(&id) {
                     arrived = false;
                     continue;
                 }
@@ -453,10 +519,15 @@ impl AlifeManager {
                     arrived = false;
                     continue;
                 };
+                let resolved = restrictions(m);
+                let zones = resolved.as_ref();
                 let mut fresh = false;
                 let mut route =
                     Route::prepare(old.remove(&id), group, goal, ai, m.position, dt, |start| {
                         fresh = true;
+                        if m.movement_restrictions().is_some() {
+                            return path(ai, start, goal, &mut cache.workspace, zones);
+                        }
                         shared
                             .entry(start)
                             .or_insert_with(|| path(ai, start, goal, &mut cache.workspace, zones))
@@ -562,7 +633,7 @@ impl AlifeManager {
                 {
                     continue;
                 }
-                let zones = zones.get_or_insert_with(restrictions);
+                let zones = &*restrictions(m);
                 let delta =
                     std::time::Duration::try_from_secs_f32(dt).unwrap_or(std::time::Duration::MAX);
                 let budget = delta.saturating_sub(home.pause);
@@ -669,7 +740,7 @@ impl AlifeManager {
                 continue;
             };
             let endpoint = ai.vertex_contains_xz(goal, pos[0], pos[2]).then_some(pos);
-            let zones = zones.get_or_insert_with(restrictions);
+            let zones = &*restrictions(m);
             let mut route = Route::prepare(
                 old.remove(&id),
                 job.smart,
@@ -898,7 +969,7 @@ mod tests {
         use xray_formats::scop::ScopSmartTerrainState;
         use xray_formats::spawns::{AlifeSpaceRestrictorState, ServerShapeDef};
         // Six cells in two rows. The direct 0->2->4 route crosses the sphere.
-        let ai = LevelGraph {
+        let mut ai = LevelGraph {
             header: AiGraphHeader {
                 version: 10,
                 vertex_count: 6,
@@ -962,6 +1033,67 @@ mod tests {
             &[0, 1, 3, 5, 4]
         );
         assert!(path(&ai, 0, 2, &mut workspace, &zones).is_none());
+
+        // Start on a clear route, then introduce the restriction before the
+        // next link. The cached route must be discarded without entering it.
+        ai.header.box_aabb.max = [2., 1., 1.];
+        sim.insert_entity(LiveAlifeEntity {
+            id: 21,
+            section: "sim_default_stalker".to_owned(),
+            kind: ScopAlifeKind::Stalker,
+            role: EntityRole::Stalker,
+            position: ai.vertex_position(0).unwrap(),
+            level_vertex_id: 0,
+            health: 1.,
+            online: true,
+            source_scop: None,
+            ..LiveAlifeEntity::from_scop_entity(&packet)
+        });
+        sim.level_spawn_origins.insert(21, "l01_escape".into());
+        // A restriction overlapping only a corner blocks the whole
+        // vertex. The position overload still tests the precise point.
+        let center = ai.vertex_position(2).unwrap();
+        let corner = spatial::cell_samples(&ai, 2, center)[0];
+        sim.entities.get_mut(&20).unwrap().position = corner;
+        use xray_script::LevelTarget;
+        assert!(sim.script_accessible(21, &ai, LevelTarget::Position(center)));
+        assert!(!sim.script_accessible(21, &ai, LevelTarget::Vertex(2)));
+        assert!(!sim.script_accessible(21, &ai, LevelTarget::Position([10.; 3])));
+        sim.entities.get_mut(&20).unwrap().position = center;
+        sim.entities.get_mut(&20).unwrap().online = false;
+        sim.set_script_destination(21, &ai, 4, 1.1);
+        sim.step_online_squads(0.1, &ai);
+        assert_eq!(&*sim.online_routes.paths[&21].nodes, &[0, 2, 4]);
+        let before = sim.entities[&21].position;
+        sim.entities.get_mut(&20).unwrap().online = true;
+        sim.set_script_destination(21, &ai, 2, 1.1);
+        sim.step_online_squads(0.1, &ai);
+        assert_eq!(sim.entities[&21].position, before);
+        assert!(!sim.online_routes.paths.contains_key(&21));
+        sim.step_online_squads(0.1, &ai);
+        assert_eq!(&*sim.online_routes.paths[&21].nodes, &[0, 1, 3, 5, 4]);
+        for _ in 0..40 {
+            sim.step_online_squads(0.1, &ai);
+            assert!(sim.default_navigation_allows(sim.entities[&21].position));
+        }
+        let end = ai.vertex_position(4).unwrap();
+        assert_eq!(sim.entities[&21].position, end);
+        assert!(sim.online_routes.destinations.is_empty());
+
+        // Vertex 0 is accessible, but the links do not lead back to it.
+        sim.set_script_destination(21, &ai, 0, 1.1);
+        sim.step_online_squads(1., &ai);
+        assert_eq!(sim.entities[&21].position, end);
+        assert!(sim.online_routes.destinations.is_empty());
+        sim.set_script_destination(21, &ai, 5, 1.1);
+        ai.header.guid[0] += 1;
+        sim.step_online_squads(1., &ai);
+        assert_eq!(sim.entities[&21].position, end);
+        assert!(sim.online_routes.destinations.is_empty());
+        sim.set_script_destination(21, &ai, 5, 1.1);
+        assert!(sim.online_routes.destinations.contains_key(&21));
+        sim.insert_entity(sim.entities[&21].clone());
+        assert!(sim.online_routes.destinations.is_empty());
     }
 
     #[test]
@@ -994,9 +1126,13 @@ mod tests {
             let member = sim
                 .register_cordon_stalker(&settings, "sim_default_stalker_0", origin)
                 .unwrap();
+            members.push(member);
+        }
+        members.sort_unstable();
+        // Insert in reverse ID order to distinguish leader from first arrival.
+        for &member in members.iter().rev() {
             sim.register_online_squad_member(id, member).unwrap();
             sim.set_member_smart(member, target.id, false);
-            members.push(member);
         }
         assert!(sim.order_squad_travel(id, target.game_vertex_id, 2.));
         sim.step_online_squads(0.1, &ai);
@@ -1057,5 +1193,23 @@ mod tests {
         assert_eq!(resident.game_vertex_id, post.game_vertex_id);
         assert_eq!(sim.entities[&id].position, base);
         assert!(!sim.online_routes.walking(member));
+        let post_position = resident.position;
+        // Only the guard has reached the post. His state must not become
+        // the group task until command passes to him.
+        let leader = members[0];
+        assert_eq!(sim.squad_task(id), Some((target.id, false)));
+        sim.set_script_destination(leader, &ai, post.level_vertex_id, 1.1);
+        assert!(sim.online_routes.destinations.contains_key(&leader));
+        sim.apply_combat_damage(leader, 1., None, 0.);
+        assert!(!sim.online_routes.destinations.contains_key(&leader));
+        sim.step(0.1);
+        assert_eq!(sim.squad_task(id), Some((target.id, true)));
+        assert_eq!(sim.entities[&id].position, post_position);
+        assert_eq!(sim.local_jobs[&member].path, path);
+        assert_eq!(sim.entities[&member].position, post_position);
+        sim.apply_combat_damage(member, 1., None, 0.);
+        assert!(sim.squad_task(id).is_none());
+        assert!(!sim.entities[&id].online);
+        assert!(!sim.local_jobs.contains_key(&member));
     }
 }
